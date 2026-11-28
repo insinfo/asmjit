@@ -809,6 +809,9 @@ final class A64Emitter {
   /// `inst_options()` of the next instruction.
   int instOptions = 0;
 
+  /// The upstream instruction id the last instruction was encoded as.
+  int lastInstId = 0;
+
   A64Emitter(this.code, this.section);
 
   static final Map<String, int> _upIds = {
@@ -834,6 +837,28 @@ final class A64Emitter {
   /// Emits [instId] (the port's id) with [operands]; throws
   /// [A64EmitError] if the instruction cannot be encoded.
   void emit(int instId, List<Object> operands) {
+    final (upId, instCc, ops) = toUpstream(instId, operands);
+
+    final opArray = [for (final o in ops) _Op.of(o)];
+    while (opArray.length < 6) {
+      opArray.add(_Op.none);
+    }
+    final start = buffer.length;
+    try {
+      _emit(upId, instCc, opArray);
+    } catch (_) {
+      buffer.truncate(start);
+      rethrow;
+    } finally {
+      instOptions = 0;
+    }
+  }
+
+  /// The upstream instruction id, condition code (`CondCode`, `kAL` = 0)
+  /// and operands [emit] encodes for the port's [instId] and [operands]
+  /// (also used to format the instruction as upstream logs it).
+  static (int, int, List<Object>) toUpstream(
+      int instId, List<Object> operands) {
     var ops = operands;
     var instCc = _CC.kAL;
     // `b.cond label` is upstream `B` with an embedded condition code.
@@ -859,19 +884,7 @@ final class A64Emitter {
     // Upstream `EmitterExplicitT::ret()` is `ret(x30)`.
     if (instId == A64InstId.kRet && ops.isEmpty) ops = const [x30];
 
-    final opArray = [for (final o in ops) _Op.of(o)];
-    while (opArray.length < 6) {
-      opArray.add(_Op.none);
-    }
-    final start = buffer.length;
-    try {
-      _emit(upId, instCc, opArray);
-    } catch (_) {
-      buffer.truncate(start);
-      rethrow;
-    } finally {
-      instOptions = 0;
-    }
+    return (upId, instCc, ops);
   }
 
   void _emit(int instId, int instCc, List<_Op> opArray) {
@@ -7386,6 +7399,9 @@ final class A64Emitter {
             continue loop;
           }
         case _S.EmitDone:
+          // Upstream logs the instruction here (`log_instruction_emitted()`)
+          // with the final `inst_id` (an alternative such as LDUR of LDR).
+          lastInstId = instId;
           return;
 
         case _S.OutOfMemory:

@@ -583,13 +583,26 @@ final class X86Emitter {
   /// `extra_reg()`: AVX-512 `{k}` mask register id or REP counter (0 = none).
   _Op _extraReg = _Op.none;
 
+  /// The extra register as given to [extraReg] (formatted by the logger).
+  Object? extraRegSource;
+
+  /// The final `options`, `rel_size` and `imm_size` of the last emitted
+  /// instruction, which upstream passes to `log_instruction_emitted()` at
+  /// `EmitDone`.
+  int lastOptions = 0;
+  int lastRelSize = 0;
+  int lastImmSize = 0;
+
   /// `encoding_options()` (`EncodingOptions`).
   int encodingOptions = 0;
 
   X86Emitter(this.code, this.section);
 
   /// Sets the extra register (`{k}` selector) of the next instruction.
-  set extraReg(Object? reg) => _extraReg = _Op.of(reg);
+  set extraReg(Object? reg) {
+    _extraReg = _Op.of(reg);
+    extraRegSource = reg;
+  }
 
   bool _hasEncodingOption(int o) => (encodingOptions & o) != 0;
 
@@ -620,6 +633,7 @@ final class X86Emitter {
     } finally {
       instOptions = 0;
       _extraReg = _Op.none;
+      extraRegSource = null;
     }
   }
 
@@ -6871,6 +6885,10 @@ final class X86Emitter {
             continue loop;
           }
         case _S.EmitDone:
+          // Upstream logs the instruction here (`log_instruction_emitted()`).
+          lastOptions = options;
+          lastRelSize = relSize;
+          lastImmSize = immSize;
           return;
 
         case _S.InvalidInstruction:

@@ -4,7 +4,7 @@
 
 import 'code_holder.dart';
 import 'error.dart';
-import 'formatter.dart';
+import 'logger.dart';
 
 /// Diagnostic options used by compiler/RA passes.
 class DiagnosticOptions {
@@ -28,8 +28,10 @@ abstract class ErrorHandler {
 /// Base emitter class (assembler or compiler).
 class BaseEmitter {
   final CodeHolder code;
-  BaseLogger? logger;
   ErrorHandler? errorHandler;
+
+  /// The logger set by [setLogger] (`EmitterFlags::kOwnLogger`), or null.
+  Logger? _ownLogger;
 
   int encodingOptions = EncodingOptions.kNone;
   int diagnosticOptions = DiagnosticOptions.kNone;
@@ -39,17 +41,42 @@ class BaseEmitter {
 
   BaseEmitter(this.code);
 
-  /// Sets a logger for formatted output.
-  void setLogger(BaseLogger logger) {
-    this.logger = logger;
+  /// The logger of this emitter (`logger()`): its own logger, or the
+  /// logger of [code].
+  Logger? get logger => _ownLogger ?? code.logger;
+
+  /// Whether the emitter has a logger (`has_logger()`).
+  bool get hasLogger => logger != null;
+
+  /// Whether the emitter has its own logger (`has_own_logger()`).
+  bool get hasOwnLogger => _ownLogger != null;
+
+  /// Sets the logger of this emitter (`set_logger()`); null resets it to the
+  /// logger of [code].
+  void setLogger(Logger? logger) {
+    _ownLogger = logger;
   }
+
+  /// Resets the logger to the one of [code] (`reset_logger()`).
+  void resetLogger() => setLogger(null);
+
+  /// Inline comment of the next instruction or label (`inline_comment()`),
+  /// appended to its logged line; reset after every instruction and label.
+  String? inlineComment;
+
+  /// Sets the inline comment of the next instruction or label
+  /// (`set_inline_comment()`).
+  void setInlineComment(String? s) => inlineComment = s;
+
+  /// Resets the inline comment (`reset_inline_comment()`).
+  void resetInlineComment() => inlineComment = null;
 
   /// Sets an error handler.
   void setErrorHandler(ErrorHandler handler) {
     errorHandler = handler;
   }
 
-  /// Emits a log line if a logger is attached.
+  /// Logs [message] as is if a logger is attached (`logger()->log()`).
   void log(String message) {
     logger?.log(message);
   }

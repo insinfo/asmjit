@@ -8,10 +8,13 @@ library;
 import 'code_buffer.dart';
 import 'code_holder.dart';
 import 'emitter.dart';
+import 'emitter_utils.dart';
 import 'error.dart';
 import 'fixup.dart';
+import 'formatter.dart';
 import 'globals.dart';
 import 'labels.dart';
+import 'type.dart';
 
 /// Base class of `X86Assembler` and `A64Assembler` (`BaseAssembler`).
 abstract class BaseAssembler extends BaseEmitter {
@@ -40,7 +43,7 @@ abstract class BaseAssembler extends BaseEmitter {
       throw AsmJitException(
           AsmJitError.invalidSection, 'Section ${section.name} is not in code');
     }
-    log('.section ${section.name} {#${section.id}}');
+    log('.section ${section.name} {#${section.id}}\n');
     _section = section;
     onSectionChanged(section);
   }
@@ -55,8 +58,25 @@ abstract class BaseAssembler extends BaseEmitter {
   /// Creates a new named label.
   Label newNamedLabel(String name) => code.newNamedLabel(name);
 
-  /// Binds [label] to the current offset of [currentSection] (`bind()`).
-  void bind(Label label) => code.bindLabel(label, _section.id, offset);
+  /// Binds [label] to the current offset of [currentSection] (`bind()`);
+  /// logs it as `EmitterUtils::log_label_bound()`.
+  void bind(Label label) {
+    try {
+      code.bindLabel(label, _section.id, offset);
+    } finally {
+      if (logger != null) EmitterUtils.logLabelBound(this, label.id);
+      resetInlineComment();
+    }
+  }
+
+  /// Logs [text] followed by '\n' if the assembler has a logger
+  /// (`comment()`).
+  void comment(String text) {
+    final logger = this.logger;
+    if (logger == null) return;
+    logger.log(text);
+    logger.log('\n');
+  }
 
   // ===========================================================================
   // Align
@@ -86,6 +106,15 @@ abstract class BaseAssembler extends BaseEmitter {
   void embed(List<int> data) {
     if (data.isEmpty) return;
     buffer.emitBytes(data);
+
+    final logger = this.logger;
+    if (logger != null) {
+      final sb = StringBuffer();
+      Formatter.formatData(
+          sb, logger.flags, code.env.arch, TypeId.uint8, data, data.length, 1);
+      sb.write('\n');
+      logger.logBuffer(sb);
+    }
   }
 
   /// Embeds [items] of [typeSize] bytes each (1, 2, 4 or 8), little endian,
@@ -95,6 +124,8 @@ abstract class BaseAssembler extends BaseEmitter {
       throw AsmJitException(
           AsmJitError.invalidArgument, 'Invalid data size: $typeSize');
     }
+    if (items.isEmpty || repeatCount == 0) return;
+    final start = buffer.length;
     for (var r = 0; r < repeatCount; r++) {
       for (final v in items) {
         switch (typeSize) {
@@ -108,6 +139,21 @@ abstract class BaseAssembler extends BaseEmitter {
             buffer.emit64(v);
         }
       }
+    }
+
+    final logger = this.logger;
+    if (logger != null) {
+      final sb = StringBuffer();
+      Formatter.formatData(
+          sb,
+          logger.flags,
+          code.env.arch,
+          _dataTypeIdBySize(typeSize),
+          buffer.bytes.sublist(start, start + items.length * typeSize),
+          items.length,
+          repeatCount);
+      sb.write('\n');
+      logger.logBuffer(sb);
     }
   }
 
@@ -149,7 +195,16 @@ abstract class BaseAssembler extends BaseEmitter {
           AsmJitError.invalidOperandSize, 'Invalid data size: $dataSize');
     }
 
-    log('.${_dataTypeName(dataSize)} L${label.id}');
+    final logger = this.logger;
+    if (logger != null) {
+      final sb = StringBuffer('.');
+      Formatter.formatDataType(
+          sb, logger.flags, code.env.arch, _dataTypeIdBySize(dataSize));
+      sb.write(' ');
+      Formatter.formatLabel(sb, FormatFlags.kNone, this, label.id);
+      sb.write('\n');
+      logger.logBuffer(sb);
+    }
 
     final re = code.newRelocEntry(RelocType.relToAbs);
     re.sourceSectionId = _section.id;
@@ -187,7 +242,18 @@ abstract class BaseAssembler extends BaseEmitter {
           AsmJitError.invalidOperandSize, 'Invalid data size: $dataSize');
     }
 
-    log('.${_dataTypeName(dataSize)} (L${label.id} - L${base.id})');
+    final logger = this.logger;
+    if (logger != null) {
+      final sb = StringBuffer('.');
+      Formatter.formatDataType(
+          sb, logger.flags, code.env.arch, _dataTypeIdBySize(dataSize));
+      sb.write(' (');
+      Formatter.formatLabel(sb, FormatFlags.kNone, this, label.id);
+      sb.write(' - ');
+      Formatter.formatLabel(sb, FormatFlags.kNone, this, base.id);
+      sb.write(')\n');
+      logger.logBuffer(sb);
+    }
 
     // If both labels are bound within the same section it means the delta
     // can be calculated now.
@@ -209,10 +275,21 @@ abstract class BaseAssembler extends BaseEmitter {
     }
   }
 
-  static String _dataTypeName(int size) => switch (size) {
-        1 => 'u8',
-        2 => 'u16',
-        4 => 'u32',
-        _ => 'u64',
+  /// `data_type_id_by_size_table`.
+  static TypeId _dataTypeIdBySize(int size) => switch (size) {
+        1 => TypeId.uint8,
+        2 => TypeId.uint16,
+        4 => TypeId.uint32,
+        8 => TypeId.uint64,
+        _ => TypeId.void_,
       };
+
+  /// Logs `align <alignment>` (the end of `align()` of the architecture
+  /// assemblers).
+  void logAlign(int alignment) {
+    final logger = this.logger;
+    if (logger == null) return;
+    logger.log('${' ' * logger.indentation(FormatIndentationGroup.code)}'
+        'align $alignment\n');
+  }
 }

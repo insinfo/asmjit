@@ -8,6 +8,7 @@ import '../core/code_buffer.dart';
 import '../core/assembler.dart';
 import '../core/globals.dart' show AlignMode;
 import '../core/emitter.dart';
+import '../core/emitter_utils.dart';
 import '../core/error.dart';
 import '../core/func.dart';
 import '../core/labels.dart';
@@ -22,6 +23,7 @@ import 'x86_simd.dart';
 import 'x86_inst_db.g.dart';
 import 'x86_emit.dart';
 import 'x86_emit_helper.dart';
+import 'x86_formatter.dart';
 
 /// x86/x64 Assembler.
 ///
@@ -59,10 +61,32 @@ class X86Assembler extends BaseAssembler {
   /// Emits a raw instruction by ID with generic operands (registers,
   /// [X86Mem], integers or [Imm] immediates and [Label]s), encoded as
   /// upstream `x86::Assembler::_emit()`.
+  ///
+  /// With a logger, the instruction is logged as upstream
+  /// `EmitterUtils::log_instruction_emitted()` does.
   void emit(int instId, List<Object> ops) {
     instructionCount++;
     _emitter.encodingOptions = encodingOptions;
-    _emitter.emit(instId, ops);
+    try {
+      if (logger == null) {
+        _emitter.emit(instId, ops);
+        return;
+      }
+      final extraReg = _emitter.extraRegSource;
+      final start = buffer.length;
+      _emitter.emit(instId, ops);
+      final options = _emitter.lastOptions;
+      EmitterUtils.logInstructionEmitted(
+          this,
+          (sb, flags) => X86Formatter.formatInstruction(
+              sb, flags, this, code.env.arch, instId, ops,
+              options: options, extraReg: extraReg),
+          buffer.bytes.sublist(start),
+          _emitter.lastRelSize,
+          _emitter.lastImmSize);
+    } finally {
+      resetInlineComment();
+    }
   }
 
   /// Emits moves required to assign arguments if any remapping is needed.
@@ -112,10 +136,13 @@ class X86Assembler extends BaseAssembler {
   /// Aligns the current offset (`x86::Assembler::align()`): NOPs for code
   /// (the multi-byte NOPs of [nopN] with `EncodingOptions.kOptimizedAlign`),
   /// `0xCC` for data, zeros for [AlignMode.zero].
+  ///
+  /// As upstream, the alignment is logged also when the offset is already
+  /// aligned (but not for an alignment of 0 or 1).
   @override
   void align(AlignMode alignMode, int alignment) {
+    if (alignment <= 1) return;
     var i = alignPadding(alignment);
-    if (i == 0) return;
     switch (alignMode) {
       case AlignMode.code:
         if ((encodingOptions & EncodingOptions.kOptimizedAlign) != 0) {
@@ -128,7 +155,7 @@ class X86Assembler extends BaseAssembler {
       case AlignMode.zero:
         _buf.emitZeros(i);
     }
-    log('align $alignment');
+    logAlign(alignment);
   }
 
   // ===========================================================================
@@ -259,8 +286,9 @@ class X86Assembler extends BaseAssembler {
   void imulRRI(X86Gp dst, X86Gp src, int imm) =>
       emit(X86InstId.kImul, [dst, src, imm]);
 
-  /// IMUL dst, imm (dst = dst * imm).
-  void imulRI(X86Gp dst, int imm) => emit(X86InstId.kImul, [dst, imm]);
+  /// IMUL dst, imm (dst = dst * imm): as upstream `imul(Gp, Imm)`, an alias
+  /// of `imul dst, dst, imm` (so it is also logged with three operands).
+  void imulRI(X86Gp dst, int imm) => emit(X86InstId.kImul, [dst, dst, imm]);
 
   /// XOR dst, src.
   void xorRR(X86Gp dst, X86Gp src) => emit(X86InstId.kXor, [dst, src]);

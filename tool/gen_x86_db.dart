@@ -476,6 +476,27 @@ class X86DbGenerator {
     buffer.writeln('];');
     buffer.writeln('');
 
+    // Alias formats (the `aliases` section of isa_x86.json): upstream stores
+    // the `format` of an instruction after its name in the name string table
+    // when it differs from the name, and `inst_id_to_string()` prints it with
+    // `InstStringifyOptions::kAliases`.
+    final aliases = (_json['aliases'] as Map<String, dynamic>? ?? const {});
+    buffer
+        .writeln('/// Name of an instruction with aliases, by instruction id, '
+            'as upstream');
+    buffer.writeln('/// `inst_id_to_string()` prints it with '
+        '`InstStringifyOptions::kAliases`');
+    buffer.writeln('/// (the `format` of the `aliases` of isa_x86.json).');
+    buffer.writeln('const kX86InstAliasFormats = <int, String>{');
+    for (final inst in byId) {
+      final a = aliases[inst.name] as Map<String, dynamic>?;
+      final format = a?['format'] as String?;
+      if (format == null || format == inst.name) continue;
+      buffer.writeln("  ${inst.id}: '$format',");
+    }
+    buffer.writeln('};');
+    buffer.writeln('');
+
     // Generate lookup by name
     buffer.writeln('/// Lookup instruction by name.');
     buffer.writeln('X86InstInfo? x86InstByName(String name) {');

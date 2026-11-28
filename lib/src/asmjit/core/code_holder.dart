@@ -10,7 +10,7 @@ import 'code_writer.dart';
 import 'environment.dart';
 import 'error.dart';
 import 'fixup.dart';
-import 'formatter.dart';
+import 'logger.dart';
 import 'globals.dart';
 import 'labels.dart';
 
@@ -259,8 +259,9 @@ class CodeHolder {
   /// The text (code) section.
   late final Section text;
 
-  /// Optional logger attached to this code holder.
-  BaseLogger? logger;
+  /// Logger attached to this code holder (`logger()`): the emitters
+  /// attached to the code log through it unless they have their own.
+  Logger? logger;
 
   /// All sections.
   final List<Section> _sections = [];
@@ -609,22 +610,22 @@ class CodeHolder {
   /// Binds a label to the current position in the text section.
   void bind(Label label) => bindLabel(label, text.id, text.buffer.length);
 
-  /// Attaches a logger to the code holder.
-  void attach(BaseLogger logger) {
+  /// Attaches a logger to the code holder (alias of [setLogger]).
+  void attach(Logger logger) {
     this.logger = logger;
   }
 
-  /// Sets a logger (alias for attach).
-  void setLogger(BaseLogger logger) {
-    attach(logger);
+  /// Sets the logger to [logger] (`set_logger()`).
+  void setLogger(Logger? logger) {
+    this.logger = logger;
   }
 
-  /// Detaches the current logger.
+  /// Detaches the current logger (alias of [resetLogger]).
   void detach() {
     logger = null;
   }
 
-  /// Resets the logger (alias for detach).
+  /// Resets the logger (`reset_logger()`).
   void resetLogger() {
     detach();
   }

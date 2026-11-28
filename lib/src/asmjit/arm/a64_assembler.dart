@@ -7,9 +7,11 @@ import '../core/code_buffer.dart';
 import '../core/labels.dart';
 import 'a64.dart';
 import 'a64_emit.dart';
+import 'a64_formatter.dart';
 import 'a64_inst_db.g.dart';
 
 import '../core/assembler.dart';
+import '../core/emitter_utils.dart';
 import '../core/error.dart';
 import '../core/globals.dart' show AlignMode;
 
@@ -39,9 +41,32 @@ class A64Assembler extends BaseAssembler {
   /// Emits a raw instruction by ID with generic operands (registers,
   /// [A64Mem], integers, [A64ShiftOp], [A64Cond] and [Label]s), encoded as
   /// upstream `a64::Assembler::_emit()`.
+  ///
+  /// With a logger, the instruction is logged as upstream
+  /// `EmitterUtils::log_instruction_emitted()` does: the upstream instruction
+  /// the encoder used (an alternative such as LDUR of LDR included), its
+  /// condition code and no relocation part.
   void emit(int instId, List<Object> ops) {
     instructionCount++;
-    _emitter.emit(instId, ops);
+    try {
+      if (logger == null) {
+        _emitter.emit(instId, ops);
+        return;
+      }
+      final start = buffer.length;
+      _emitter.emit(instId, ops);
+      final (_, cc, upOps) = A64Emitter.toUpstream(instId, ops);
+      final upId = _emitter.lastInstId;
+      EmitterUtils.logInstructionEmitted(
+          this,
+          (sb, flags) => A64Formatter.formatUpstreamInstruction(
+              sb, flags, this, code.env.arch, upId, cc, upOps),
+          buffer.bytes.sublist(start),
+          0,
+          0);
+    } finally {
+      resetInlineComment();
+    }
   }
 
   // ===========================================================================
@@ -660,7 +685,7 @@ class A64Assembler extends BaseAssembler {
       case AlignMode.zero:
         _buf.emitZeros(i);
     }
-    log('align $alignment');
+    logAlign(alignment);
   }
 
   /// BRK - Breakpoint.

@@ -16,7 +16,9 @@ export 'src/asmjit/core/fixup.dart';
 export 'src/asmjit/core/labels.dart';
 export 'src/asmjit/core/operand.dart';
 export 'src/asmjit/core/const_pool.dart';
-export 'src/asmjit/core/formatter.dart';
+export 'src/asmjit/core/formatter.dart'
+    hide appendUint, appendInt, appendHex, padEnd;
+export 'src/asmjit/core/logger.dart';
 export 'src/asmjit/core/emitter.dart';
 export 'src/asmjit/core/assembler.dart';
 export 'src/asmjit/core/inst_api.dart';
@@ -64,6 +66,7 @@ export 'src/asmjit/x86/x86_func.dart';
 export 'src/asmjit/x86/x86_simd.dart';
 export 'src/asmjit/x86/x86_inst_db.g.dart';
 export 'src/asmjit/x86/x86_serializer.dart';
+export 'src/asmjit/x86/x86_formatter.dart';
 
 // ARM64
 export 'src/asmjit/arm/a64.dart' hide sp;
@@ -75,6 +78,7 @@ export 'src/asmjit/arm/a64_code_builder.dart';
 export 'src/asmjit/arm/a64_func.dart';
 export 'src/asmjit/arm/a64_inst_db.g.dart';
 export 'src/asmjit/arm/a64_serializer.dart';
+export 'src/asmjit/arm/a64_formatter.dart';
 
 // Inline
 export 'src/inline/inline_bytes.dart';
