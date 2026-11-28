@@ -1412,9 +1412,8 @@ mixin UniCompilerA64 on UniCompilerBase {
     // generic mapping below gives.
     if (op == UniOpCond.assignAdd &&
         (cond == CondCode.kCarry || cond == CondCode.kNotCarry)) {
-      cond = cond == CondCode.kCarry
-          ? CondCode.kUnsignedGE
-          : CondCode.kUnsignedLT;
+      cond =
+          cond == CondCode.kCarry ? CondCode.kUnsignedGE : CondCode.kUnsignedLT;
     }
 
     // optimize()
