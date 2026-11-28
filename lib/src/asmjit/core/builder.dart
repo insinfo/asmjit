@@ -142,8 +142,10 @@ const int kInstOptionUnfollow = 0x00000002;
 
 /// Instruction node.
 class InstNode extends BaseNode {
-  /// Instruction ID.
-  final int instId;
+  /// Instruction ID (`BaseInst::inst_id()`; the register allocator may
+  /// change it, as upstream `set_inst_id()`, e.g. to transform a VEX
+  /// instruction to its EVEX form).
+  int instId;
 
   /// Instruction operands.
   final List<Operand> operands;

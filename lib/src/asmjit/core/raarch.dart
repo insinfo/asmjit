@@ -150,6 +150,12 @@ abstract class RAArch {
   /// the id of [seen], a register operand that uses it); [seen] by default.
   BaseReg virtRegOperand(VirtReg vr, BaseReg seen) => seen;
 
+  /// Called after the virtual registers of [node] were rewritten to
+  /// physical ones; [combinedRegIds] is the OR of the rewritten register ids
+  /// (`combined_reg_ids` of upstream `rewrite()`), e.g. to transform a VEX
+  /// instruction to EVEX when it got a register above 15.
+  void onRewrite(InstNode node, int combinedRegIds) {}
+
   /// Fills allocatable ([avail]) and callee-saved ([preserved]) registers.
   ///
   /// [func] is the function being allocated: its calling convention gives

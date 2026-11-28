@@ -42,6 +42,7 @@ mixin UniCompilerX86 on UniCompilerBase {
         features.avx512bw &&
         features.avx512dq &&
         features.avx512vl) {
+      _vecRegCount = 32;
       _avxExtMask |= (1 << AVXExt.kAVX512.index);
       if (features.avx512vnni) {
         _avxExtMask |= (1 << AVXExt.kAVX512_VNNI.index);
@@ -52,10 +53,6 @@ mixin UniCompilerX86 on UniCompilerBase {
     if (features.fma) {
       _fMAddOpBehavior = FMAddOpBehavior.fmaStoreToAny;
     }
-
-    // Upstream uses 32 vector registers with AVX-512; the port's x86
-    // register allocator still allocates XMM0-15 only.
-    if (hasAvx512) _vecRegCount = 16;
   }
 
   /// Gets the maximum vector width supported by CPU features.

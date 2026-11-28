@@ -37,6 +37,14 @@ typedef UjitX64Emit = void Function(UniCompiler uc, X86Gp p);
 /// default) and the CPU [features], at the vector [width], and returns the
 /// flattened machine code.
 Uint8List ujitX64Code(UjitX64Emit emit,
+        {CpuFeatures features = kUjitAvx512Features,
+        VecWidth width = VecWidth.k512,
+        Environment? env}) =>
+    ujitX64Compile(emit, features: features, width: width, env: env).$1;
+
+/// [ujitX64Code] that also returns the compiler, whose nodes keep the
+/// instructions with the physical registers the register allocator chose.
+(Uint8List, X86Compiler) ujitX64Compile(UjitX64Emit emit,
     {CpuFeatures features = kUjitAvx512Features,
     VecWidth width = VecWidth.k512,
     Environment? env}) {
@@ -52,7 +60,7 @@ Uint8List ujitX64Code(UjitX64Emit emit,
   uc.endFunc();
   cc.finalize();
   cc.serializeToAssembler(X86Assembler(code));
-  return code.finalize().textBytes;
+  return (code.finalize().textBytes, cc);
 }
 
 /// Upper-case hex of [bytes] (as the upstream byte dumps).

@@ -103,12 +103,17 @@ class X86RAArch extends RAArch {
           ? callConv.id == CallConvId.x64Windows
           : cc.environment.os == 'windows';
       _isWindowsTarget = isWindows;
-      _avxEnabled = func?.frame.isAvxEnabled() ?? false;
+      // As upstream `X86RAPass::on_init()` and `EmitHelper::reset()`:
+      // AVX-512 implies AVX, and a 64-bit function with AVX-512 enabled
+      // allocates 32 vector registers (XMM/YMM/ZMM16-31 need EVEX, the
+      // instructions without an EVEX form restrict their operands to 0-15,
+      // see [analyzeInst]).
+      final avx512Enabled = func?.frame.isAvx512Enabled() ?? false;
+      _avxEnabled = (func?.frame.isAvxEnabled() ?? false) || avx512Enabled;
 
       // All 16 GPs except RSP (stack pointer) and RBP (frame pointer).
       avail[RegGroup.gp] = 0xFFFF & ~(1 << 4) & ~(1 << 5);
-      // XMM0-XMM15 (AVX-512 registers are not allocated yet).
-      avail[RegGroup.vec] = 0xFFFF;
+      avail[RegGroup.vec] = avx512Enabled ? 0xFFFFFFFF : 0xFFFF;
       // K1-K7 (K0 cannot be used as a write mask selector).
       avail[RegGroup.mask] = 0xFE;
 
@@ -411,6 +416,45 @@ class X86RAArch extends RAArch {
     }
 
     return ops;
+  }
+
+  /// `transform_vex_to_evex()`: the EVEX instruction of a VEX instruction
+  /// flagged `EvexTransformable` in the instruction database.
+  static const Map<int, int> _vexToEvex = {
+    X86InstId.kVbroadcastf128: X86InstId.kVbroadcastf32x4,
+    X86InstId.kVbroadcasti128: X86InstId.kVbroadcasti32x4,
+    X86InstId.kVextractf128: X86InstId.kVextractf32x4,
+    X86InstId.kVextracti128: X86InstId.kVextracti32x4,
+    X86InstId.kVinsertf128: X86InstId.kVinsertf32x4,
+    X86InstId.kVinserti128: X86InstId.kVinserti32x4,
+    X86InstId.kVmovdqa: X86InstId.kVmovdqa32,
+    X86InstId.kVmovdqu: X86InstId.kVmovdqu32,
+    X86InstId.kVpand: X86InstId.kVpandd,
+    X86InstId.kVpandn: X86InstId.kVpandnd,
+    X86InstId.kVpor: X86InstId.kVpord,
+    X86InstId.kVpxor: X86InstId.kVpxord,
+    X86InstId.kVroundpd: X86InstId.kVrndscalepd,
+    X86InstId.kVroundps: X86InstId.kVrndscaleps,
+    X86InstId.kVroundsd: X86InstId.kVrndscalesd,
+    X86InstId.kVroundss: X86InstId.kVrndscaless,
+  };
+
+  /// Part of upstream `X86RAPass::rewrite()`: a VEX instruction that can be
+  /// transformed to EVEX (`RATiedFlags::kInst_IsTransformable`, set by
+  /// `on_instruction()` for instructions that are not EVEX but flagged
+  /// `EvexTransformable`) becomes EVEX when it got a register above 15.
+  @override
+  void onRewrite(InstNode node, int combinedRegIds) {
+    if (combinedRegIds < 16) return;
+    final instId = node.instId;
+    if (instId < 0 || instId >= kX86InstDb.length) return;
+    final dbFlags = kX86InstDb[instId].dbFlags;
+    if ((dbFlags & X86InstDbFlags.kEvex) != 0 ||
+        (dbFlags & X86InstDbFlags.kEvexTransformable) == 0) {
+      return;
+    }
+    final evexId = _vexToEvex[instId];
+    if (evexId != null) node.instId = evexId;
   }
 
   @override
@@ -1197,7 +1241,7 @@ class X86RAArch extends RAArch {
       if (totalStackSize > 0)
         InstNode(X86InstId.kSub, [rsp, Imm(totalStackSize)]),
       for (final slot in vecSlots)
-        InstNode(vecSaveBytes == 32 ? X86InstId.kVmovdqu : X86InstId.kMovdqu, [
+        InstNode(_vecSaveInstId(slot.key.id, vecSaveBytes), [
           X86Mem.baseDisp(rbp, -slot.value, size: vecSaveBytes),
           vecSaveBytes == 32 ? X86Ymm(slot.key.id) : slot.key
         ]),
@@ -1221,8 +1265,7 @@ class X86RAArch extends RAArch {
       for (final slot in vecSlots.reversed) {
         ctx.insertBefore(
             ret,
-            InstNode(
-                vecSaveBytes == 32 ? X86InstId.kVmovdqu : X86InstId.kMovdqu, [
+            InstNode(_vecSaveInstId(slot.key.id, vecSaveBytes), [
               vecSaveBytes == 32 ? X86Ymm(slot.key.id) : slot.key,
               X86Mem.baseDisp(rbp, -slot.value, size: vecSaveBytes)
             ]));
@@ -1241,6 +1284,16 @@ class X86RAArch extends RAArch {
       compiler.nodes.remove(ret);
     }
   }
+
+  /// The save/restore instruction of the callee-saved vector register [id]:
+  /// XMM16-31 (preserved by the light calls of a function with AVX-512)
+  /// have no legacy SSE encoding, so they use `vmovups` as upstream
+  /// `get_xmm_mov_inst()` does with AVX (it is encoded with EVEX).
+  static int _vecSaveInstId(int id, int bytes) => id >= 16
+      ? X86InstId.kVmovups
+      : bytes == 32
+          ? X86InstId.kVmovdqu
+          : X86InstId.kMovdqu;
 
   static int _alignUp(int value, int alignment) =>
       (value + alignment - 1) & ~(alignment - 1);

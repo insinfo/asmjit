@@ -661,6 +661,19 @@ class RAPass extends CompilerPass {
         final ops = _instOps(node);
         if (ops != null) {
           for (final o in ops) {
+            // As upstream `build_liveness()`: the registers an instruction
+            // accepts (e.g. XMM0-15 for one without an EVEX form) restrict
+            // the registers preferred for its work registers.
+            if (!o.reg.isPhysical && !_isStackSlotReg(o.reg)) {
+              final workId = _virtIdToWorkId[o.reg.id];
+              if (workId != null) {
+                _allocator.workRegById(workId)
+                  ..restrictPreferredMask(o.useMask)
+                  ..restrictPreferredMask(o.outMask);
+              }
+            }
+          }
+          for (final o in ops) {
             if (o.isRead && !_isStackSlotReg(o.reg)) {
               _activateUse(o.reg, activeRegs, startPos, node.position);
             }
@@ -1738,6 +1751,8 @@ class RAPass extends CompilerPass {
       return _allocator.curAssignment.workToPhysId(reg.group, workId);
     }
 
+    // OR of the rewritten register ids (`combined_reg_ids`).
+    var combinedRegIds = 0;
     for (int i = 0; i < node.opCount; i++) {
       final op = node.operands[i];
       if (op is BaseReg && !op.isPhysical && !op.isNone) {
@@ -1747,6 +1762,7 @@ class RAPass extends CompilerPass {
                 write: (f & (RATiedFlags.kOut | RATiedFlags.kWrite)) != 0);
         if (physId != RAAssignment.kPhysNone) {
           node.operands[i] = op.toPhys(physId);
+          combinedRegIds |= physId;
         }
       } else if (op is BaseMem) {
         // Caso especial: operandos de stack criados via newStack (base = VirtReg
@@ -1763,6 +1779,7 @@ class RAPass extends CompilerPass {
                     slotPhys[(RAInstOp.kSlotMemIndex, i)] ?? physOf(op.index!);
                 if (physId != RAAssignment.kPhysNone) {
                   newIndex = op.index!.toPhys(physId);
+                  combinedRegIds |= physId;
                 }
               }
 
@@ -1785,6 +1802,7 @@ class RAPass extends CompilerPass {
               slotPhys[(RAInstOp.kSlotMemBase, i)] ?? physOf(op.base!);
           if (physId != RAAssignment.kPhysNone) {
             newBase = op.base!.toPhys(physId);
+            combinedRegIds |= physId;
           }
         }
 
@@ -1793,6 +1811,7 @@ class RAPass extends CompilerPass {
               slotPhys[(RAInstOp.kSlotMemIndex, i)] ?? physOf(op.index!);
           if (physId != RAAssignment.kPhysNone) {
             newIndex = op.index!.toPhys(physId);
+            combinedRegIds |= physId;
           }
         }
 
@@ -1805,6 +1824,7 @@ class RAPass extends CompilerPass {
         }
       }
     }
+    _arch.onRewrite(node, combinedRegIds);
   }
 
   int _resolvePhysId(RATiedReg tied) {
