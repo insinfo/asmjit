@@ -1,0 +1,156 @@
+=== x64_labels
+entry:
+mov eax, 1
+jmp L0
+jnz L0
+lea rcx, [L0]
+add eax, 2                                  ; comment of add
+align 16
+align 16
+L0:                                         ; bound here
+short jmp L0
+short jz L0
+vpshufd xmm0, xmm1, 27
+ret
+=== x64_labels_all
+entry:
+mov eax, 1                                  ; B801000000
+jmp L0                                      ; E9........
+jnz|jne L0                                  ; 0F85........
+lea rcx, [L0]                               ; 488D0D........
+add eax, 2                                  ; 83C002                  | comment of add
+align 16
+align 16
+L0:                                         ;                         | bound here
+short jmp L0                                ; EBFE
+short jz|je L0                              ; 74FC
+vpshufd xmm0, xmm1, 0x1B{0|1|2|3}           ; C5F970C11B
+ret                                         ; C3
+=== x64_data
+L0:
+.db 0x01, 0x02, 0x03, 0xFF
+.db 0x7F
+.repeat 2 .dw 0x1234
+.repeat 3 .dd 0x12345678
+.dq 0x123456789ABCDEF0
+align 8
+align 16
+L1:
+.dd (L1 - L0)
+.dq (L1 - L0)
+; a comment line
+.section .data {#1}
+.dd 0x0000CAFE
+.section .text {#0}
+ret
+=== x64_data_all
+L0:
+.db 0x01, 0x02, 0x03, 0xFF
+.db 0x7F
+.repeat 2 .dw 0x1234
+.repeat 3 .dd 0x12345678
+.dq 0x123456789ABCDEF0
+align 8
+align 16
+L1:
+.dd (L1 - L0)
+.dq (L1 - L0)
+; a comment line
+.section .data {#1}
+.dd 0x0000CAFE
+.section .text {#0}
+ret                                         ; C3
+=== x64_indent
+  L0:                         ;                   | label comment
+    mov rax, rbx              ; 4889D8            | instruction comment
+    align 8
+    short jmp L0              ; EBF6
+=== a64_labels
+L0:
+mov w0, 1
+b L1
+b.ne L1
+cbz x1, done
+add x0, x1, x2, 3                           ; comment of add
+ldur x2, [x3, -8]
+align 16
+L1:
+b L0
+done:
+.byte 0x01, 0x02, 0x03
+align 8
+.repeat 2 .word 0x12345678
+.xword 0x0000000000000001
+.word (L1 - L0)
+ret x30
+=== a64_labels_all
+L0:
+mov w0, 1                                   ; 20008052
+b L1                                        ; 00000014
+b.ne L1                                     ; 01000054
+cbz x1, done                                ; 010000B4
+add x0, x1, x2, 3                           ; 200C028B                | comment of add
+ldur x2, [x3, 0xFFFFFFFFFFFFFFF8]           ; 62805FF8
+align 16
+L1:
+b L0                                        ; F8FFFF17
+done:
+.byte 0x01, 0x02, 0x03
+align 8
+.repeat 2 .word 0x12345678
+.xword 0x0000000000000001
+.word (L1 - L0)
+ret x30                                     ; C0035FD6
+=== x86_compiler_func
+.section .text
+L1: int32@eax Func(int32@edi a, int32@esi b, uint64@rdx p)
+mov %3, a
+add %3, b
+cmp %3, 10
+jle L2
+mov dword ptr [p], %3
+movsxd %4, %3
+add %4, 1
+L2:
+imul %3, b, 3
+named:
+[FuncRet] %3
+L0:
+[FuncEnd]
+=== x86_compiler_func_regtype
+.section .text
+L1: int32@eax Func(int32@edi a, int32@esi b, uint64@rdx p)
+mov %3@gpd, a@gpd
+add %3@gpd, b@gpd
+cmp %3@gpd, 10
+jle L2
+mov dword ptr [p@gpq], %3@gpd
+movsxd %4@gpq, %3@gpd
+add %4@gpd, 1
+L2:
+imul %3@gpd, b@gpd, 3
+named:
+[FuncRet] %3@gpd
+L0:
+[FuncEnd]
+=== x86_compiler_void
+.section .text
+L1: void Func(void)
+; body
+xorps x, x                                  ; zero x
+addsd y, x
+.align 16 (code)
+[FuncRet]
+L0:
+[FuncEnd]
+=== a64_compiler_func
+.section .text
+L1: int32@w0 Func(int32@w0 a, int32@w1 b)
+add %2, a, b
+cmp %2, 10
+b.le L2
+sub %2, %2, 1
+L2:
+[FuncRet] %2
+L0:
+[FuncEnd]

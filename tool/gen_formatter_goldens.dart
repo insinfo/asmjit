@@ -5,7 +5,8 @@
 // Every line of the upstream output is the log of one TEST_INSTRUCTION of
 // asmjit-testing/tests/asmjit_test_assembler_<arch>.cpp, in source order, so
 // it is joined by position with test/data/asmjit_assembler_<arch>.txt (the
-// expected hex of both must agree).
+// expected hex of both must agree). The logs of emitter_logs.cpp are copied
+// to test/data/asmjit_formatter_logs.txt.
 //
 // Usage: dart run tool/gen_formatter_goldens.dart <build-dir>
 import 'dart:io';
@@ -53,4 +54,7 @@ void main(List<String> args) {
       ..writeAsStringSync('$sb');
     stdout.writeln('${out.path}: ${cases.length} cases');
   }
+  final logs = File('${args[0]}/emitter_logs.txt')
+      .copySync('test/data/asmjit_formatter_logs.txt');
+  stdout.writeln('${logs.path}: emitter logs and node dumps');
 }

@@ -6,8 +6,10 @@
 #
 # <asmjit-src> is the upstream source tree (asmjit-master) and <build-dir> a
 # scratch directory (upstream is configured there as a static Release
-# library). The outputs are <build-dir>/formatter_{x64,x86,a64}.tsv, which
-# tool/gen_formatter_goldens.dart turns into test/data/asmjit_formatter_*.txt.
+# library). The outputs are <build-dir>/formatter_{x64,x86,a64}.tsv (the log
+# of every assembler test case) and <build-dir>/emitter_logs.txt (the logs and
+# node dumps of emitter_logs.cpp), which tool/gen_formatter_goldens.dart turns
+# into test/data/asmjit_formatter_*.txt.
 set -e
 
 SRC="$1"
@@ -25,6 +27,10 @@ clang++ -std=c++17 -O1 -DASMJIT_STATIC -I"$HERE" -I"$SRC" \
   "$T/asmjit_test_assembler_x86.cpp" \
   "$T/asmjit_test_assembler_a64.cpp" \
   "$OUT/lib/libasmjit.a" -o "$OUT/formatter_goldens"
+
+clang++ -std=c++17 -O1 -DASMJIT_STATIC -I"$SRC" \
+  "$HERE/emitter_logs.cpp" "$OUT/lib/libasmjit.a" -o "$OUT/emitter_logs"
+"$OUT/emitter_logs" > "$OUT/emitter_logs.txt"
 
 for a in x64 x86 a64; do
   "$OUT/formatter_goldens" $a > "$OUT/formatter_$a.tsv"
