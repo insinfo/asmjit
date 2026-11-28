@@ -1406,6 +1406,17 @@ mixin UniCompilerA64 on UniCompilerBase {
       cond = cond == CondCode.kBTNotZero ? CondCode.kNotZero : CondCode.kZero;
     }
 
+    // Likewise kCarry / kNotCarry are the x86 CF conditions (kUnsignedLT /
+    // kUnsignedGE). After ADDS the carry is CS (upstream `arm::CondCode::
+    // kCarry` == kCS); after SUBS / CMP the borrow is CC, which is what the
+    // generic mapping below gives.
+    if (op == UniOpCond.assignAdd &&
+        (cond == CondCode.kCarry || cond == CondCode.kNotCarry)) {
+      cond = cond == CondCode.kCarry
+          ? CondCode.kUnsignedGE
+          : CondCode.kUnsignedLT;
+    }
+
     // optimize()
     switch (op) {
       case UniOpCond.compare:
