@@ -430,7 +430,7 @@ void main() {
     // The reference model, also checked with 16 registers (spills).
     test('UniCompiler 128-bit, host features', () {
       final n = _bytesOf(VecWidth.k128);
-      expect(_runPressure(null, VecWidth.k128),
+      expect(_runPressure(CpuInfo.host().features, VecWidth.k128),
           _pressureModel(_pressureInput(n), n));
     }, skip: skipUnlessX64Host);
 
@@ -448,7 +448,15 @@ void main() {
     for (final width in [VecWidth.k128, VecWidth.k256, VecWidth.k512]) {
       test('UniCompiler ${width.name}, AVX-512 (32 registers)', () {
         final n = _bytesOf(width);
-        expect(_runPressure(null, width), _pressureModel(_pressureInput(n), n));
+        // The host features: AVX-512 F/CD/BW/DQ/VL give 32 registers.
+        final features = CpuInfo.host().features;
+        expect(
+            UniCompiler(X86Compiler(env: Environment.host()),
+                    features: features)
+                .vecRegCount,
+            32);
+        expect(_runPressure(features, width),
+            _pressureModel(_pressureInput(n), n));
       },
           skip: hostHasUjitAvx512
               ? false

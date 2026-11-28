@@ -278,11 +278,30 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Comparação de todas as `UniOpVV` com o upstream a 512/256 bits achou um bug do port: as conversões Hi de alargamento a 512 bits não tinham o `vextracti32x8` (corrigido). Novos testes `vv` a 512 bits e `x86_avx512_regs_test` (28 vetores vivos sem spill, codificação conferida em qualquer host, execução nos hosts AVX-512). Todo o código vetorial do UJIT a 128/256/512 bits, também com operandos em 20-31, foi decodificado pelo LLVM: nada inválido a 256/512 bits.
 - Suítes: nativo arm64 18145 (com o Formatter), Rosetta x64 45165, Windows AVX2 51489.
 
+### InstAPI: `validate()` e `query_features()` (2026-11-28)
+- x86: tabelas de assinaturas, índices, features por instrução e flags de CPU vendorizadas em `assets/db/x86_instapi.txt` (`tool/vendor_x86_instapi.dart`, posição de cada linha `#N` conferida) e geradas em `x86_inst_api.g.dart` (`tool/gen_x86_instapi.dart`, chamado pelo `gen_tables.dart`); `x86/x86_inst_api.dart` é port linha a linha de `validate()` e `query_features()`; `InstRWInfo` ganhou `readFlags`/`writeFlags`. AArch64: `query_rw_info()` portado; `validate`/`query_features` são TODO no upstream e retornam Ok como lá.
+- `core/inst_api.dart` com `InstAPI`, `ValidationFlags`, `CpuRWFlags`, `CpuFeatureSet`. `DiagnosticOptions` com os valores do upstream: `kValidateAssembler` valida em `X86Assembler.emit`/`A64Assembler.emit`; `kValidateIntermediate` valida no `inst()` dos compilers (registradores virtuais aceitos); `serializeToAssembler()` repassa as opções como o `finalize()` do upstream. Desligado por padrão; erro lança `AsmJitException` com o erro do upstream.
+- Validação: todas as goldens passam com validação (x86 8327, x64 17891, a64 3992), como o `asmjit_test_assembler --validate` do upstream; **6214 casos gravados do upstream** (`tool/gen_inst_validation_cases.dart`: casos de borda + combinações aleatórias por instrução a partir das assinaturas; resultado do `validate()`, assembler com e sem validação, features e RW info) batem exatamente, salvo `emit(kRet)` sem operandos no A64 (o port acrescenta `x30`; desvio documentado). `asmjit_test_instinfo` portado (24/24 blocos idênticos).
+- Bugs do encoder revelados e corrigidos: REX inválido não forçado em 32 bits (`InvalidRexPrefix`), tamanho de operando dos registradores k (8 → 0, como o upstream; também x87/BND/RIP), jcc para endereço absoluto em 32 bits, ADD/SUB A64 com imediato comparado como signed (`add x0, x1, -1` era aceito) e extend A64 como `int` em vez de `uint32_t`.
+
+### Suíte de testes do UniCompiler do upstream (2026-11-28)
+- `asmjit_test_unicompiler.cpp` (+ referências de `_sse2`/`_avx2fma`) portado em `test/asmjit/upstream_unicompiler_{gp,simd_sse,simd_avx,simd_avx512,simd_host,data}_test.dart` e `test/support/upstream_unicompiler*.dart`: mesmo gerador (`DataGenInt`, semente 0x1234, conferido bit a bit com o C++), referências linha a linha, FMA exato (bit a bit com `fma`/`fmaf` em 400 mil casos), todas as variações e os perfis de CPU do `test_x86_ops()` filtrados pelo host (128/256/512 bits) e `test_a64_ops()`. `UJIT_UC_TRACE=1` imprime cada função antes de executar.
+- Passa em arm64, Rosetta (SSE2..SSE4.2+PCLMUL) e Windows AVX2 (128 e 256 bits). O upstream compilado também passa na própria suíte (arm64 e x86_64), então todas as falhas eram do port:
+  - tabela de constantes estourava (512 bytes para 21 constantes);
+  - a tabela local era embutida antes do `ret`: funções sem `ret()` explícito caíam nos dados (SIGILL no A64);
+  - o A64 informava os comportamentos de FMA/conversão float→int do x86;
+  - carry de `assignAdd` invertido no A64 (o `CondCode` compartilhado usa o sentido x86 de carry).
+- Perfis que dependem de extensões que o `CpuFeatures` do port não modela (MOVBE, AVX_VNNI, AVX512_VBMI...) colapsam no anterior e são pulados.
+
+### CI de 2026-11-28 (`46198291249`)
+- Runners linux-x64 e windows-x64 em Intel Xeon 8573C (AVX-512F/CD/BW/DQ/VL): todos os testes de 512 bits passaram (inclusive `blendvU8` e `UniOpVV avx512-512`), exceto as execuções k256/k512 de `x86_avx512_regs_test`. Era erro do teste: passava `features: null` (nenhuma feature, não as do host), então o caminho de 32 registradores nem era exercitado; corrigido para usar `CpuInfo.host().features` e conferir `vecRegCount == 32`.
+
 ### Próximos passos
-1. Confirmar nos runners AVX-512 do CI: `blendvU8` 512, `UniOpVV avx512-512`, execução do `x86_avx512_regs_test` e o resto de `vvv`/`vvi` a 512 (cortados pelo SIGILL anterior); linux-ia32 com a restrição de 8 bits a 0-3 do `restrict_preferred_mask`.
-2. Em andamento: `validate()`/`query_features()` do InstAPI (x86 e A64) e port de `asmjit_test_unicompiler*.cpp`.
-3. Moves redundantes (`vmovaps` com operandos iguais) não são descartados como no upstream; move pelo tipo (`vmovdqa32`...); consecutive-register ties; retorno x87; layout do constant pool.
-4. Formatter: `format_feature`, `log_instruction_failed`.
+1. Confirmar no CI (runner AVX-512) a execução com 32 registradores (`x86_avx512_regs_test`) e os perfis AVX-512 de `upstream_unicompiler_simd_avx512_test`; linux-ia32 com a restrição de 8 bits a 0-3 do `restrict_preferred_mask`.
+2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
+3. Harness do UJIT (`test/support/ujit_run.dart`) com memória sem tamanho, como o `mem_ptr()` do upstream, para rodar os testes com as duas validações ligadas (o upstream roda a própria suíte assim).
+4. Moves redundantes (`vmovaps` com operandos iguais) não são descartados como no upstream; move pelo tipo (`vmovdqa32`...); consecutive-register ties; retorno x87; layout do constant pool.
+5. Banco A64: separar `asrv/lslv/lsrv/rorv` de `asr/lsl/lsr/ror` (8 casos do formatter).
 
 ---
 
