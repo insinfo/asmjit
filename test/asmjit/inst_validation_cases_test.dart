@@ -8,7 +8,9 @@
 //   - validate: InstAPI::validate() (`x86Validate()` / `a64Validate()`);
 //   - assembler --validate: the assembler with
 //     DiagnosticOptions::kValidateAssembler (error or emitted bytes);
-//   - assembler: the assembler without validation (error or emitted bytes).
+//   - assembler: the assembler without validation (error or emitted bytes);
+//   - query_features / query_rw_info: InstAPI::query_features() and
+//     query_rw_info() of the instructions upstream's builder accepted.
 import 'dart:io';
 
 import 'package:asmjit/asmjit.dart';
@@ -41,17 +43,49 @@ String _asmResult(void Function() emit, CodeHolder code) {
   }
 }
 
-/// The port's answers (validate, assembler --validate, assembler) for an
-/// x86 case.
-List<String> _x86(String arch, String expr) {
-  final env = arch == 'x86' ? Environment.x86() : Environment.x64SysV();
-  String validate() {
-    final code = CodeHolder(env: env, baseAddress: 0);
-    final label = code.newLabel();
-    final inst = parseX86Golden(expr, label: label);
-    return _errName(x86Validate(arch == 'x64', inst.id, inst.ops,
-        options: inst.options, extraReg: inst.extraReg));
+/// `%llX`.
+String _hexU(int v) => v >= 0
+    ? v.toRadixString(16).toUpperCase()
+    : (v >>> 32).toRadixString(16).toUpperCase() +
+        (v & 0xFFFFFFFF).toRadixString(16).toUpperCase().padLeft(8, '0');
+
+/// The features and read/write information of the instruction, in the
+/// format of the upstream recorder.
+List<String> _instInfo(Arch arch, int id, List<Object> ops,
+    {int options = 0, BaseReg? extraReg}) {
+  final features = CpuFeatureSet();
+  final fErr = InstAPI.queryFeatures(arch, id, ops, features,
+      options: options, extraReg: extraReg);
+  final f = fErr != AsmJitError.ok
+      ? 'E:${_errName(fErr)}'
+      : features.isEmpty
+          ? '-'
+          : features.ids.map((i) => kX86FeatureNames[i]).join('|');
+
+  final rw = InstRWInfo();
+  final rwErr = InstAPI.queryRWInfo(arch, id, ops, rw,
+      options: options, extraReg: extraReg);
+  if (rwErr != AsmJitError.ok) return [f, 'E:${_errName(rwErr)}'];
+  final sb = StringBuffer('${_hexU(rw.instFlags)}.${_hexU(rw.readFlags)}.'
+      '${_hexU(rw.writeFlags)}.${rw.rmFeature.isEmpty ? '-' : rw.rmFeature}');
+  for (var i = 0; i < rw.opCount; i++) {
+    final op = rw.operand(i);
+    sb.write(' ${_hexU(op.opFlags)},${_hexU(op.readByteMask)},'
+        '${_hexU(op.writeByteMask)},${_hexU(op.extendByteMask)},'
+        '${op.physId},${op.rmSize},${op.consecutiveLeadCount}');
   }
+  return [f, '$sb'];
+}
+
+/// The port's answers (validate, assembler --validate, assembler, features,
+/// rw info) for an x86 case; the features and rw info only when [recorded]
+/// (upstream's builder accepted the instruction).
+List<String> _x86(String arch, String expr, bool recorded) {
+  final env = arch == 'x86' ? Environment.x86() : Environment.x64SysV();
+  final code = CodeHolder(env: env, baseAddress: 0);
+  final inst = parseX86Golden(expr, label: code.newLabel());
+  final validate = _errName(x86Validate(arch == 'x64', inst.id, inst.ops,
+      options: inst.options, extraReg: inst.extraReg));
 
   String assemble(bool validate) {
     final code = CodeHolder(env: env, baseAddress: 0);
@@ -67,16 +101,22 @@ List<String> _x86(String arch, String expr) {
     }, code);
   }
 
-  return [validate(), assemble(true), assemble(false)];
+  return [
+    validate,
+    assemble(true),
+    assemble(false),
+    ...recorded
+        ? _instInfo(arch == 'x64' ? Arch.x64 : Arch.x86, inst.id, inst.ops,
+            options: inst.options, extraReg: inst.extraReg)
+        : ['-', '-'],
+  ];
 }
 
 /// The port's answers for an AArch64 case.
-List<String> _a64(String expr) {
-  String validate() {
-    final code = CodeHolder(env: Environment.aarch64(), baseAddress: 0);
-    final (id, ops) = parseA64Golden(expr, code);
-    return _errName(InstAPI.validate(Arch.aarch64, id, ops));
-  }
+List<String> _a64(String expr, bool recorded) {
+  final code = CodeHolder(env: Environment.aarch64(), baseAddress: 0);
+  final (id, ops) = parseA64Golden(expr, code);
+  final validate = _errName(InstAPI.validate(Arch.aarch64, id, ops));
 
   String assemble(bool validate) {
     final code = CodeHolder(env: Environment.aarch64(), baseAddress: 0);
@@ -88,7 +128,12 @@ List<String> _a64(String expr) {
     }, code);
   }
 
-  return [validate(), assemble(true), assemble(false)];
+  return [
+    validate,
+    assemble(true),
+    assemble(false),
+    ...recorded ? _instInfo(Arch.aarch64, id, ops) : ['-', '-'],
+  ];
 }
 
 /// Cases where the port deliberately answers differently, by case and
@@ -108,23 +153,38 @@ void main() {
       if (!line.startsWith('#') && line.isNotEmpty) line.split('\t')
   ];
 
-  const columns = ['validate', 'assembler --validate', 'assembler'];
+  // The port's answers, computed once per case.
+  final answers = <List<String>, List<String>>{};
+  List<String> answer(List<String> c) => answers.putIfAbsent(c, () {
+        final expr = c[6];
+        final recorded = c[4] != '-' || c[5] != '-';
+        try {
+          return c[0] == 'a64'
+              ? _a64(expr, recorded)
+              : _x86(c[0], expr, recorded);
+        } catch (e) {
+          return List.filled(5, 'Exception:$e');
+        }
+      });
+
+  const columns = [
+    'validate',
+    'assembler --validate',
+    'assembler',
+    'query_features',
+    'query_rw_info',
+  ];
   for (final arch in ['x86', 'x64', 'a64']) {
-    for (var col = 0; col < 3; col++) {
+    for (var col = 0; col < columns.length; col++) {
       test('$arch ${columns[col]}', () {
         final list = cases.where((c) => c[0] == arch).toList();
         final errors = <String>[];
         for (final c in list) {
-          final expr = c[4];
-          List<String> got;
-          try {
-            got = arch == 'a64' ? _a64(expr) : _x86(arch, expr);
-          } catch (e) {
-            got = List.filled(3, 'Exception:$e');
-          }
+          final expr = c[6];
           if (_deviations.contains('$arch\t$expr\t$col')) continue;
-          if (got[col] != c[1 + col]) {
-            errors.add('$expr: expected ${c[1 + col]}, got ${got[col]}');
+          final got = answer(c)[col];
+          if (got != c[1 + col]) {
+            errors.add('$expr: expected ${c[1 + col]}, got $got');
           }
         }
         expect(errors, isEmpty,

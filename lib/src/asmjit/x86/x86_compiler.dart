@@ -224,6 +224,9 @@ class X86Compiler extends BaseCompiler {
     if (assembler is! X86Assembler) {
       throw ArgumentError('X86Compiler requires X86Assembler');
     }
+    // `Compiler::finalize()`: the assembler gets the compiler's diagnostic
+    // options (`add_diagnostic_options()`).
+    assembler.diagnosticOptions |= diagnosticOptions;
     final serializer = X86Serializer(assembler);
     ir.serializeNodes(nodes, serializer);
   }

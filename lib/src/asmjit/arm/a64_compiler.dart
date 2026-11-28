@@ -207,6 +207,9 @@ class A64Compiler extends BaseCompiler {
     if (assembler is! A64Assembler) {
       throw ArgumentError('A64Compiler requires A64Assembler');
     }
+    // `Compiler::finalize()`: the assembler gets the compiler's diagnostic
+    // options (`add_diagnostic_options()`).
+    assembler.diagnosticOptions |= diagnosticOptions;
     final serializer = A64Serializer(assembler);
     ir.serializeNodes(nodes, serializer);
   }

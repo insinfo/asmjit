@@ -201,9 +201,11 @@ void main() {
               .having((e) => e.code, 'code', AsmJitError.invalidInstruction)));
     });
 
-    test('a function compiles with kValidateIntermediate', () {
-      final cc = X86Compiler(env: x64TestEnv())
-        ..diagnosticOptions = DiagnosticOptions.kValidateIntermediate;
+    test('a function compiles and serializes with validation', () {
+      final code = CodeHolder(env: x64TestEnv());
+      final cc = X86Compiler(env: code.env, labelManager: code.labelManager)
+        ..diagnosticOptions = DiagnosticOptions.kValidateIntermediate |
+            DiagnosticOptions.kValidateAssembler;
       final dst = cc.newGpPtr('dst');
       final val = cc.newGp32('val');
       final signature = FuncSignature()
@@ -220,6 +222,13 @@ void main() {
       cc.bind(done);
       cc.endFunc();
       cc.finalize();
+      // `Compiler::finalize()` passes the diagnostic options to the
+      // assembler, which validates what the register allocator produced.
+      final a = X86Assembler(code);
+      cc.serializeToAssembler(a);
+      expect(a.diagnosticOptions & DiagnosticOptions.kValidateAssembler,
+          DiagnosticOptions.kValidateAssembler);
+      expect(code.text.buffer.length, greaterThan(0));
     });
   });
 }
