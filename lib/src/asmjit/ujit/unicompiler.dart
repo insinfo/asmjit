@@ -324,10 +324,17 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
       _vecRegCount = isX86 ? 8 : 16;
       _scalarOpBehavior = ScalarOpBehavior.preservingVec128;
       _fMinFMaxOpBehavior = FMinFMaxOpBehavior.ternaryLogic;
+      // Changed by _updateX86Features() if FMA is supported.
+      _fMAddOpBehavior = FMAddOpBehavior.noFMA;
+      _floatToIntBehavior = FloatToIntOutsideRangeBehavior.smallestValue;
     } else if (isArmFamily) {
       _vecRegCount = 32;
       _scalarOpBehavior = ScalarOpBehavior.zeroing;
       _fMinFMaxOpBehavior = FMinFMaxOpBehavior.finiteValue;
+      // As upstream's a64 UniCompiler constructor (FMLA/FMADD accumulate,
+      // FCVTZS/FCVTNS saturate).
+      _fMAddOpBehavior = FMAddOpBehavior.fmaStoreToAccumulator;
+      _floatToIntBehavior = FloatToIntOutsideRangeBehavior.saturatedValue;
     }
   }
 
