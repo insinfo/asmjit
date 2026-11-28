@@ -1,6 +1,6 @@
 # Roteiro de Portação: AsmJit C++ → Dart
-//C:\MyDartProjects\asmjit\roteiro_novo.md
-**Última Atualização**: 2026-11-03 (Atual)
+//C:\MyDartProjects\asmjit\doc\roteiro_novo.md
+**Última Atualização**: 2026-11-28 (Atual)
 continue lendo o codigo fonte c++ C:\MyDartProjects\asmjit\referencias\asmjit-master e portando
 
 foco em 64 bits, windows e linux e paridade com c++
@@ -8,7 +8,7 @@ foco em 64 bits, windows e linux e paridade com c++
 responda sempre em portuges
 este roteiro tem que ser matido atualizado e em portuges
 
-continue portando ujit do c++ para o dart C:\MyDartProjects\asmjit\lib\src\asmjit\ujit e para cada coisa que estiver faltando implementar em x86 C:\MyDartProjects\asmjit\lib\src\asmjit\x86 e ARM64 C:\MyDartProjects\asmjit\lib\src\asmjit\arm e va implementando as instruções que estam faltando, e va implementando testes tambem e atualize o roteiro C:\MyDartProjects\asmjit\roteiro_novo.md.
+continue portando ujit do c++ para o dart C:\MyDartProjects\asmjit\lib\src\asmjit\ujit e para cada coisa que estiver faltando implementar em x86 C:\MyDartProjects\asmjit\lib\src\asmjit\x86 e ARM64 C:\MyDartProjects\asmjit\lib\src\asmjit\arm e va implementando as instruções que estam faltando, e va implementando testes tambem e atualize o roteiro C:\MyDartProjects\asmjit\doc\roteiro_novo.md.
 
 nunca edite arquivos gerados edite o gerador
 sempre que fizer uma alteração de codigo execute dart analyze para ver se esta correto
@@ -267,13 +267,22 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Suítes: nativo arm64 18075, Rosetta x64 45147, Windows x64 (AVX2) 51469; CI verde em todos os jobs (linux x64/arm64/ia32, QEMU arm32/riscv64, macOS arm64/x64, Windows), com AVX-512 validado nos runners linux-x64/windows-x64 quando caem em CPUs AVX-512.
 - Encoders x86/A64 portados do upstream (todas as goldens), relocação/seções/embed como o upstream, JitAllocator, RA com várias funções, chamadas (x86 e A64), jump tables, testes de compiler x86 (75) e A64 (9) do upstream, UJIT com 128/256/512 bits.
 
+### Formatter e Logger do upstream (2026-11-28)
+- Portados `formatter.cpp`, `logger.cpp`, `x86formatter.cpp`, `armformatter.cpp`/`a64formatter.cpp` e a parte de log do `emitterutils.cpp` em `core/formatter.dart`, `core/logger.dart` (`Logger`, `StringLogger`, `FileLogger`), `core/emitter_utils.dart`, `x86/x86_formatter.dart` e `arm/a64_formatter.dart`. O logger fica no `CodeHolder` (o emitter pode ter o seu); os assemblers x86 e A64 registram instruções (com código de máquina opcional), labels, `align`, `embed*`, seções e comentários como o upstream; Builder/Compiler têm dump de nós (`Formatter.formatNodeList`). O gerador do banco x86 passou a emitir os nomes de alias (`cmov.b|nae|c`).
+- Validação contra o upstream compilado (`tool/upstream_formatter/build.sh`, dados gerados por `tool/gen_formatter_goldens.dart`): o texto de cada `TEST_INSTRUCTION`, com dois conjuntos de flags, confere em **17891/17891 (x64), 8327/8327 (x86) e 3984/3992 (A64)**; os 8 restantes (`asrv/lslv/lsrv/rorv`) estão fundidos com `asr/lsl/lsr/ror` no banco do port (`test/data/asmjit_formatter_a64.unsupported`). Logs de label/align/embed/seções idênticos; dumps do Compiler diferem só no layout do Compiler do port (bloco de entrada, ordem dos labels, sem `.section` inicial).
+- Pendentes: `format_feature` (ids de features da CPU diferem do upstream), `log_instruction_failed` (o port usa exceções), `logf`, estado de comentário inline do Builder.
+
+### RA x86 com 32 registradores vetoriais e `blendvU8` a 512 bits (2026-11-28)
+- Função de 64 bits com AVX-512 habilitado recebe 32 registradores vetoriais, como `X86RAPass::on_init()`; o UJIT usa `_vecRegCount = 32` com AVX-512. Portados `restrict_preferred_mask` (instruções sem forma EVEX — `vpblendvb`, `vpmovmskb`... — ficam em 0-15; o encoder, como o upstream, codifica errado `movdqu [rdi], xmm16` como `xmm0`) e `transform_vex_to_evex` no rewrite (`vmovdqu`→`vmovdqu32`, `vpand`→`vpandd`; novo hook `RAArch.onRewrite`). Saves de XMM16-31 (light calls) com `vmovups`; Win64 continua salvando só XMM6-15.
+- `blendvU8` a 512 bits: `vpmovb2m k, msk` + `vpblendmb dst{k}, a, b` (desvio documentado; o upstream emite `vpblendvb zmm`, `62 F3 6D 48 4C C1 00`, que o LLVM decodifica como `<unknown>`). Teste de 512 bits reativado; os grupos de 512 bits exigem F/CD/BW/DQ/VL.
+- Comparação de todas as `UniOpVV` com o upstream a 512/256 bits achou um bug do port: as conversões Hi de alargamento a 512 bits não tinham o `vextracti32x8` (corrigido). Novos testes `vv` a 512 bits e `x86_avx512_regs_test` (28 vetores vivos sem spill, codificação conferida em qualquer host, execução nos hosts AVX-512). Todo o código vetorial do UJIT a 128/256/512 bits, também com operandos em 20-31, foi decodificado pelo LLVM: nada inválido a 256/512 bits.
+- Suítes: nativo arm64 18145 (com o Formatter), Rosetta x64 45165, Windows AVX2 51489.
+
 ### Próximos passos
-1. **`blendvU8` a 512 bits**: o upstream emite `VPBLENDVB` com ZMM (`62 F3 75 48 4C C2 30`, mesmos bytes no port e no upstream), instrução inválida — SIGILL no runner AVX-512 (EPYC 9V45) do CI em `27bac85`; o teste de 512 bits pula esse caso. Implementar um lowering válido (`vpmovb2m` + `vpblendmb`) como desvio documentado e reativar o teste.
-2. Confirmar no CI o restante dos testes de 512 bits (`vvv`/`vvi`/`vvvv`); o crash acima abortou a suíte antes do fim. Só o CI tem AVX-512, e nem todo runner cai numa CPU AVX-512.
-3. RA x86 com 32 registradores vetoriais quando AVX-512 (XMM16-31) e o UJIT usando `_vecRegCount = 32` como o upstream.
-4. `vv` a 512 bits (conversões/broadcasts com referências de vetor inteiro, como já feito para 256).
-5. Pendências do agente x86: move de máscara pelo tipo, layout do constant pool, consecutive-register ties, retorno x87.
-6. Portar `asmjit_test_unicompiler*.cpp` do upstream (hoje cobertos por testes próprios com modelos de referência).
+1. Confirmar nos runners AVX-512 do CI: `blendvU8` 512, `UniOpVV avx512-512`, execução do `x86_avx512_regs_test` e o resto de `vvv`/`vvi` a 512 (cortados pelo SIGILL anterior); linux-ia32 com a restrição de 8 bits a 0-3 do `restrict_preferred_mask`.
+2. Em andamento: `validate()`/`query_features()` do InstAPI (x86 e A64) e port de `asmjit_test_unicompiler*.cpp`.
+3. Moves redundantes (`vmovaps` com operandos iguais) não são descartados como no upstream; move pelo tipo (`vmovdqa32`...); consecutive-register ties; retorno x87; layout do constant pool.
+4. Formatter: `format_feature`, `log_instruction_failed`.
 
 ---
 
