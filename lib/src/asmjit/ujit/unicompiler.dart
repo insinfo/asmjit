@@ -477,8 +477,20 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
   /// Ends the current function.
   AsmJitError endFunc() {
     unhookFunc();
-    _embedConsts();
-    return cc.endFunc();
+    final func = cc.func;
+    final err = cc.endFunc();
+    // The function-local constant table goes after the body and its return,
+    // before the end sentinel (where BaseCompiler::end_func() puts the local
+    // constant pool). Embedded before cc.endFunc(), a function without an
+    // explicit ret() (as every function of upstream's UniCompiler test) ran
+    // into the data: the return was appended after it.
+    if (func != null && func.end != null) {
+      final saved = cc.cursor;
+      cc.setCursor(func.end!.prev);
+      _embedConsts();
+      cc.setCursor(saved);
+    }
+    return err;
   }
 
   /// Finalizes the compiler (runs passes like register allocation).
