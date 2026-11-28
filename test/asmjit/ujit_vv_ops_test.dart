@@ -14,6 +14,7 @@ import 'package:test/test.dart';
 
 import '../support/host.dart';
 import '../support/ujit_run.dart';
+import '../support/ujit_x64_code.dart';
 
 /// Reference: result bytes from the source `a` and the initial dst `d`.
 typedef _Ref = Uint8List Function(Uint8List a, Uint8List d);
@@ -426,6 +427,231 @@ void main() {
       }
     }, skip: (host?.avx2 ?? false) ? null : 'needs an AVX2 host');
   }
+
+  // The whole-vector references generalized to any number of 128-bit lanes
+  // reproduce the 256-bit ones (checked on every host).
+  test('whole-vector references at 256 bits match the 256-bit model', () {
+    for (final (i, c) in cases.indexed) {
+      final idx = i - cases.indexOf(byOp[c.op]!.first);
+      final ins = _laneInputs(c, byOp[c.op]!, idx, 2);
+      expect(ins[1], _otherInput(c, byOp[c.op]!, idx));
+      for (final d in [
+        [dInit256.sublist(0, 16), dInit256.sublist(16)],
+        ins,
+      ]) {
+        expect(_hex(_vecExpected(c, ins, d, refOf)),
+            _hex(_wideExpected(c, ins[0], ins[1], d[0], d[1], refOf)),
+            reason: c.op.name);
+      }
+    }
+  });
+
+  // The "Hi" widening conversions of a register at 512 bits extract the
+  // high 256 bits (upstream `vextracti32x8`); checked on every host.
+  for (final op in _widenLoHi.values.where(
+      (op) => op.name.startsWith('cvtI') || op.name.startsWith('cvtU'))) {
+    if (op == UniOpVV.cvtI32HiToF64) continue;
+    test('${op.name} at 512 bits extracts the high 256 bits', () {
+      final (_, cc) = ujitX64Compile((uc, p) {
+        final a = uc.newVec('a'), d = uc.newVec('d');
+        uc.emitVM(UniOpVM.load512U32, a, X86Mem.baseDisp(p, 0, size: 64));
+        uc.emit2v(op, d, a);
+        uc.emitMV(UniOpMV.store512U32, X86Mem.baseDisp(p, 64, size: 64), d);
+      });
+      final extracts = [
+        for (final n in cc.nodes.nodes)
+          if (n is InstNode &&
+              (n.instId == X86InstId.kVextracti32x8 ||
+                  n.instId == X86InstId.kVextractf128))
+            n
+      ];
+      expect(extracts, hasLength(1));
+      expect(extracts.single.instId, X86InstId.kVextracti32x8);
+      expect(extracts.single.operands[1], isA<X86Zmm>());
+    });
+  }
+
+  // 512-bit vectors (AVX-512): four 128-bit lanes, the references of the
+  // upstream test (`VecOverlay<64>`) derived from the 128-bit ones.
+  final dInit512 = _u8(List.generate(64, (i) => 0xA0 + i));
+  for (final layout in ['dst', 'dst=src', 'src=mem']) {
+    group('UniOpVV avx512-512 $layout', () {
+      for (final (i, c) in cases.indexed) {
+        test('${c.op.name} ${_hex(c.a)}', () {
+          final ins = _laneInputs(
+              c, byOp[c.op]!, i - cases.indexOf(byOp[c.op]!.first), 4);
+          final a = _u8([for (final l in ins) ...l]);
+          final hi = _hiNarrowing.contains(c.op);
+          final r = runUjit((cc, d, va, vb, cv, m) {
+            switch (layout) {
+              case 'dst':
+                if (hi) cc.emit2v(UniOpVV.mov, d, vb);
+                cc.emit2v(c.op, d, va);
+              case 'dst=src':
+                cc.emit2v(c.op, va, va);
+                cc.emit2v(UniOpVV.mov, d, va);
+              default:
+                if (hi) cc.emit2v(UniOpVV.mov, d, vb);
+                cc.emit2v(c.op, d, m);
+            }
+          }, a, dInit512, a, features: host, width: VecWidth.k512);
+          final dLanes = layout == 'dst=src'
+              ? ins
+              : [
+                  for (var j = 0; j < 4; j++)
+                    dInit512.sublist(16 * j, 16 * j + 16)
+                ];
+          final expected = _vecExpected(c, ins, dLanes, refOf);
+          final n = c.bytes < 16 ? c.bytes : 64;
+          expect(_hex(r.sublist(0, n)), _hex(expected.sublist(0, n)));
+        });
+      }
+      for (final op in _wideOnly) {
+        test('${op.name} (512-bit)', () {
+          final a = _u8(List.generate(64, (i) => i * 7 + 1));
+          final r = runUjit((cc, d, va, vb, cv, m) {
+            switch (layout) {
+              case 'dst':
+                cc.emit2v(op, d, va);
+              case 'dst=src':
+                cc.emit2v(op, va, va);
+                cc.emit2v(UniOpVV.mov, d, va);
+              default:
+                cc.emit2v(op, d, m);
+            }
+          }, a, dInit512, a, features: host, width: VecWidth.k512);
+          expect(_hex(r), _hex([...a.sublist(0, 32), ...a.sublist(0, 32)]));
+        });
+      }
+    }, skip: hostHasUjitAvx512 ? null : 'needs an AVX-512 F/CD/BW/DQ/VL host');
+  }
+
+  group('UniOpVV avx512-512 broadcast from GP', () {
+    final value = _u8([0x81, 0x92, 0xA3, 0xB4, 0xC5, 0xD6, 0xE7, 0xF8]);
+    for (final (op, n, load) in [
+      (UniOpVV.broadcastU8Z, 1, UniOpRM.loadU8),
+      (UniOpVV.broadcastU16Z, 2, UniOpRM.loadU16),
+      (UniOpVV.broadcastU8, 1, UniOpRM.loadU64),
+      (UniOpVV.broadcastU16, 2, UniOpRM.loadU64),
+      (UniOpVV.broadcastU32, 4, UniOpRM.loadU64),
+      (UniOpVV.broadcastU64, 8, UniOpRM.loadU64),
+      (UniOpVV.broadcastF32, 4, UniOpRM.loadU64),
+      (UniOpVV.broadcastF64, 8, UniOpRM.loadU64),
+    ]) {
+      test(op.name, () {
+        final input = _u8([...value, ...List.filled(56, 0)]);
+        final r = runUjit((cc, d, a, b, cv, m) {
+          final g = cc.newGp64('g');
+          cc.emitRM(load, g, m);
+          cc.emit2v(op, d, g);
+        }, input, input, input, features: host, width: VecWidth.k512);
+        expect(_hex(r), _hex([for (var i = 0; i < 64; i++) value[i % n]]));
+      });
+    }
+  }, skip: hostHasUjitAvx512 ? null : 'needs an AVX-512 F/CD/BW/DQ/VL host');
+}
+
+/// Inputs of the [lanes] 128-bit lanes of [c]: lane 0 is the case input,
+/// the others are the other inputs of the same op, else values of the same
+/// domain (floats scaled by powers of two, integers byte-reversed and/or
+/// rotated); lane 1 is [_otherInput].
+List<Uint8List> _laneInputs(
+    _Case c, List<_Case> sameOp, int indexInOp, int lanes) {
+  if (sameOp.length > 1) {
+    return [
+      for (var j = 0; j < lanes; j++) sameOp[(indexInOp + j) % sameOp.length].a
+    ];
+  }
+  final name = c.op.name;
+  final isFloat = name.contains('F32') || name.contains('F64');
+  final out = [c.a, _otherInput(c, sameOp, indexInOp)];
+  Uint8List rot(Uint8List x) => _u8([...x.sublist(5), ...x.sublist(0, 5)]);
+  if (!isFloat) {
+    out
+      ..add(rot(c.a))
+      ..add(rot(out[1]));
+  } else {
+    final f64 = name.endsWith('F64') ||
+        name.endsWith('F64S') ||
+        name.startsWith('cvtF64') ||
+        name.startsWith('cvtTruncF64') ||
+        name.startsWith('cvtRoundF64');
+    for (final k in [4.0, 0.5]) {
+      out.add(f64
+          ? _f64s(_asF64(c.a).map((x) => x * k).toList())
+          : _f32s(_asF32(c.a).map((x) => x * k).toList()));
+    }
+  }
+  return out.sublist(0, lanes);
+}
+
+/// Expected bytes of [c] on a vector of `a.length` 128-bit lanes (the lane
+/// inputs [a] and the initial destination lanes [d]), from the upstream
+/// test references (`VecOverlay<kW>`): lo/hi conversions widen the low/high
+/// half of the whole vector, narrowing conversions write the low/high half,
+/// broadcasts repeat the low 128 (V128) or 256 (V256) bits or element.
+Uint8List _vecExpected(_Case c, List<Uint8List> a, List<Uint8List> d,
+    _Ref Function(UniOpVV) refOf) {
+  final op = c.op;
+  final lanes = a.length;
+  final w = lanes * 16;
+  final whole = _u8([for (final l in a) ...l]);
+  final zero = Uint8List(16);
+  Uint8List cat(Iterable<List<int>> parts) =>
+      _u8([for (final p in parts) ...p]);
+
+  if (op == UniOpVV.movU64) {
+    return cat([c.ref(a[0], d[0]), for (var j = 1; j < lanes; j++) zero]);
+  }
+  if (op.name.startsWith('broadcastV128')) {
+    return cat([for (var j = 0; j < lanes; j++) a[0]]);
+  }
+  if (op.name.startsWith('broadcastV256')) {
+    return cat([for (var j = 0; j < lanes; j++) a[j % 2]]);
+  }
+  if (op.name.startsWith('broadcast')) {
+    return cat([for (var j = 0; j < lanes; j++) c.ref(a[0], d[0])]);
+  }
+  // Widening: output lane j widens the 8 source bytes at base + 8j (base is
+  // 0 for Lo and w/2 for Hi), the low or high half of a source lane.
+  final hiOfLo = _widenLoHi[op];
+  final loOfHi = _widenLoHi.entries.where((e) => e.value == op).firstOrNull;
+  if (hiOfLo != null || loOfHi != null) {
+    final lo = hiOfLo != null ? op : loOfHi!.key;
+    final hi = hiOfLo ?? op;
+    final base = hiOfLo != null ? 0 : w ~/ 2;
+    return cat([
+      for (var j = 0; j < lanes; j++)
+        (((base + 8 * j) % 16) == 0 ? refOf(lo) : refOf(hi))(
+            a[(base + 8 * j) ~/ 16], d[0])
+    ]);
+  }
+  if (op == UniOpVV.cvtI8ToI32 || op == UniOpVV.cvtU8ToU32) {
+    final padded = _u8([...whole, ...zero]);
+    return cat([
+      for (var j = 0; j < lanes; j++)
+        c.ref(padded.sublist(4 * j, 4 * j + 16), d[0])
+    ]);
+  }
+  // Narrowing: the results of every lane go to the low (Lo) or high (Hi)
+  // half; Lo zeroes the high half, Hi keeps the low half of the destination.
+  if (op == UniOpVV.cvtF64ToF32Lo ||
+      op == UniOpVV.cvtTruncF64ToI32Lo ||
+      op == UniOpVV.cvtRoundF64ToI32Lo) {
+    return cat([
+      for (var j = 0; j < lanes; j++) c.ref(a[j], d[j]).sublist(0, 8),
+      Uint8List(w ~/ 2),
+    ]);
+  }
+  final narrowLo = _narrowHiToLo[op];
+  if (narrowLo != null) {
+    return cat([
+      for (var j = 0; j < lanes ~/ 2; j++) d[j],
+      for (var j = 0; j < lanes; j++) refOf(narrowLo)(a[j], d[j]).sublist(0, 8),
+    ]);
+  }
+  // Element-wise (and scalar) ops: each lane.
+  return cat([for (var j = 0; j < lanes; j++) c.ref(a[j], d[j])]);
 }
 
 /// Input of the high 128-bit lane: another input of the same op, else a

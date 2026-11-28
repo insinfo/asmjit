@@ -1412,10 +1412,15 @@ mixin UniCompilerX86 on UniCompilerBase {
                 _emitX86(
                     X86InstId.kVpshufd, [tmp, src, Imm(_shufImm4(3, 2, 3, 2))]);
                 src = tmp;
-              } else {
+              } else if (dst is X86Ymm) {
                 final tmp = newVecWithWidth(VecWidth.k128, '@tmp');
                 _emitX86(
                     X86InstId.kVextractf128, [tmp, X86Ymm(src.id), Imm(1)]);
+                src = tmp;
+              } else {
+                final tmp = newVecWithWidth(VecWidth.k256, '@tmp');
+                _emitX86(
+                    X86InstId.kVextracti32x8, [tmp, X86Zmm(src.id), Imm(1)]);
                 src = tmp;
               }
             } else {
