@@ -185,12 +185,13 @@ BaseMem _mem(int size, List<Object> a) {
   throw GoldenUnsupported('memory $a');
 }
 
-/// Bytes emitted for the upstream expression [expr] in [env], or throws.
-List<int> assembleX86Golden(String expr, Environment env) {
+/// Bytes emitted for the upstream expression [expr] in [env], or throws;
+/// [logger] is attached to the code holder.
+List<int> assembleX86Golden(String expr, Environment env, {Logger? logger}) {
   final e = parseCppExpr(expr);
   if (e is! CppCall) throw GoldenUnsupported('not a call');
   // The upstream tester uses `code.init(env, 0)`.
-  final code = CodeHolder(env: env, baseAddress: 0);
+  final code = CodeHolder(env: env, baseAddress: 0)..setLogger(logger);
   final a = X86Assembler(code);
 
   // Prefix chain: `k(k1).z().vaddpd(...)`.
@@ -210,7 +211,14 @@ List<int> assembleX86Golden(String expr, Environment env) {
   final name =
       e.name.endsWith('_') ? e.name.substring(0, e.name.length - 1) : e.name;
   final id = _instId(name) ?? (throw GoldenUnsupported('instruction $name'));
-  final ops = e.args.map(_operand).toList();
+  var ops = e.args.map(_operand).toList();
+  // `EmitterExplicitT::imul(Gp, Imm)` emits `imul(o0, o0, o1)`.
+  if (id == X86InstId.kImul &&
+      ops.length == 2 &&
+      ops[0] is X86Gp &&
+      ops[1] is int) {
+    ops = [ops[0], ops[0], ops[1]];
+  }
   a.instOptions = options;
   a.extraReg = extraReg;
   a.emit(id, ops);

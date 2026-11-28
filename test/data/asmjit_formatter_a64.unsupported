@@ -1,0 +1,13 @@
+# Upstream a64 assembler cases the port does not log as upstream yet
+# (see test/asmjit/asmjit_formatter_goldens_test.dart).
+# ASRV/LSLV/LSRV/RORV: the port's instruction database merges them with
+# ASR/LSL/LSR/ROR (one id, `asr|asrv`...), which encode the same and which
+# upstream logs as `asr`..., so the `*v` names cannot be told apart.
+test_aarch64_assembler_base	4128C31A	asrv(w1, w2, w3)
+test_aarch64_assembler_base	4128C39A	asrv(x1, x2, x3)
+test_aarch64_assembler_base	4120C31A	lslv(w1, w2, w3)
+test_aarch64_assembler_base	4120C39A	lslv(x1, x2, x3)
+test_aarch64_assembler_base	4124C31A	lsrv(w1, w2, w3)
+test_aarch64_assembler_base	4124C39A	lsrv(x1, x2, x3)
+test_aarch64_assembler_base	412CC31A	rorv(w1, w2, w3)
+test_aarch64_assembler_base	412CC39A	rorv(x1, x2, x3)
