@@ -59,7 +59,10 @@ class VecConst {
 
 /// A table of common vector constants.
 class VecConstTable {
-  static const int kSize = 512; // Enough space for common constants
+  /// Room for 32 constants of 32 bytes. The 21 constants below take 672
+  /// bytes; with 512 the table overflowed once enough of them had been used
+  /// in one isolate (upstream's UniCompiler test suite reaches that).
+  static const int kSize = 1024;
   static Pointer<Uint8>? _memory;
   static int _alignedAddress = 0;
 
