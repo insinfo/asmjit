@@ -406,7 +406,7 @@ void main() {
   // 512-bit vectors (AVX-512): four lanes, alternating the lane inputs.
   for (final (name, width, lanes, enabled) in [
     ('avx2-256', VecWidth.k256, 2, host?.avx2 ?? false),
-    ('avx512-512', VecWidth.k512, 4, host?.avx512bw ?? false),
+    ('avx512-512', VecWidth.k512, 4, hostHasUjitAvx512),
   ]) {
     for (final layout in _layouts.entries) {
       group('UniOpVVV $name ${layout.key}', () {

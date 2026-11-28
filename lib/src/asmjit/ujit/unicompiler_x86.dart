@@ -4412,6 +4412,23 @@ mixin UniCompilerX86 on UniCompilerBase {
           _avxMovX86(tmp, src3);
           src3 = tmp;
         }
+        if (dst is X86Zmm) {
+          // Deviation from upstream, which emits `vpblendvb zmm, zmm, zmm,
+          // zmm` here. VPBLENDVB has no EVEX form, so the encoder produces
+          // the bytes `62 F3 75 48 4C C2 30` (identical in upstream and in
+          // the port for `blendv_u8(zmm0, zmm1, zmm2, zmm3)`), which LLVM
+          // does not decode and which raises SIGILL on AVX-512 CPUs (seen on
+          // the CI runner, AMD EPYC 9V45). The AVX-512BW equivalent moves the
+          // byte MSBs of the mask to a K register and blends under it, as the
+          // AVX-512 comparisons above do with `vpmovm2*`:
+          //   vpmovb2m k, msk           ; k[i] = msk.u8[i] >> 7
+          //   vpblendmb dst{k}, a, b    ; dst.u8[i] = k[i] ? b.u8[i] : a.u8[i]
+          final kTmp = (cc as X86Compiler).newKq('@kTmp');
+          _emitX86(X86InstId.kVpmovb2m, [kTmp, src3]);
+          cc.addNode(InstNode(X86InstId.kVpblendmb, [dst, src1, src2],
+              extraReg: kTmp));
+          return;
+        }
         _emitX86(info.avxInstId, [dst, src1, src2, src3]);
         return;
       }

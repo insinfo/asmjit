@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 
 import '../support/host.dart';
 import '../support/ujit_run.dart';
+import '../support/ujit_x64_code.dart';
 
 class _Case {
   final UniOpVVVV op;
@@ -139,6 +140,30 @@ void main() {
     expect(UniOpVVVV.values.where((op) => !covered.contains(op)), isEmpty);
   });
 
+  // Upstream emits `vpblendvb zmm, zmm, zmm, zmm` here (no such instruction:
+  // LLVM decodes its bytes as <unknown>, AVX-512 CPUs raise SIGILL); the port
+  // uses the AVX-512BW form. Checked on every host, the bytes were decoded
+  // with LLVM (`objdump -d`):
+  //   vmovups zmm0, [rdi]; vmovups zmm1, [rdi+0x40]; vmovups zmm2, [rdi+0x80]
+  //   vpmovb2m k1, zmm2; vpblendmb zmm3 {k1}, zmm0, zmm1
+  //   vmovups [rdi+0xC0], zmm3
+  test('blendvU8 at 512 bits: vpmovb2m + vpblendmb', () {
+    final code = ujitX64Code((uc, p) {
+      X86Mem at(int i) => X86Mem.baseDisp(p, i * 64, size: 64);
+      final a = uc.newVec('a'), b = uc.newVec('b');
+      final m = uc.newVec('m'), d = uc.newVec('d');
+      uc.emitVM(UniOpVM.load512U32, a, at(0));
+      uc.emitVM(UniOpVM.load512U32, b, at(1));
+      uc.emitVM(UniOpVM.load512U32, m, at(2));
+      uc.emit4v(UniOpVVVV.blendvU8, d, a, b, m);
+      uc.emitMV(UniOpMV.store512U32, at(3), d);
+    });
+    expect(
+        hexOf(code),
+        contains('62F17C48100762F17C48104F0162F17C4810570262F27E4829CA'
+            '62F27D4966D962F17C48115F03'));
+  });
+
   // 256-bit vectors (AVX2): the ops work per 128-bit lane; the high lane gets
   // rotated inputs and the expected result is the reference of each lane.
   final runs = <(String, CpuFeatures?, VecWidth)>[
@@ -147,7 +172,7 @@ void main() {
       ('avx2-nofma-256', _featureSets['avx2-nofma'], VecWidth.k256),
       ('host-256', _host, VecWidth.k256),
     ],
-    if (_host?.avx512bw ?? false) ('host-512', _host, VecWidth.k512),
+    if (hostHasUjitAvx512) ('host-512', _host, VecWidth.k512),
   ];
   for (final (fsName, features, width) in runs) {
     final lanes = switch (width) {
@@ -211,13 +236,7 @@ void main() {
             ];
             final n = c.bytes < 16 ? c.bytes : r.length;
             expect(_hex(r.sublist(0, n)), _hex(expected.sublist(0, n)));
-          },
-              skip: c.op == UniOpVVVV.blendvU8 && width == VecWidth.k512
-                  ? 'upstream has no 512-bit blendv: it emits VPBLENDVB with '
-                      'ZMM operands (62 F3 75 48 4C C2 30, the same bytes as '
-                      'upstream), an invalid instruction (SIGILL on AVX-512 '
-                      'hosts); upstream does not test it either'
-                  : null);
+          });
         }
       }, skip: skipUnlessJitHost);
     }

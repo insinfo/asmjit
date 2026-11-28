@@ -37,3 +37,19 @@ Environment ujitTestEnv() => hostIsA64 ? Environment.host() : x64TestEnv();
 /// UniCompiler path (x86-64 or AArch64 hosts).
 final Object skipUnlessJitHost =
     hostIsX64 || hostIsA64 ? false : 'requires an x86-64 or AArch64 host';
+
+/// True when the host runs the AVX-512 paths of the UniCompiler: an x86-64
+/// CPU (and OS) with AVX2 and AVX-512 F, CD, BW, DQ and VL, the set upstream
+/// `UniCompiler::_init_extensions()` requires to enable `AVXExt::kAVX512`.
+/// Tests that execute AVX-512 code must be skipped otherwise (a SIGILL
+/// aborts the whole test process).
+final bool hostHasUjitAvx512 = () {
+  if (!hostIsX64) return false;
+  final f = CpuInfo.host().features;
+  return f.avx2 &&
+      f.avx512f &&
+      f.avx512cd &&
+      f.avx512bw &&
+      f.avx512dq &&
+      f.avx512vl;
+}();

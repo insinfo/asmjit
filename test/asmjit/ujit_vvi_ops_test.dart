@@ -173,7 +173,7 @@ void main() {
   final hi = _u8([for (var i = 15; i >= 0; i--) input[i] ^ 0x5A]);
   for (final (name, width, lanes, enabled) in [
     ('avx2-256', VecWidth.k256, 2, host?.avx2 ?? false),
-    ('avx512-512', VecWidth.k512, 4, host?.avx512bw ?? false),
+    ('avx512-512', VecWidth.k512, 4, hostHasUjitAvx512),
   ]) {
     final ins = [for (var i = 0; i < lanes; i++) i.isEven ? input : hi];
     final wide = Uint8List.fromList([for (final l in ins) ...l]);
