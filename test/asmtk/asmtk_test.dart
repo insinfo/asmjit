@@ -3,9 +3,9 @@ import 'package:test/test.dart';
 import 'package:asmjit/asmtk.dart';
 
 void main() {
-  if (!Environment.host().isX86Family) {
-    return;
-  }
+  // The parsed sources are x86-64 code; they are only encoded, never run, so
+  // the tests use an x64 environment on any host (on a 32-bit x86 host the
+  // default environment rejects 64-bit registers with InvalidRexPrefix).
   group('AsmTokenizer', () {
     test('tokenizes simple instruction', () {
       final tokenizer = AsmTokenizer('mov rax, rbx');
@@ -113,7 +113,7 @@ void main() {
 
   group('AsmParser', () {
     test('parses simple mov instruction', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -124,7 +124,7 @@ void main() {
     });
 
     test('parses mov with immediate', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -134,7 +134,7 @@ void main() {
     });
 
     test('parses multiple instructions', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -151,7 +151,7 @@ void main() {
     });
 
     test('parses labels and jumps', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -169,7 +169,7 @@ void main() {
     });
 
     test('parses memory operands', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -184,7 +184,7 @@ void main() {
     });
 
     test('parses sized memory operands', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -198,7 +198,7 @@ void main() {
     });
 
     test('parses arithmetic instructions', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -214,7 +214,7 @@ void main() {
     });
 
     test('parses comparison and conditional jumps', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -237,7 +237,7 @@ void main() {
     });
 
     test('parses shift instructions', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -251,7 +251,7 @@ void main() {
     });
 
     test('parses setcc instructions', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -267,7 +267,7 @@ void main() {
     });
 
     test('parses cmovcc instructions', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 
@@ -283,7 +283,7 @@ void main() {
     });
 
     test('generates executable code', () {
-      final code = CodeHolder();
+      final code = CodeHolder(env: Environment.x64SysV());
       final asm = X86Assembler(code);
       final parser = AsmParser(asm);
 

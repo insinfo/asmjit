@@ -296,8 +296,10 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 ### CI de 2026-11-28 (`46198291249`)
 - Runners linux-x64 e windows-x64 em Intel Xeon 8573C (AVX-512F/CD/BW/DQ/VL): todos os testes de 512 bits passaram (inclusive `blendvU8` e `UniOpVV avx512-512`), exceto as execuções k256/k512 de `x86_avx512_regs_test`. Era erro do teste: passava `features: null` (nenhuma feature, não as do host), então o caminho de 32 registradores nem era exercitado; corrigido para usar `CpuInfo.host().features` e conferir `vecRegCount == 32`.
 
+- CI `46199380212`: linux-x64 em Intel Xeon 6975P-C e Xeon 8573C (AVX-512): execução com 32 registradores (`x86_avx512_regs_test`, 128/256/512 bits e Compiler) e os perfis AVX-512 de `upstream_unicompiler_simd_avx512_test` rodaram sem skip e passaram. Único erro: linux-ia32 no `asmtk_test`, que montava código x64 no ambiente do host (x86 de 32 bits) — antes codificado em silêncio, agora `InvalidRexPrefix` como no upstream; o teste passou a usar `Environment.x64SysV()` (só codifica) e roda em qualquer host.
+
 ### Próximos passos
-1. Confirmar no CI (runner AVX-512) a execução com 32 registradores (`x86_avx512_regs_test`) e os perfis AVX-512 de `upstream_unicompiler_simd_avx512_test`; linux-ia32 com a restrição de 8 bits a 0-3 do `restrict_preferred_mask`.
+1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
 3. Harness do UJIT (`test/support/ujit_run.dart`) com memória sem tamanho, como o `mem_ptr()` do upstream, para rodar os testes com as duas validações ligadas (o upstream roda a própria suíte assim).
 4. Moves redundantes (`vmovaps` com operandos iguais) não são descartados como no upstream; move pelo tipo (`vmovdqa32`...); consecutive-register ties; retorno x87; layout do constant pool.
