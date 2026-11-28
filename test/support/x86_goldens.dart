@@ -43,9 +43,8 @@ final _regs = <String, Object>{
     'mm$i': X86Mm(i),
     'st$i': X86St(i),
     'tmm$i': X86Tmm(i),
-    'dr$i': X86DReg(i),
   },
-  for (var i = 0; i < 16; i++) 'cr$i': X86CReg(i),
+  for (var i = 0; i < 16; i++) ...{'cr$i': X86CReg(i), 'dr$i': X86DReg(i)},
   for (var i = 0; i < 4; i++) 'bnd$i': X86Bnd(i),
   for (final (i, n) in ['es', 'cs', 'ss', 'ds', 'fs', 'gs'].indexed)
     n: X86SReg(i + 1),
@@ -130,6 +129,8 @@ Object _operand(CppExpr e) {
       throw GoldenUnsupported('operand $e');
     case CppIdent(name: 'rip'):
       return 'rip';
+    case CppIdent(name: 'L0') when _label != null:
+      return _label!;
     case CppIdent(:final name):
       return _regs[name] ?? (throw GoldenUnsupported('operand $name'));
     case CppCall(receiver: null, name: 'imm' || 'Imm', :final args)
@@ -152,7 +153,24 @@ Object _operand(CppExpr e) {
   }
 }
 
+/// The label `L0` of the expression being decoded ([parseX86Golden]).
+Label? _label;
+
 BaseMem _mem(int size, List<Object> a) {
+  // `ptr(label[, index[, shift[, offset]]])` / `ptr(label, offset)`.
+  if (a.isNotEmpty && a[0] is Label) {
+    final index = a.length > 1 && a[1] is BaseReg ? a[1] as BaseReg : null;
+    final shift = index != null && a.length > 2 ? a[2] as int : 0;
+    final disp = index != null
+        ? (a.length > 3 ? a[3] as int : 0)
+        : (a.length > 1 ? a[1] as int : 0);
+    return X86Mem(
+        label: a[0] as Label,
+        index: index,
+        scale: 1 << shift,
+        displacement: disp,
+        size: size);
+  }
   if (a.length == 1 && a[0] is int) {
     return X86Mem.abs(a[0] as int, size: size);
   }
@@ -202,6 +220,7 @@ typedef X86GoldenInst = ({
 /// after a chain of prefix calls (`k(k1).z().vaddpd(...)`). [label] is the
 /// operand `L0`.
 X86GoldenInst parseX86Golden(String expr, {Label? label}) {
+  _label = label;
   final e = parseCppExpr(expr);
   if (e is! CppCall) throw GoldenUnsupported('not a call');
 
@@ -212,6 +231,11 @@ X86GoldenInst parseX86Golden(String expr, {Label? label}) {
     if (r is! CppCall) throw GoldenUnsupported('prefix $r');
     if (r.name == 'k' && r.args.length == 1) {
       extraReg = _operand(r.args[0]) as BaseReg;
+    } else if (r.args.length == 1 && r.name.startsWith('rep')) {
+      // `rep(zcx)`, `repne(zcx)`: the prefix with its counter register.
+      extraReg = _operand(r.args[0]) as BaseReg;
+      options |= _prefixOptions[r.name] ??
+          (throw GoldenUnsupported('prefix ${r.name}'));
     } else {
       options |= _prefixOptions[r.name] ??
           (throw GoldenUnsupported('prefix ${r.name}'));
@@ -231,13 +255,7 @@ X86GoldenInst parseX86Golden(String expr, {Label? label}) {
     args = args.sublist(1);
   }
   final id = _instId(name) ?? (throw GoldenUnsupported('instruction $name'));
-  final ops = [
-    for (final a in args)
-      if (a is CppIdent && a.name == 'L0')
-        label ?? (throw GoldenUnsupported('label L0'))
-      else
-        _operand(a)
-  ];
+  final ops = args.map(_operand).toList();
   // `EmitterExplicitT::imul(Gp, Imm)` is an alias of `imul(Gp, Gp, Imm)`
   // (the generic `emit()` passes the operands as they are).
   if (e.name == 'imul' && ops.length == 2 && ops[1] is int) {

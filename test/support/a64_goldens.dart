@@ -169,9 +169,22 @@ List<int> assembleA64Golden(String expr,
   }
   var name =
       e.name.endsWith('_') ? e.name.substring(0, e.name.length - 1) : e.name;
+  var args = e.args;
+  // `emit(Inst::kIdName, ...)`, the generic `BaseEmitter::emit()`: the port's
+  // instruction of upstream `Name` or `Name_v` (A64Emitter selects the
+  // vector variant by the operands).
+  if (name == 'emit' &&
+      args.isNotEmpty &&
+      args[0] is CppIdent &&
+      (args[0] as CppIdent).name.startsWith('Inst::kId')) {
+    name = (args[0] as CppIdent).name.substring('Inst::kId'.length);
+    if (name.endsWith('_v')) name = name.substring(0, name.length - 2);
+    name = name.toLowerCase();
+    args = args.sublist(1);
+  }
   _label = code.newLabel();
   code.bind(_label!);
-  final ops = e.args.map(_operand).toList();
+  final ops = args.map(_operand).toList();
   // `b_eq(L0)`: B with an embedded condition (`b_al` is a plain B).
   if (name.startsWith('b_')) {
     final c = _condAlias(name.substring(2));

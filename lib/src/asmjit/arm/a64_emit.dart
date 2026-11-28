@@ -1582,13 +1582,14 @@ final class A64Emitter {
               }
 
               // Accept immediate value of '0x00XXX000' by setting 'shift' to 12.
-              if (imm > 0xFFF) {
+              // (`imm` is `uint64_t`: a negative value is above 0xFFF.)
+              if (imm < 0 || imm > 0xFFF) {
                 if (shift != 0 || (imm & ~(0xFFF << 12)) != 0) {
                   state = _S.InvalidImmediate;
                   continue loop;
                 }
                 shift = 1;
-                imm >>= 12;
+                imm >>>= 12;
               }
 
               opcode.addImm(x, 31);
@@ -1670,7 +1671,8 @@ final class A64Emitter {
 
               // Extend operation - UXTB, UXTH, UXTW, UXTX, SXTB, SXTH, SXTW, SXTX.
               opcode.reset(_u32(op_data.extended_op) << 21);
-              shift_type -= _u32(_ShiftOp.kUXTB);
+              // `uint32_t` arithmetic: a shift below UXTB wraps above 7.
+              shift_type = _u32(shift_type - _ShiftOp.kUXTB);
 
               if (shift_type > 7 || shift > 4) {
                 {
@@ -1930,7 +1932,8 @@ final class A64Emitter {
               }
 
               // Extend operation - UXTB, UXTH, UXTW, UXTX, SXTB, SXTH, SXTW, SXTX.
-              shift_type -= _u32(_ShiftOp.kUXTB);
+              // `uint32_t` arithmetic: a shift below UXTB wraps above 7.
+              shift_type = _u32(shift_type - _ShiftOp.kUXTB);
               if (shift_type > 7 || shift_value > 4) {
                 {
                   state = _S.InvalidImmediate;

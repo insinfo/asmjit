@@ -292,6 +292,8 @@ final class _Op {
   int get x86RmSize => opType == _kOpReg ? _regSize(regType) : memSize;
   int get size => memSize;
 
+  /// The size of the operand signature (`RegTraits<>::kSize`), which is 0
+  /// for mask, tile, control and debug registers.
   static int _regSize(int t) => switch (t) {
         _RT.kGp8Lo || _RT.kGp8Hi => 1,
         _RT.kGp16 => 2,
@@ -300,7 +302,10 @@ final class _Op {
         _RT.kVec128 => 16,
         _RT.kVec256 => 32,
         _RT.kVec512 => 64,
-        _RT.kMask || _RT.kX86_Mm => 8,
+        _RT.kX86_Mm => 8,
+        _RT.kX86_St => 10,
+        _RT.kX86_Bnd => 16,
+        _RT.kPC => 8,
         _RT.kSegment => 2,
         _ => 0,
       };
@@ -578,7 +583,7 @@ final class X86Emitter {
   int instOptions = 0;
 
   /// `forced_inst_options()`.
-  int forcedInstOptions = 0;
+  int forcedInstOptions;
 
   /// `extra_reg()`: AVX-512 `{k}` mask register id or REP counter (0 = none).
   _Op _extraReg = _Op.none;
@@ -596,7 +601,12 @@ final class X86Emitter {
   /// `encoding_options()` (`EncodingOptions`).
   int encodingOptions = 0;
 
-  X86Emitter(this.code, this.section);
+  /// `Assembler::on_attach()`: a 32-bit target forces
+  /// `InstOptions::kX86_InvalidRex`, so an instruction that needs a REX
+  /// prefix fails with `InvalidRexPrefix`.
+  X86Emitter(this.code, this.section)
+      : forcedInstOptions =
+            code.env.arch == Arch.x86 ? X86EmitOptions.kX86_InvalidRex : 0;
 
   /// Sets the extra register (`{k}` selector) of the next instruction.
   set extraReg(Object? reg) {
@@ -6583,7 +6593,7 @@ final class X86Emitter {
               // always true in 32-bit mode). Emit relative displacement as it was a bound label if all checks are ok.
               if (baseAddress != null) {
                 var rel64 = jump_address - (ip + baseAddress) - inst32_size;
-                if (_isIntN(32, rel64)) {
+                if (_is32Bit || _isIntN(32, rel64)) {
                   rel32 = _u32(rel64 & 0xFFFFFFFF);
                   {
                     s = _S.EmitJmpCallRel;
