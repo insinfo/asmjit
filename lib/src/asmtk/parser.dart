@@ -8,6 +8,7 @@ import '../asmjit/x86/x86_assembler.dart';
 import '../asmjit/x86/x86_operands.dart';
 import '../asmjit/x86/x86_simd.dart';
 import '../asmjit/core/code_holder.dart';
+import '../asmjit/core/environment.dart';
 import '../asmjit/core/labels.dart';
 
 /// Parser error with line/column information.
@@ -754,9 +755,10 @@ class AsmParser {
   }
 }
 
-/// Convenience function to assemble a string.
-CodeHolder assembleString(String source) {
-  final code = CodeHolder();
+/// Convenience function to assemble a string for [env] (the host by
+/// default).
+CodeHolder assembleString(String source, {Environment? env}) {
+  final code = CodeHolder(env: env);
   final asm = X86Assembler(code);
   final parser = AsmParser(asm);
   parser.parse(source);

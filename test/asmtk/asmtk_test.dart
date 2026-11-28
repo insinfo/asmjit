@@ -307,7 +307,7 @@ void main() {
       final code = assembleString('''
         mov rax, 42
         ret
-      ''');
+      ''', env: Environment.x64SysV());
 
       expect(code.text.buffer.length, greaterThan(0));
     });
