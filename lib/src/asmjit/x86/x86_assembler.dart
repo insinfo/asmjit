@@ -24,6 +24,7 @@ import 'x86_inst_db.g.dart';
 import 'x86_emit.dart';
 import 'x86_emit_helper.dart';
 import 'x86_formatter.dart';
+import 'x86_inst_api.dart';
 
 /// x86/x64 Assembler.
 ///
@@ -35,9 +36,6 @@ class X86Assembler extends BaseAssembler {
 
   /// Encoding options (used by higher-level pipelines).
   int encodingOptions = EncodingOptions.kNone;
-
-  /// Diagnostic options (used by higher-level pipelines).
-  int diagnosticOptions = DiagnosticOptions.kNone;
 
   /// Creates an x86 assembler for the given code holder.
   X86Assembler(super.code);
@@ -56,16 +54,45 @@ class X86Assembler extends BaseAssembler {
 
   /// Extra register of the next instruction (AVX-512 `{k}` selector or the
   /// REP counter), as upstream `extra_reg()`; reset after every instruction.
-  set extraReg(BaseReg? reg) => _emitter.extraReg = reg;
+  set extraReg(BaseReg? reg) {
+    _extraReg = reg;
+    _emitter.extraReg = reg;
+  }
+
+  BaseReg? _extraReg;
 
   /// Emits a raw instruction by ID with generic operands (registers,
   /// [X86Mem], integers or [Imm] immediates and [Label]s), encoded as
   /// upstream `x86::Assembler::_emit()`.
   ///
+  /// With [DiagnosticOptions.kValidateAssembler] the instruction is first
+  /// validated by `x86Validate()` (upstream "strict validation"); an
+  /// invalid instruction throws [AsmJitException] with the upstream error.
   /// With a logger, the instruction is logged as upstream
   /// `EmitterUtils::log_instruction_emitted()` does.
   void emit(int instId, List<Object> ops) {
     instructionCount++;
+    if ((diagnosticOptions & DiagnosticOptions.kValidateAssembler) != 0) {
+      // `_funcs.validate` is `validate_x86()` or `validate_x64()` by the
+      // target architecture, as the encoder's mode.
+      final err = x86Validate(code.env.arch != Arch.x86, instId, ops,
+          options: _emitter.instOptions | _emitter.forcedInstOptions,
+          extraReg: _extraReg);
+      if (err != AsmJitError.ok) {
+        // `log_instruction_failed()`: the state of the next instruction is
+        // reset and the error reported.
+        _emitter.instOptions = 0;
+        _emitter.extraReg = null;
+        _extraReg = null;
+        final name = instId >= 0 && instId < kX86InstDb.length
+            ? kX86InstDb[instId].name
+            : '#$instId';
+        final message = 'x86 $name: ${err.name}';
+        reportError(err, message);
+        throw AsmJitException(err, message);
+      }
+    }
+    _extraReg = null;
     _emitter.encodingOptions = encodingOptions;
     try {
       if (logger == null) {

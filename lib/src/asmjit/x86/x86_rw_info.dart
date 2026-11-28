@@ -10,6 +10,7 @@ import '../core/operand.dart';
 import '../core/reg_type.dart';
 import 'x86.dart';
 import 'x86_emit.dart' show X86EmitOptions;
+import 'x86_inst_api.g.dart';
 import 'x86_inst_db.g.dart';
 import 'x86_opcode.dart';
 import 'x86_operands.dart';
@@ -164,6 +165,14 @@ void _handleAvx512(int instId, int options, BaseReg? extraReg, InstRWInfo out) {
   }
 }
 
+/// CPU flags written by `mov` from/to a control or debug register.
+const int _kMovCrDrWriteFlags = CpuRWFlags.kX86_OF |
+    CpuRWFlags.kX86_SF |
+    CpuRWFlags.kX86_ZF |
+    CpuRWFlags.kX86_AF |
+    CpuRWFlags.kX86_PF |
+    CpuRWFlags.kX86_CF;
+
 bool _hasSameRegType(List<Object> regs) {
   final t = (regs[0] as BaseReg).type;
   for (var i = 1; i < regs.length; i++) {
@@ -193,6 +202,10 @@ bool x86QueryRWInfo(
   out.opCount = opCount;
   out.rmFeature = instRmInfo.rmFeature;
   out.extraReg.clear();
+  // `rw_flags_info_table[additional_info._rw_flags_index]`.
+  final rwFlags = kX86RwFlagsInfo[(kX86InstApiData[instId] >> 16) & 0xFF];
+  out.readFlags = rwFlags & 0xFFFFFFFF;
+  out.writeFlags = rwFlags >>> 32;
 
   var opTypeMask = 0;
   final nativeGpSize = is64Bit ? 8 : 4;
@@ -391,12 +404,14 @@ bool x86QueryRWInfo(
           if (op0 is X86Gp && (op1 is X86CReg || op1 is X86DReg)) {
             o[0].reset(w, nativeGpSize);
             o[1].reset(r, nativeGpSize);
+            out.writeFlags = _kMovCrDrWriteFlags;
             return true;
           }
 
           if ((op0 is X86CReg || op0 is X86DReg) && op1 is X86Gp) {
             o[0].reset(w, nativeGpSize);
             o[1].reset(r, nativeGpSize);
+            out.writeFlags = _kMovCrDrWriteFlags;
             return true;
           }
         }

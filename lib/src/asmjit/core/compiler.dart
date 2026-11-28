@@ -17,6 +17,7 @@ import 'const_pool.dart';
 import 'type.dart';
 import 'support.dart' as support;
 import 'emitter.dart';
+import 'inst_api.dart';
 import 'raarch.dart';
 
 export 'builder.dart';
@@ -306,6 +307,16 @@ class BaseCompiler extends BaseBuilder {
     throw UnimplementedError(
         "serializeToAssembler not implemented in BaseCompiler");
   }
+
+  /// `InstAPI::validate()` of the target architecture with
+  /// `ValidationFlags::kEnableVirtRegs` (`is_compiler()`).
+  @override
+  AsmJitError validateInstruction(
+          int instId, List<Operand> operands, int options, BaseReg? extraReg) =>
+      InstAPI.validate(arch, instId, operands,
+          options: options,
+          extraReg: extraReg,
+          validationFlags: ValidationFlags.kEnableVirtRegs);
 
   Environment get environment => _env;
   Environment get env => _env;

@@ -8,9 +8,11 @@ import '../core/labels.dart';
 import 'a64.dart';
 import 'a64_emit.dart';
 import 'a64_formatter.dart';
+import 'a64_inst_api.dart';
 import 'a64_inst_db.g.dart';
 
 import '../core/assembler.dart';
+import '../core/emitter.dart';
 import '../core/emitter_utils.dart';
 import '../core/error.dart';
 import '../core/globals.dart' show AlignMode;
@@ -42,12 +44,25 @@ class A64Assembler extends BaseAssembler {
   /// [A64Mem], integers, [A64ShiftOp], [A64Cond] and [Label]s), encoded as
   /// upstream `a64::Assembler::_emit()`.
   ///
+  /// With [DiagnosticOptions.kValidateAssembler] the instruction is first
+  /// validated by `a64Validate()` (upstream "strict validation", which
+  /// accepts every AArch64 instruction as upstream has no AArch64 validator
+  /// yet).
+  ///
   /// With a logger, the instruction is logged as upstream
   /// `EmitterUtils::log_instruction_emitted()` does: the upstream instruction
   /// the encoder used (an alternative such as LDUR of LDR included), its
   /// condition code and no relocation part.
   void emit(int instId, List<Object> ops) {
     instructionCount++;
+    if ((diagnosticOptions & DiagnosticOptions.kValidateAssembler) != 0) {
+      final err = a64Validate(instId, ops);
+      if (err != AsmJitError.ok) {
+        final message = 'a64 #$instId: ${err.name}';
+        reportError(err, message);
+        throw AsmJitException(err, message);
+      }
+    }
     try {
       if (logger == null) {
         _emitter.emit(instId, ops);

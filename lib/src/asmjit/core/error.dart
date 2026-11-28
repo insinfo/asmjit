@@ -148,10 +148,11 @@ enum AsmJitError {
   /// Invalid extra register.
   invalidExtraReg,
 
-  /// Invalid K register.
-  invalidKMaskReg,
+  /// Invalid {k} use (not supported by the instruction), upstream
+  /// `kInvalidKMaskUse`.
+  invalidKMaskUse,
 
-  /// Invalid K register use.
+  /// Invalid {k}{z} use (not supported by the instruction).
   invalidKZeroUse,
 
   /// Invalid broadcast.

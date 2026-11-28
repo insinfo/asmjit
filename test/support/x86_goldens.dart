@@ -132,6 +132,9 @@ Object _operand(CppExpr e) {
       return 'rip';
     case CppIdent(:final name):
       return _regs[name] ?? (throw GoldenUnsupported('operand $name'));
+    case CppCall(receiver: null, name: 'imm' || 'Imm', :final args)
+        when args.length == 1 && args[0] is CppNum:
+      return Imm((args[0] as CppNum).value);
     case CppCall(receiver: null, name: 'ptr_abs', :final args)
         when args.length == 1 && args[0] is CppNum:
       return X86Mem.ptrAbs((args[0] as CppNum).value);
@@ -185,14 +188,22 @@ BaseMem _mem(int size, List<Object> a) {
   throw GoldenUnsupported('memory $a');
 }
 
-/// Bytes emitted for the upstream expression [expr] in [env], or throws;
-/// [logger] is attached to the code holder.
-List<int> assembleX86Golden(String expr, Environment env, {Logger? logger}) {
+/// An instruction of an upstream expression: the id, operands, options
+/// (`instOptions`) and extra register (`extraReg`).
+typedef X86GoldenInst = ({
+  int id,
+  List<Object> ops,
+  int options,
+  BaseReg? extraReg
+});
+
+/// Decodes the upstream expression [expr]: `name(operands)` or
+/// `emit(Inst::kIdName, operands)` (the generic `BaseEmitter::emit()`),
+/// after a chain of prefix calls (`k(k1).z().vaddpd(...)`). [label] is the
+/// operand `L0`.
+X86GoldenInst parseX86Golden(String expr, {Label? label}) {
   final e = parseCppExpr(expr);
   if (e is! CppCall) throw GoldenUnsupported('not a call');
-  // The upstream tester uses `code.init(env, 0)`.
-  final code = CodeHolder(env: env, baseAddress: 0)..setLogger(logger);
-  final a = X86Assembler(code);
 
   // Prefix chain: `k(k1).z().vaddpd(...)`.
   var options = 0;
@@ -208,19 +219,47 @@ List<int> assembleX86Golden(String expr, Environment env, {Logger? logger}) {
     r = r.receiver;
   }
 
-  final name =
+  var args = e.args;
+  var name =
       e.name.endsWith('_') ? e.name.substring(0, e.name.length - 1) : e.name;
-  final id = _instId(name) ?? (throw GoldenUnsupported('instruction $name'));
-  var ops = e.args.map(_operand).toList();
-  // `EmitterExplicitT::imul(Gp, Imm)` emits `imul(o0, o0, o1)`.
-  if (id == X86InstId.kImul &&
-      ops.length == 2 &&
-      ops[0] is X86Gp &&
-      ops[1] is int) {
-    ops = [ops[0], ops[0], ops[1]];
+  if (name == 'emit' &&
+      args.isNotEmpty &&
+      args[0] is CppIdent &&
+      (args[0] as CppIdent).name.startsWith('Inst::kId')) {
+    name = (args[0] as CppIdent).name.substring('Inst::kId'.length);
+    name = name.toLowerCase();
+    args = args.sublist(1);
   }
-  a.instOptions = options;
-  a.extraReg = extraReg;
-  a.emit(id, ops);
+  final id = _instId(name) ?? (throw GoldenUnsupported('instruction $name'));
+  final ops = [
+    for (final a in args)
+      if (a is CppIdent && a.name == 'L0')
+        label ?? (throw GoldenUnsupported('label L0'))
+      else
+        _operand(a)
+  ];
+  // `EmitterExplicitT::imul(Gp, Imm)` is an alias of `imul(Gp, Gp, Imm)`
+  // (the generic `emit()` passes the operands as they are).
+  if (e.name == 'imul' && ops.length == 2 && ops[1] is int) {
+    ops.insert(1, ops[0]);
+  }
+  return (id: id, ops: ops, options: options, extraReg: extraReg);
+}
+
+/// Bytes emitted for the upstream expression [expr] in [env], or throws;
+/// with [validate] the assembler validates the instruction first
+/// (`DiagnosticOptions::kValidateAssembler`, as upstream's
+/// `asmjit_test_assembler --validate`); [logger] is attached to the code
+/// holder.
+List<int> assembleX86Golden(String expr, Environment env,
+    {bool validate = false, Logger? logger}) {
+  // The upstream tester uses `code.init(env, 0)`.
+  final code = CodeHolder(env: env, baseAddress: 0)..setLogger(logger);
+  final a = X86Assembler(code);
+  if (validate) a.diagnosticOptions = DiagnosticOptions.kValidateAssembler;
+  final inst = parseX86Golden(expr);
+  a.instOptions = inst.options;
+  a.extraReg = inst.extraReg;
+  a.emit(inst.id, inst.ops);
   return code.text.buffer.bytes;
 }

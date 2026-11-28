@@ -4,6 +4,8 @@
 /// that can be modified before serialization to machine code.
 
 import 'code_holder.dart' show Section;
+import 'emitter.dart' show DiagnosticOptions;
+import 'error.dart';
 import 'globals.dart';
 import 'labels.dart';
 import 'operand.dart';
@@ -561,12 +563,38 @@ class BaseBuilder {
     return Label(_labelCounter++);
   }
 
+  /// Diagnostic options (`DiagnosticOptions`); with
+  /// `DiagnosticOptions.kValidateIntermediate` every instruction is
+  /// validated by [validateInstruction] before it is added.
+  int diagnosticOptions = 0;
+
+  /// `_funcs.validate` of upstream `BaseBuilder::_emit()`: validates an
+  /// instruction for the target architecture (the compilers validate with
+  /// `ValidationFlags::kEnableVirtRegs`). The base builder has no target
+  /// architecture and accepts every instruction.
+  AsmJitError validateInstruction(
+          int instId, List<Operand> operands, int options, BaseReg? extraReg) =>
+      AsmJitError.ok;
+
   /// Add an instruction node.
   ///
   /// The pending [instOptions] and [extraReg] are attached to the node and
   /// reset, as upstream `BaseEmitter` does after every instruction.
+  ///
+  /// With `DiagnosticOptions.kValidateIntermediate` (upstream "strict
+  /// validation") an invalid instruction throws [AsmJitException] with the
+  /// upstream error and is not added.
   InstNode inst(int instId, List<Operand> operands,
       {int options = 0, NodeType type = NodeType.inst}) {
+    if ((diagnosticOptions & DiagnosticOptions.kValidateIntermediate) != 0) {
+      final err = validateInstruction(
+          instId, operands, options | instOptions, extraReg);
+      if (err != AsmJitError.ok) {
+        instOptions = 0;
+        extraReg = null;
+        throw AsmJitException(err, 'Instruction #$instId: ${err.name}');
+      }
+    }
     final node = InstNode(instId, operands,
         options: options | instOptions, extraReg: extraReg, type: type);
     instOptions = 0;

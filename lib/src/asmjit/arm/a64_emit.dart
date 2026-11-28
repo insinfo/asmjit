@@ -834,6 +834,20 @@ final class A64Emitter {
     return (0, 0);
   }
 
+  /// The upstream instruction id (`a64::Inst::Id`) that the port's
+  /// [instId] selects for [ops]: the vector variant (`*_v`) when an operand
+  /// is a vector register (0 when upstream has no such instruction).
+  static int upstreamInstId(int instId, List<Object?> ops) {
+    if (instId == A64InstId.kB_cond) instId = A64InstId.kB;
+    final (base, vec) =
+        instId >= 0 && instId < _toUpIds.length ? _toUpIds[instId] : (0, 0);
+    final useVec = vec != 0 &&
+        (base == 0 ||
+            ops.any((o) => o is A64Vec) ||
+            (ops.isNotEmpty && ops.first is A64Vec));
+    return useVec ? vec : base;
+  }
+
   /// Emits [instId] (the port's id) with [operands]; throws
   /// [A64EmitError] if the instruction cannot be encoded.
   void emit(int instId, List<Object> operands) {
@@ -873,13 +887,7 @@ final class A64Emitter {
       ];
       instId = A64InstId.kB;
     }
-    final (base, vec) =
-        instId >= 0 && instId < _toUpIds.length ? _toUpIds[instId] : (0, 0);
-    final useVec = vec != 0 &&
-        (base == 0 ||
-            ops.any((o) => o is A64Vec) ||
-            (ops.isNotEmpty && ops.first is A64Vec));
-    final upId = useVec ? vec : base;
+    final upId = upstreamInstId(instId, ops);
 
     // Upstream `EmitterExplicitT::ret()` is `ret(x30)`.
     if (instId == A64InstId.kRet && ops.isEmpty) ops = const [x30];

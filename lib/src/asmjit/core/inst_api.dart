@@ -1,8 +1,20 @@
-/// AsmJit instruction API: read/write information of instructions.
+/// AsmJit instruction API: validation, read/write information and CPU
+/// features of instructions.
 ///
 /// Port of `OpRWFlags`, `OpRWInfo`, `InstRWFlags`, `InstRWInfo`,
-/// `InstControlFlow` and `InstSameRegHint` (asmjit/core/inst.h). The x86
-/// query is `x86QueryRWInfo()` (x86/x86_rw_info.dart).
+/// `CpuRWFlags`, `InstControlFlow`, `InstSameRegHint`, `ValidationFlags` and
+/// `InstAPI` (asmjit/core/inst.h, inst.cpp). The x86 implementations are
+/// `x86Validate()`, `x86QueryFeatures()` (x86/x86_inst_api.dart) and
+/// `x86QueryRWInfo()` (x86/x86_rw_info.dart); the AArch64 ones are in
+/// arm/a64_inst_api.dart.
+library;
+
+import '../arm/a64_inst_api.dart';
+import '../x86/x86_inst_api.dart';
+import '../x86/x86_rw_info.dart';
+import 'arch.dart';
+import 'error.dart';
+import 'operand.dart';
 
 /// `OpRWFlags`.
 abstract final class OpRWFlags {
@@ -31,6 +43,42 @@ abstract final class OpRWFlags {
 abstract final class InstRWFlags {
   static const int kNone = 0;
   static const int kMovOp = 0x00000001;
+}
+
+/// `CpuRWFlags`: CPU flags read or written by an instruction.
+abstract final class CpuRWFlags {
+  static const int kNone = 0x00000000;
+  static const int kOF = 0x00000001;
+  static const int kCF = 0x00000002;
+  static const int kZF = 0x00000004;
+  static const int kSF = 0x00000008;
+  static const int kX86_CF = kCF;
+  static const int kX86_OF = kOF;
+  static const int kX86_SF = kSF;
+  static const int kX86_ZF = kZF;
+  static const int kX86_AF = 0x00000100;
+  static const int kX86_PF = 0x00000200;
+  static const int kX86_DF = 0x00000400;
+  static const int kX86_IF = 0x00000800;
+  static const int kX86_AC = 0x00001000;
+  static const int kX86_C0 = 0x00010000;
+  static const int kX86_C1 = 0x00020000;
+  static const int kX86_C2 = 0x00040000;
+  static const int kX86_C3 = 0x00080000;
+  static const int kARM_V = kOF;
+  static const int kARM_C = kCF;
+  static const int kARM_Z = kZF;
+  static const int kARM_N = kSF;
+  static const int kARM_Q = 0x00000100;
+  static const int kARM_GE = 0x00000200;
+}
+
+/// `ValidationFlags`: options of [InstAPI.validate].
+abstract final class ValidationFlags {
+  static const int kNone = 0;
+
+  /// Allow virtual registers in the instruction.
+  static const int kEnableVirtRegs = 0x01;
 }
 
 /// `InstControlFlow`.
@@ -111,9 +159,113 @@ class InstRWInfo {
   int instFlags = 0;
   int opCount = 0;
   String rmFeature = '';
+
+  /// CPU flags read ([CpuRWFlags]).
+  int readFlags = 0;
+
+  /// CPU flags written or undefined ([CpuRWFlags]).
+  int writeFlags = 0;
   final OpRWInfo extraReg = OpRWInfo();
   final List<OpRWInfo> operands = List.generate(6, (_) => OpRWInfo());
 
   bool hasInstFlag(int flag) => (instFlags & flag) != 0;
   OpRWInfo operand(int i) => operands[i];
+}
+
+/// `CpuFeatures`: a set of CPU feature ids (`CpuFeatures::X86::Id` for x86,
+/// see `X86Feature`), as filled by [InstAPI.queryFeatures].
+class CpuFeatureSet {
+  /// `CpuFeatures::kMaxFeatures`.
+  static const int kMaxFeatures = 256;
+
+  final List<int> _bits = List<int>.filled(kMaxFeatures ~/ 64, 0);
+
+  /// `reset()`.
+  void reset() => _bits.fillRange(0, _bits.length, 0);
+
+  /// `is_empty()`.
+  bool get isEmpty => _bits.every((w) => w == 0);
+
+  /// `has()`.
+  bool has(int id) => (_bits[id >> 6] >> (id & 63)) & 1 != 0;
+
+  /// `has_any()`.
+  bool hasAny(List<int> ids) => ids.any(has);
+
+  /// `add()`.
+  void add(int id) => _bits[id >> 6] |= 1 << (id & 63);
+
+  /// `remove()`.
+  void remove(int id) => _bits[id >> 6] &= ~(1 << (id & 63));
+
+  /// `remove()` of several ids.
+  void removeAll(List<int> ids) => ids.forEach(remove);
+
+  /// The ids in the set in ascending order (`CpuFeatures::Iterator`).
+  List<int> get ids => [
+        for (var i = 0; i < kMaxFeatures; i++)
+          if (has(i)) i
+      ];
+
+  @override
+  String toString() => 'CpuFeatureSet($ids)';
+}
+
+/// `InstAPI` (asmjit/core/inst.cpp): dispatches to the architecture.
+///
+/// An instruction is given as upstream `BaseInst` + operands: the id of the
+/// architecture's instruction database ([instId]), the [operands]
+/// (registers, memory operands, integers or `Imm` immediates and labels;
+/// `null` is a none operand), the instruction [options] (`InstOptions`,
+/// e.g. `X86EmitOptions`) and the [extraReg] (the AVX-512 `{k}` selector or
+/// the REP counter).
+abstract final class InstAPI {
+  /// `InstAPI::validate()`.
+  static AsmJitError validate(Arch arch, int instId, List<Object?> operands,
+      {int options = 0, BaseReg? extraReg, int validationFlags = 0}) {
+    if (arch == Arch.x86 || arch == Arch.x64) {
+      return x86Validate(arch == Arch.x64, instId, operands,
+          options: options,
+          extraReg: extraReg,
+          validationFlags: validationFlags);
+    }
+    if (arch == Arch.aarch64) {
+      return a64Validate(instId, operands,
+          options: options,
+          extraReg: extraReg,
+          validationFlags: validationFlags);
+    }
+    return AsmJitError.invalidArch;
+  }
+
+  /// `InstAPI::query_rw_info()`.
+  static AsmJitError queryRWInfo(
+      Arch arch, int instId, List<Object> operands, InstRWInfo out,
+      {int options = 0, BaseReg? extraReg}) {
+    if (operands.length > 6) return AsmJitError.invalidArgument;
+    if (arch == Arch.x86 || arch == Arch.x64) {
+      return x86QueryRWInfo(arch == Arch.x64, instId, operands, out,
+              options: options, extraReg: extraReg)
+          ? AsmJitError.ok
+          : AsmJitError.invalidInstruction;
+    }
+    if (arch == Arch.aarch64) {
+      return a64QueryRWInfo(instId, operands, out);
+    }
+    return AsmJitError.invalidArch;
+  }
+
+  /// `InstAPI::query_features()`.
+  static AsmJitError queryFeatures(
+      Arch arch, int instId, List<Object?> operands, CpuFeatureSet out,
+      {int options = 0, BaseReg? extraReg}) {
+    if (arch == Arch.x86 || arch == Arch.x64) {
+      return x86QueryFeatures(instId, operands, out,
+          options: options, extraReg: extraReg);
+    }
+    if (arch == Arch.aarch64) {
+      return a64QueryFeatures(instId, operands, out);
+    }
+    return AsmJitError.invalidArch;
+  }
 }

@@ -144,16 +144,31 @@ A64Mem _mem(String kind, List<Object> a) {
 
 /// Bytes emitted for the upstream expression [expr], or throws; with a
 /// [logger], it is attached after L0 is bound, so it logs only the
-/// instruction.
-List<int> assembleA64Golden(String expr, {Logger? logger}) {
+/// instruction; with [validate] the assembler validates the instruction
+/// first (`DiagnosticOptions::kValidateAssembler`, as upstream's
+/// `asmjit_test_assembler --validate`).
+List<int> assembleA64Golden(String expr,
+    {Logger? logger, bool validate = false}) {
+  // The upstream tester uses `code.init(env, 0)`.
+  final code = CodeHolder(env: Environment.aarch64(), baseAddress: 0);
+  final (id, ops) = parseA64Golden(expr, code);
+  if (logger != null) code.setLogger(logger);
+  final a = A64Assembler(code);
+  if (validate) a.diagnosticOptions = DiagnosticOptions.kValidateAssembler;
+  a.emit(id, ops);
+  return code.text.buffer.bytes;
+}
+
+/// Decodes the upstream expression [expr] into the port's instruction id and
+/// operands; `L0` is a label of [code] bound at offset 0, as upstream's
+/// tester binds it at the instruction.
+(int, List<Object>) parseA64Golden(String expr, CodeHolder code) {
   final e = parseCppExpr(expr);
   if (e is! CppCall || e.receiver != null) {
     throw GoldenUnsupported('not a plain call');
   }
   var name =
       e.name.endsWith('_') ? e.name.substring(0, e.name.length - 1) : e.name;
-  // The upstream tester uses `code.init(env, 0)`.
-  final code = CodeHolder(env: Environment.aarch64(), baseAddress: 0);
   _label = code.newLabel();
   code.bind(_label!);
   final ops = e.args.map(_operand).toList();
@@ -179,7 +194,5 @@ List<int> assembleA64Golden(String expr, {Logger? logger}) {
   final id = name == 'b.cond'
       ? A64InstId.kB_cond
       : _instIds[name] ?? (throw GoldenUnsupported('instruction $name'));
-  if (logger != null) code.setLogger(logger);
-  A64Assembler(code).emit(id, ops);
-  return code.text.buffer.bytes;
+  return (id, ops);
 }

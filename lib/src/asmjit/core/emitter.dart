@@ -6,11 +6,24 @@ import 'code_holder.dart';
 import 'error.dart';
 import 'logger.dart';
 
-/// Diagnostic options used by compiler/RA passes.
+/// `DiagnosticOptions` (asmjit/core/emitter.h).
 class DiagnosticOptions {
   static const int kNone = 0;
-  static const int kValidateIntermediate = 1 << 0;
-  static const int kRAAnnotate = 1 << 1;
+
+  /// Perform strict validation in the architecture assemblers' `emit()`
+  /// (`InstAPI.validate()` before the instruction is encoded).
+  static const int kValidateAssembler = 0x00000001;
+
+  /// Perform strict validation in the compilers' `emit()` (the instruction
+  /// is validated before it is added to the node list).
+  static const int kValidateIntermediate = 0x00000002;
+
+  static const int kRAAnnotate = 0x00000080;
+  static const int kRADebugCFG = 0x00000100;
+  static const int kRADebugLiveness = 0x00000200;
+  static const int kRADebugAssignment = 0x00000400;
+  static const int kRADebugUnreachable = 0x00000800;
+  static const int kRADebugAll = 0x0000FF00;
 }
 
 /// Encoding options used by assemblers/compilers.

@@ -65,6 +65,9 @@ export 'src/asmjit/x86/x86_compiler.dart';
 export 'src/asmjit/x86/x86_func.dart';
 export 'src/asmjit/x86/x86_simd.dart';
 export 'src/asmjit/x86/x86_inst_db.g.dart';
+export 'src/asmjit/x86/x86_inst_api.dart'
+    show x86Validate, x86QueryFeatures, x86IsDefinedId;
+export 'src/asmjit/x86/x86_inst_api.g.dart' show X86Feature, kX86FeatureNames;
 export 'src/asmjit/x86/x86_serializer.dart';
 export 'src/asmjit/x86/x86_formatter.dart';
 
@@ -77,6 +80,7 @@ export 'src/asmjit/arm/a64_compiler.dart';
 export 'src/asmjit/arm/a64_code_builder.dart';
 export 'src/asmjit/arm/a64_func.dart';
 export 'src/asmjit/arm/a64_inst_db.g.dart';
+export 'src/asmjit/arm/a64_inst_api.dart';
 export 'src/asmjit/arm/a64_serializer.dart';
 export 'src/asmjit/arm/a64_formatter.dart';
 
