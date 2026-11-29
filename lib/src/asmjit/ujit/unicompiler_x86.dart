@@ -358,7 +358,10 @@ mixin UniCompilerX86 on UniCompilerBase {
 
   void _vZeroX86(BaseReg dst) {
     if (hasAvx) {
-      cc.inst(X86InstId.kVpxor, [dst, dst, dst]);
+      // As upstream `avx_zero()`: VPXOR of the XMM part (VEX zeroes the
+      // upper bits; VPXOR has no ZMM form).
+      final x = X86Xmm(dst.id);
+      cc.inst(X86InstId.kVpxor, [x, x, x]);
     } else {
       cc.inst(X86InstId.kPxor, [dst, dst]);
     }
@@ -2355,7 +2358,9 @@ mixin UniCompilerX86 on UniCompilerBase {
             UniOpVM.loadInsertU64 => (X86InstId.kVpinsrq, 8),
             _ => (X86InstId.kVpinsrd, 4),
           };
-          cc.inst(id, [dst, dst, src.withSize(size), Imm(idx)]);
+          // As upstream: `dst = dst.as<Vec>().xmm()`.
+          final x = X86Xmm(dst.id);
+          cc.inst(id, [x, x, src.withSize(size), Imm(idx)]);
         case UniOpVM.loadInsertF32x2:
           cc.inst(idx == 0 ? X86InstId.kVmovlps : X86InstId.kVmovhps,
               [dst, dst, src.withSize(8)]);
@@ -2443,6 +2448,9 @@ mixin UniCompilerX86 on UniCompilerBase {
   /// Port of the kStoreExtract* cases of `UniCompiler::emit_mv()`
   /// (unicompiler_x86.cpp). Only 64-bit targets are supported.
   void _storeExtractX86(UniOpMV op, X86Mem dst, BaseReg src, int idx) {
+    // As upstream, the AVX path extracts from the XMM part
+    // (`src = src.xmm()`).
+    if (hasAvx) src = X86Xmm(src.id);
     if (op == UniOpMV.storeExtractU32 && idx == 0) {
       cc.inst(
           hasAvx ? X86InstId.kVmovd : X86InstId.kMovd, [dst.withSize(4), src]);
