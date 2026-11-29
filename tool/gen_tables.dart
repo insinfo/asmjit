@@ -13,8 +13,10 @@
 import 'dart:async';
 
 import 'gen_a64_db.dart' as a64;
+import 'gen_a64_emitter.dart' as a64emitter;
 import 'gen_a64_encoder.dart' as a64enc;
 import 'gen_x86_db.dart' as x86;
+import 'gen_x86_emitter.dart' as x86emitter;
 import 'gen_x86_instapi.dart' as x86api;
 import 'gen_x86_rwinfo.dart' as x86rw;
 import 'gen_enum.dart' as enumgen;
@@ -31,10 +33,15 @@ Future<void> main(List<String> args) async {
   // the last build; rerun if the instruction set changed.
   x86rw.main();
   x86api.main();
+  // The typed instruction API (x86emitter.h), checked against the ids above.
+  x86emitter.generateX86Emitter(input: '$dbDir/x86_emitter.txt');
   await a64.generateA64Db(jsonPath: a64Json);
   a64enc.generateA64Encoder(
       instdbPath: '$dbDir/a64_instdb.txt',
       dataPath: '$dbDir/a64_encoding_data.txt');
+  // The typed instruction API (a64emitter.h), mapped to the ids above.
+  a64emitter.generateA64Emitter(
+      input: '$dbDir/a64_emitter.txt', upInstDb: '$dbDir/a64_instdb.txt');
   if (enumHeader != null) {
     final out = 'tool/generated_enum.g.dart';
     print('Enumgen: $enumHeader -> $out');
