@@ -333,6 +333,21 @@ static void dump_environment() {
   }
 }
 
+// TypeUtils of every TypeId value.
+static void dump_types() {
+  printf("=== types\n");
+  for (uint32_t i = 0; i <= uint32_t(TypeId::kMaxValue); i++) {
+    TypeId id = TypeId(i);
+    printf("type %u scalar=%u size=%u valid=%d scalar?=%d abs=%d int=%d float=%d mask=%d mmx=%d vec=%d v32=%d v64=%d v128=%d v256=%d v512=%d d4=%u d8=%u\n",
+           i, uint32_t(TypeUtils::scalar_of(id)), TypeUtils::size_of(id), TypeUtils::is_valid(id),
+           TypeUtils::is_scalar(id), TypeUtils::is_abstract(id), TypeUtils::is_int(id), TypeUtils::is_float(id),
+           TypeUtils::is_mask(id), TypeUtils::is_mmx(id), TypeUtils::is_vec(id), TypeUtils::is_vec32(id),
+           TypeUtils::is_vec64(id), TypeUtils::is_vec128(id), TypeUtils::is_vec256(id), TypeUtils::is_vec512(id),
+           uint32_t(TypeUtils::deabstract(id, TypeUtils::deabstract_delta_of_size(4))),
+           uint32_t(TypeUtils::deabstract(id, TypeUtils::deabstract_delta_of_size(8))));
+  }
+}
+
 // ============================================================================
 // AArch64 instruction names
 // ============================================================================
@@ -588,6 +603,7 @@ int main(int argc, char** argv) {
   else if (!strcmp(c, "builder_const_pool_a64")) dump_builder_const_pool<a64::Builder>(Arch::kAArch64, "a64");
   else if (!strcmp(c, "a64_names")) dump_a64_names();
   else if (!strcmp(c, "environment")) dump_environment();
+  else if (!strcmp(c, "types")) dump_types();
   else if (!strcmp(c, "codeholder_x64")) dump_code_holder_x64();
   else if (!strcmp(c, "codeholder_addrtab_far")) dump_code_holder_addrtab(0x7FFF00000000ull);
   else if (!strcmp(c, "codeholder_addrtab_near")) dump_code_holder_addrtab(0x100000000000ull);

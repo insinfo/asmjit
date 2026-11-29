@@ -156,8 +156,10 @@ enum TypeId {
 
 /// Type utilities for TypeId.
 extension TypeUtils on TypeId {
-  /// Size in bytes for each type.
-  int get sizeInBytes => _typeSizes[value] ?? 0;
+  /// Size in bytes of the type (`TypeUtils::size_of()`, the
+  /// `SizeOfTypeId` table of type.cpp): 0 for void and the abstract
+  /// intPtr/uintPtr.
+  int get sizeInBytes => _sizeOfValue(value);
 
   /// Check if this is void.
   bool get isVoid => this == TypeId.void_;
@@ -222,10 +224,24 @@ extension TypeUtils on TypeId {
         this == TypeId.uintPtr;
   }
 
-  /// Get the scalar type for a vector type.
-  TypeId get scalarType => _scalarTypes[value] ?? TypeId.void_;
+  /// The scalar type of the type (`TypeUtils::scalar_of()`, the
+  /// `ScalarOfTypeId` table of type.cpp): scalars are their own, masks and
+  /// MMX are unsigned integers of their size, vectors their element type.
+  TypeId get scalarType => _typeIdByValue[_scalarOfValue(value)]!;
 
-  /// Deabstract this type to a concrete type based on register size.
+  /// `TypeUtils::scalar_to_vector()`: the vector type of [vecStartId]'s
+  /// size (`int8x16`...) whose element is this scalar type.
+  TypeId scalarToVector(TypeId vecStartId) =>
+      _typeIdByValue[vecStartId.value + value - TypeId.int8.value] ??
+      TypeId.void_;
+
+  /// `TypeUtils::deabstract_delta_of_size()`.
+  static int deabstractDeltaOfSize(int registerSize) => registerSize >= 8
+      ? TypeId.int64.value - TypeId.intPtr.value
+      : TypeId.int32.value - TypeId.intPtr.value;
+
+  /// Deabstract this type to a concrete type based on register size
+  /// (`TypeUtils::deabstract()` with `deabstract_delta_of_size()`).
   TypeId deabstract(int registerSizeBytes) {
     if (!isAbstract) return this;
     if (registerSizeBytes >= 8) {
@@ -236,92 +252,58 @@ extension TypeUtils on TypeId {
   }
 }
 
-/// Size lookup table.
-const Map<int, int> _typeSizes = {
-  0: 0, // void
-  32: 0, // intPtr (abstract)
-  33: 0, // uintPtr (abstract)
-  34: 1, // int8
-  35: 1, // uint8
-  36: 2, // int16
-  37: 2, // uint16
-  38: 4, // int32
-  39: 4, // uint32
-  40: 8, // int64
-  41: 8, // uint64
-  42: 4, // float32
-  43: 8, // float64
-  44: 10, // float80
-  45: 1, // mask8
-  46: 2, // mask16
-  47: 4, // mask32
-  48: 8, // mask64
-  49: 8, // mmx32
-  50: 8, // mmx64
-  // 32-bit vectors
-  51: 4, 52: 4, 53: 4, 54: 4, 55: 4, 56: 4, 59: 4,
-  // 64-bit vectors
-  61: 8, 62: 8, 63: 8, 64: 8, 65: 8, 66: 8, 67: 8, 68: 8, 69: 8, 70: 8,
-  // 128-bit vectors
-  71: 16, 72: 16, 73: 16, 74: 16, 75: 16, 76: 16, 77: 16, 78: 16, 79: 16,
-  80: 16,
-  // 256-bit vectors
-  81: 32, 82: 32, 83: 32, 84: 32, 85: 32, 86: 32, 87: 32, 88: 32, 89: 32,
-  90: 32,
-  // 512-bit vectors
-  91: 64, 92: 64, 93: 64, 94: 64, 95: 64, 96: 64, 97: 64, 98: 64, 99: 64,
-  100: 64,
+/// The [TypeId] of each value.
+final Map<int, TypeId> _typeIdByValue = {
+  for (final id in TypeId.values) id.value: id
 };
 
-/// Scalar type lookup table.
-const Map<int, TypeId> _scalarTypes = {
-  // Scalars map to themselves
-  34: TypeId.int8,
-  35: TypeId.uint8,
-  36: TypeId.int16,
-  37: TypeId.uint16,
-  38: TypeId.int32,
-  39: TypeId.uint32,
-  40: TypeId.int64,
-  41: TypeId.uint64,
-  42: TypeId.float32,
-  43: TypeId.float64,
-  44: TypeId.float80,
+bool _between(int v, int a, int b) => v >= a && v <= b;
 
-  // 32-bit vectors
-  51: TypeId.int8, 52: TypeId.uint8,
-  53: TypeId.int16, 54: TypeId.uint16,
-  55: TypeId.int32, 56: TypeId.uint32,
-  59: TypeId.float32,
+/// `ScalarOfTypeId<Index>::kTypeId`.
+int _scalarOfValue(int v) {
+  if (_between(v, TypeId._baseStart, TypeId._baseEnd)) return v;
+  if (v == TypeId.mask8.value) return TypeId.uint8.value;
+  if (v == TypeId.mask16.value) return TypeId.uint16.value;
+  if (v == TypeId.mask32.value) return TypeId.uint32.value;
+  if (v == TypeId.mask64.value) return TypeId.uint64.value;
+  if (v == TypeId.mmx32.value) return TypeId.uint32.value;
+  if (v == TypeId.mmx64.value) return TypeId.uint64.value;
+  for (final start in const [
+    TypeId._vec32Start,
+    TypeId._vec64Start,
+    TypeId._vec128Start,
+    TypeId._vec256Start,
+    TypeId._vec512Start
+  ]) {
+    if (_between(v, start, start + 9)) {
+      return (v - start + TypeId.int8.value) & 0xFF;
+    }
+  }
+  return TypeId.void_.value;
+}
 
-  // 64-bit vectors
-  61: TypeId.int8, 62: TypeId.uint8,
-  63: TypeId.int16, 64: TypeId.uint16,
-  65: TypeId.int32, 66: TypeId.uint32,
-  67: TypeId.int64, 68: TypeId.uint64,
-  69: TypeId.float32, 70: TypeId.float64,
-
-  // 128-bit vectors
-  71: TypeId.int8, 72: TypeId.uint8,
-  73: TypeId.int16, 74: TypeId.uint16,
-  75: TypeId.int32, 76: TypeId.uint32,
-  77: TypeId.int64, 78: TypeId.uint64,
-  79: TypeId.float32, 80: TypeId.float64,
-
-  // 256-bit vectors
-  81: TypeId.int8, 82: TypeId.uint8,
-  83: TypeId.int16, 84: TypeId.uint16,
-  85: TypeId.int32, 86: TypeId.uint32,
-  87: TypeId.int64, 88: TypeId.uint64,
-  89: TypeId.float32, 90: TypeId.float64,
-
-  // 512-bit vectors
-  91: TypeId.int8, 92: TypeId.uint8,
-  93: TypeId.int16, 94: TypeId.uint16,
-  95: TypeId.int32, 96: TypeId.uint32,
-  97: TypeId.int64, 98: TypeId.uint64,
-  99: TypeId.float32, 100: TypeId.float64,
-};
+/// `SizeOfTypeId<Index>::kTypeSize`.
+int _sizeOfValue(int v) {
+  if (_between(v, TypeId.int8.value, TypeId.uint8.value)) return 1;
+  if (_between(v, TypeId.int16.value, TypeId.uint16.value)) return 2;
+  if (_between(v, TypeId.int32.value, TypeId.uint32.value)) return 4;
+  if (_between(v, TypeId.int64.value, TypeId.uint64.value)) return 8;
+  if (v == TypeId.float32.value) return 4;
+  if (v == TypeId.float64.value) return 8;
+  if (v == TypeId.float80.value) return 10;
+  if (v == TypeId.mask8.value) return 1;
+  if (v == TypeId.mask16.value) return 2;
+  if (v == TypeId.mask32.value) return 4;
+  if (v == TypeId.mask64.value) return 8;
+  if (v == TypeId.mmx32.value) return 4;
+  if (v == TypeId.mmx64.value) return 8;
+  if (_between(v, TypeId._vec32Start, TypeId._vec32End)) return 4;
+  if (_between(v, TypeId._vec64Start, TypeId._vec64End)) return 8;
+  if (_between(v, TypeId._vec128Start, TypeId._vec128End)) return 16;
+  if (_between(v, TypeId._vec256Start, TypeId._vec256End)) return 32;
+  if (_between(v, TypeId._vec512Start, TypeId._vec512End)) return 64;
+  return 0;
+}
 
 /// Helper to get TypeId from Dart runtime types.
 TypeId typeIdFromDart<T>() {

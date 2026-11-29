@@ -581,6 +581,32 @@ void main() {
     }
   });
 
+  test('TypeUtils of every TypeId', () {
+    int b(bool v) => v ? 1 : 0;
+    final byValue = {for (final id in TypeId.values) id.value: id};
+    var checked = 0;
+    for (final line in _cases['types']!) {
+      final value = int.parse(line.split(' ')[1]);
+      final id = byValue[value];
+      // Values without a TypeId (1..31 and the holes 57, 58, 60) are not
+      // types.
+      if (id == null) continue;
+      final d4 = id.deabstract(4).value, d8 = id.deabstract(8).value;
+      expect(
+          'type $value scalar=${id.scalarType.value} size=${id.sizeInBytes} '
+          'valid=${b(id.isValid)} scalar?=${b(id.isScalar)} '
+          'abs=${b(id.isAbstract)} int=${b(id.isInt)} float=${b(id.isFloat)} '
+          'mask=${b(id.isMask)} mmx=${b(id.isMmx)} vec=${b(id.isVec)} '
+          'v32=${b(id.isVec32)} v64=${b(id.isVec64)} v128=${b(id.isVec128)} '
+          'v256=${b(id.isVec256)} v512=${b(id.isVec512)} d4=$d4 d8=$d8',
+          line);
+      checked++;
+    }
+    expect(checked, TypeId.values.length);
+    expect(TypeId.float32.scalarToVector(TypeId.int8x16), TypeId.float32x4);
+    expect(TypeId.uint16.scalarToVector(TypeId.int8x32), TypeId.uint16x16);
+  });
+
   test('Environment and ArchTraits', () {
     final expected = [..._cases['environment']!];
     // The port has no Arch of value 14 (not an upstream architecture).
