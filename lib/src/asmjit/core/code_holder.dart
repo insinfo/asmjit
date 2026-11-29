@@ -55,32 +55,29 @@ class Section {
     this.order = 0,
   }) : buffer = CodeBuffer();
 
-  /// Creates a text (code) section.
-  factory Section.text({int id = 0}) => Section._(
+  /// The `.text` section of a code holder (`CodeHolder_add_text_section()`):
+  /// executable, read-only and built in, alignment 0 and order 0 as
+  /// upstream.
+  factory Section._text() => Section._(
         name: '.text',
-        id: id,
-        flags: SectionFlags.executable,
-        alignment: 16,
-      );
-
-  /// Creates a data section.
-  factory Section.data({int id = 1}) => Section._(
-        name: '.data',
-        id: id,
-        flags: SectionFlags.writable,
-        alignment: 8,
-      );
-
-  /// Creates a read-only data section.
-  factory Section.rodata({int id = 2}) => Section._(
-        name: '.rodata',
-        id: id,
-        flags: SectionFlags.none,
-        alignment: 8,
+        id: 0,
+        flags: SectionFlags.executable |
+            SectionFlags.readOnly |
+            SectionFlags.builtIn,
+        alignment: 0,
       );
 
   /// The current size of this section.
   int get size => buffer.length;
+
+  /// Returns the section id (`section_id()`).
+  int get sectionId => id;
+
+  /// Size of the buffer of this section (`buffer_size()`).
+  int get bufferSize => buffer.length;
+
+  /// Tests whether the section has the given [flag] (`has_flag()`).
+  bool hasFlag(SectionFlags flag) => flags.has(flag);
 
   /// The greater of the buffer size and [virtualSize] (`real_size()`).
   int get realSize => buffer.length > virtualSize ? buffer.length : virtualSize;
@@ -88,36 +85,73 @@ class Section {
   /// Whether this section is empty.
   bool get isEmpty => buffer.isEmpty;
 
-  /// Whether this section is executable.
+  /// Whether this section is executable ([SectionFlags.executable]).
   bool get isExecutable => flags.isExecutable;
 
-  /// Whether this section is writable.
-  bool get isWritable => flags.isWritable;
+  /// Whether this section is read-only ([SectionFlags.readOnly]).
+  bool get isReadOnly => flags.has(SectionFlags.readOnly);
 }
 
-/// Section flags.
+/// Section flags (`SectionFlags`), the values of upstream.
 class SectionFlags {
-  final int _value;
+  /// The flag bits.
+  final int value;
 
-  const SectionFlags._(this._value);
+  const SectionFlags._(this.value);
 
+  /// No flags (`kNone`).
   static const none = SectionFlags._(0);
-  static const executable = SectionFlags._(1);
-  static const writable = SectionFlags._(2);
-  static const executableWritable = SectionFlags._(3);
 
-  bool get isExecutable => (_value & 1) != 0;
-  bool get isWritable => (_value & 2) != 0;
+  /// Executable, .text sections (`kExecutable`).
+  static const executable = SectionFlags._(0x0001);
+
+  /// Read-only, .text and .data sections (`kReadOnly`).
+  static const readOnly = SectionFlags._(0x0002);
+
+  /// Zero initialized by the loader, BSS (`kZeroInitialized`).
+  static const zeroInitialized = SectionFlags._(0x0004);
+
+  /// Info / comment flag (`kComment`).
+  static const comment = SectionFlags._(0x0008);
+
+  /// Section is built in and created by default, the .text section
+  /// (`kBuiltIn`).
+  static const builtIn = SectionFlags._(0x4000);
+
+  /// Section created implicitly, can be deleted by `Target` (`kImplicit`).
+  static const implicit = SectionFlags._(0x8000);
+
+  /// Tests whether all the bits of [flag] are set.
+  bool has(SectionFlags flag) => (value & flag.value) == flag.value;
+
+  bool get isExecutable => has(executable);
 
   SectionFlags operator |(SectionFlags other) =>
-      SectionFlags._(_value | other._value);
+      SectionFlags._(value | other.value);
 
   @override
   bool operator ==(Object other) =>
-      identical(this, other) || other is SectionFlags && other._value == _value;
+      identical(this, other) || other is SectionFlags && other.value == value;
 
   @override
-  int get hashCode => _value.hashCode;
+  int get hashCode => value.hashCode;
+}
+
+/// Flags of [CodeHolder.copySectionData] and [CodeHolder.copyFlattenedData]
+/// (`CopySectionFlags`).
+abstract final class CopySectionFlags {
+  /// No flags (`kNone`).
+  static const int kNone = 0;
+
+  /// If the virtual size of a section is greater than the size of its
+  /// buffer then all bytes between the buffer size and virtual size are
+  /// zeroed; otherwise they are left as they are (`kPadSectionBuffer`).
+  static const int kPadSectionBuffer = 0x00000001;
+
+  /// Clears the target buffer if the flattened data is less than the
+  /// destination size; only [CodeHolder.copyFlattenedData], ignored by
+  /// [CodeHolder.copySectionData] (`kPadTargetBuffer`).
+  static const int kPadTargetBuffer = 0x00000002;
 }
 
 /// Operator of an [Expression] (`ExpressionOpType`).
@@ -278,7 +312,7 @@ class CodeHolder {
 
   CodeHolder({Environment? env, this.baseAddress})
       : env = env ?? Environment.host() {
-    text = Section.text();
+    text = Section._text();
     _sections.add(text);
   }
 
@@ -316,12 +350,44 @@ class CodeHolder {
     return _sections[id];
   }
 
-  /// Creates a new section.
+  /// The number of sections (`section_count()`).
+  int get sectionCount => _sections.length;
+
+  /// Whether [sectionId] is the id of a section (`is_section_valid()`).
+  bool isSectionValid(int sectionId) =>
+      sectionId >= 0 && sectionId < _sections.length;
+
+  /// The section [sectionId] (`section_by_id()`); it must be valid.
+  Section sectionById(int sectionId) => _sections[sectionId];
+
+  /// The section named [name] (`section_by_name()`), or null.
+  Section? sectionByName(String name) {
+    if (name.length > Globals.kMaxSectionNameSize) return null;
+    for (final section in _sections) {
+      if (section.name == name) return section;
+    }
+    return null;
+  }
+
+  /// Creates a new section (`new_section()`): [alignment] must be zero or a
+  /// power of 2 ([AsmJitError.invalidArgument]) and [name] at most
+  /// `Globals::kMaxSectionNameSize` characters
+  /// ([AsmJitError.invalidSectionName]).
+  ///
+  /// Deviation from upstream: upstream copies the name without its
+  /// terminator into arena memory that is not cleared, so a section created
+  /// after the arena was reused can have garbage after its name (executing
+  /// upstream, ".last" created after ".data" in another code holder reads
+  /// ".lastta"); here the name is the given one.
   Section newSection(String name, SectionFlags flags,
       {int alignment = 1, int order = 0}) {
     if (alignment < 0 || (alignment & (alignment - 1)) != 0) {
       throw AsmJitException(AsmJitError.invalidArgument,
           'Section alignment must be zero or a power of 2: $alignment');
+    }
+    if (name.length > Globals.kMaxSectionNameSize) {
+      throw AsmJitException(
+          AsmJitError.invalidSectionName, 'Section name too long: $name');
     }
     final id = _sections.length;
     final section = Section._(
@@ -361,7 +427,26 @@ class CodeHolder {
   }
 
   /// Assigns offsets of all sections in the flattened image (`flatten`).
+  ///
+  /// As upstream, a section aligned below the end of the previous ones
+  /// fails with [AsmJitError.tooLarge] before any offset is assigned: the
+  /// `.text` section has alignment 0, so a section ordered before it makes
+  /// `flatten()` fail.
   void flatten() {
+    var end = 0;
+    for (final section in sectionsByOrder) {
+      final realSize = section.realSize;
+      if (realSize != 0) {
+        final alignedOffset = _alignUp(end, section.alignment);
+        if (alignedOffset < end) {
+          throw AsmJitException(AsmJitError.tooLarge,
+              'Section ${section.name} cannot be placed at offset $end');
+        }
+        end = alignedOffset + realSize;
+      }
+    }
+
+    // Now we know that we can assign offsets of all sections properly.
     Section? prev;
     var offset = 0;
     for (final section in sectionsByOrder) {
@@ -564,17 +649,77 @@ class CodeHolder {
     };
   }
 
-  /// Copies the flattened image into [dst] (`copy_flattened_data`), padding
-  /// the space between sections with zeros.
-  void copyFlattenedData(Uint8List dst) {
+  /// Copies the data of the section [sectionId] into [dst]
+  /// (`copy_section_data()`): [AsmJitError.invalidSection] if the section is
+  /// not valid and [AsmJitError.invalidArgument] if [dst] is smaller than
+  /// its buffer. With [CopySectionFlags.kPadSectionBuffer] the rest of [dst]
+  /// is zeroed.
+  void copySectionData(Uint8List dst, int sectionId,
+      [int copyFlags = CopySectionFlags.kNone]) {
+    if (!isSectionValid(sectionId)) {
+      throw AsmJitException(
+          AsmJitError.invalidSection, 'Invalid section id: $sectionId');
+    }
+
+    final section = sectionById(sectionId);
+    final bufferSize = section.bufferSize;
+
+    if (dst.length < bufferSize) {
+      throw AsmJitException(AsmJitError.invalidArgument,
+          'copySectionData: destination too small');
+    }
+
+    dst.setRange(0, bufferSize, section.buffer.bytes);
+
+    if (bufferSize < dst.length &&
+        (copyFlags & CopySectionFlags.kPadSectionBuffer) != 0) {
+      dst.fillRange(bufferSize, dst.length, 0);
+    }
+  }
+
+  /// Copies the flattened image into [dst] (`copy_flattened_data()`): every
+  /// section buffer at its [Section.offset] ([AsmJitError.invalidArgument]
+  /// if one doesn't fit). [CopySectionFlags.kPadSectionBuffer] zeroes the
+  /// virtual part of each section and [CopySectionFlags.kPadTargetBuffer]
+  /// the rest of [dst] after the last section.
+  void copyFlattenedData(Uint8List dst,
+      [int copyFlags = CopySectionFlags.kNone]) {
+    final dstSize = dst.length;
+    var end = 0;
     for (final section in sectionsByOrder) {
-      if (section.offset > dst.length ||
-          dst.length - section.offset < section.buffer.length) {
+      if (section.offset > dstSize) {
         throw AsmJitException(AsmJitError.invalidArgument,
             'copyFlattenedData: destination too small');
       }
-      dst.setRange(section.offset, section.offset + section.buffer.length,
-          section.buffer.bytes);
+
+      final bufferSize = section.bufferSize;
+      final offset = section.offset;
+
+      if (dstSize - offset < bufferSize) {
+        throw AsmJitException(AsmJitError.invalidArgument,
+            'copyFlattenedData: destination too small');
+      }
+
+      dst.setRange(offset, offset + bufferSize, section.buffer.bytes);
+      var paddingSize = 0;
+
+      if ((copyFlags & CopySectionFlags.kPadSectionBuffer) != 0 &&
+          bufferSize < section.virtualSize) {
+        final limit = dstSize - offset < section.virtualSize
+            ? dstSize - offset
+            : section.virtualSize;
+        paddingSize = limit - bufferSize;
+        dst.fillRange(
+            offset + bufferSize, offset + bufferSize + paddingSize, 0);
+      }
+
+      if (offset + bufferSize + paddingSize > end) {
+        end = offset + bufferSize + paddingSize;
+      }
+    }
+
+    if (end < dstSize && (copyFlags & CopySectionFlags.kPadTargetBuffer) != 0) {
+      dst.fillRange(end, dstSize, 0);
     }
   }
 
@@ -839,20 +984,28 @@ class CodeHolder {
   // ===========================================================================
 
   /// Resets the code holder, clearing all sections and labels.
+  ///
+  /// As upstream `reinit()` (the port's environment and base address are
+  /// final, so this is also its `reset()`): the sections other than `.text`
+  /// are removed, `.text` is emptied, and the labels, relocations, fixups
+  /// and address table are cleared.
   void reset() {
-    for (final section in _sections) {
-      section.buffer.clear();
-      section.offset = 0;
-      section.virtualSize = 0;
-    }
+    text.buffer.clear();
+    text.offset = 0;
+    text.virtualSize = 0;
+    _sections
+      ..clear()
+      ..add(text);
+    _addressTableSection = null;
     _labelManager.clear();
     _relocations.clear();
     _fixups.clear();
     _unresolvedFixupCount = 0;
     _addressTableEntries.clear();
     _relocatedBase = null;
+    _finalizedCode = null;
   }
 
-  /// Re-initializes the code holder (alias for reset).
+  /// Re-initializes the code holder (`reinit()`, see [reset]).
   void reinit() => reset();
 }
