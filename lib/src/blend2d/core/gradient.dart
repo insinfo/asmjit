@@ -637,10 +637,11 @@ int _copyUnsafeStops(
   double prev1 = -1.0; // Dummy, cannot be within [0..1] range.
   double prev2 = -1.0;
 
-  // NOTE: Upstream iterates `i < n - 1u` here, which drops the last stop of
-  // every non-conforming (unsorted) stop array. See [blGradientDropsLastStop]
-  // for how the port handles it.
-  final int count = blGradientDropsLastStop ? n - 1 : n;
+  // DEVIATION: upstream iterates `i < n - 1u` here, which drops the last
+  // stop of every non-conforming (unsorted or 3+ equal offsets) stop array
+  // (proven by `gradient_dump proof`: assigning the stops [1.0, 0.0, 0.5]
+  // keeps only 0.0 and 0.5). The port processes all `n` stops.
+  final int count = n;
   for (int i = 0; i < count; i++) {
     final double offset = stops[i].offset;
     final int rgba = src[stops[i].index].rgba.value;
@@ -658,9 +659,6 @@ int _copyUnsafeStops(
   // less.
   return j;
 }
-
-/// Whether [_copyUnsafeStops] drops the last stop like upstream does.
-const bool blGradientDropsLastStop = true;
 
 BLGradientLUT? _copyMaybeNullLut(BLGradientLUT? lut) => lut?.retain();
 
@@ -933,7 +931,12 @@ BLResult blGradientReserve(BLObjectCore self, int n) {
 
   final BLObjectCore newO = BLObjectCore();
 
-  final int implSize = blMaxInt(GradientInternal.implSizeFromCapacity(n),
+  // DEVIATION: upstream allocates `n` stops even when the instance is shared
+  // and `n < size()`, then copies all `size()` stops into it (a heap
+  // overflow that aborts the X86_64 build, proven by `gradient_dump
+  // proof`). The port reserves at least `size()` stops.
+  final int implSize = blMaxInt(
+      GradientInternal.implSizeFromCapacity(blMaxInt(n, selfImpl.size)),
       GradientInternal.kInitialImplSize);
   final BLResult r = _allocImpl(newO, implSize, selfImpl.values,
       BLGradientValue.kMaxValue + 1, selfImpl.transform);
@@ -1294,8 +1297,10 @@ BLResult blGradientRemoveStopsByIndex(BLObjectCore self, int rStart, int rEnd) {
     final List<BLGradientStop> newStops = newImpl.stops;
     _copyStops(newStops, 0, stops, 0, index);
     _copyStops(newStops, index, stops, end, shiftedCount);
-    // NOTE: upstream doesn't set `new_impl->size` here (it stays 0), see
-    // the gradient tests.
+    // DEVIATION: upstream never sets `new_impl->size` here, so removing
+    // stops of a shared gradient leaves it empty (proven by `gradient_dump
+    // proof`).
+    newImpl.size = afterCount;
     return GradientInternal.replaceInstance(self, newO);
   } else {
     _moveStops(stops, index, stops, end, shiftedCount);

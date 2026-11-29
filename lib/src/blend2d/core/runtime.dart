@@ -22,12 +22,17 @@ import 'api.dart';
 import 'array.dart' show blArrayRtInit;
 import 'bitarray.dart' show blBitArrayRtInit;
 import 'bitset.dart' show blBitSetRtInit;
+import 'gradient.dart' show blGradientRtInit;
 import 'image.dart' show blImageRtInit;
 import 'imagecodec.dart' show blImageCodecRtInit, blRegisterBuiltInCodecs;
 import 'imagedecoder.dart' show blImageDecoderRtInit;
 import 'imageencoder.dart' show blImageEncoderRtInit;
+import 'pattern.dart' show blPatternRtInit;
 import 'result.dart';
 import 'string.dart' show blStringRtInit;
+import '../pipeline/reference/fixedpiperuntime.dart'
+    show blStaticPipelineRtInit;
+import '../pixelops/funcs.dart' show blPixelOpsRtInit;
 
 /// `BLRuntimeLimits`.
 abstract final class BLRuntimeLimits {
@@ -408,7 +413,8 @@ void blRuntimeEnsureInitialized() {
 /// upstream's `bl_runtime_init()`.
 void _blRuntimeInitModules(BLRuntimeContext rt) {
   // bl_fuxex_rt_init, bl_thread_rt_init, bl_thread_pool_rt_init,
-  // bl_zero_allocator_rt_init, bl_compression_rt_init, bl_pixel_ops_rt_init.
+  // bl_zero_allocator_rt_init, bl_compression_rt_init.
+  blPixelOpsRtInit(rt);
   blBitArrayRtInit(rt);
   blBitSetRtInit(rt);
   blArrayRtInit(rt);
@@ -418,11 +424,13 @@ void _blRuntimeInitModules(BLRuntimeContext rt) {
   blImageCodecRtInit(rt);
   blImageDecoderRtInit(rt);
   blImageEncoderRtInit(rt);
-  // bl_image_scale_rt_init, bl_pattern_rt_init,
-  // bl_gradient_rt_init, bl_font_feature_settings_rt_init,
-  // bl_font_variation_settings_rt_init, bl_font_data_rt_init,
-  // bl_font_face_rt_init, bl_open_type_rt_init, bl_font_rt_init,
-  // bl_font_manager_rt_init, bl_static_pipeline_rt_init,
+  // bl_image_scale_rt_init.
+  blPatternRtInit(rt);
+  blGradientRtInit(rt);
+  // bl_font_feature_settings_rt_init, bl_font_variation_settings_rt_init,
+  // bl_font_data_rt_init, bl_font_face_rt_init, bl_open_type_rt_init,
+  // bl_font_rt_init, bl_font_manager_rt_init.
+  blStaticPipelineRtInit(rt);
   // bl_dynamic_pipeline_rt_init, bl_context_rt_init.
   blRegisterBuiltInCodecs(rt);
 }
