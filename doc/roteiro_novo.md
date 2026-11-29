@@ -366,6 +366,16 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Pendentes: broadcasts a 256 bits só com AVX (sem AVX2) usam `vinsertf128 …, 0` (suspeita; largura não é mais escolhida automaticamente); RA dá operando de memória ao VPERMQ na posição do meio com fonte não inicializada (falha na validação; `permuteU64` fora da varredura); formatter imprime `[tmp_stack…]` onde o upstream imprime `[&tmp_stack…]`; `new_named_label` (o BaseCompiler do port não tem).
 - Suítes: nativo 29435, Rosetta 56516, Windows AVX2 63196.
 
+### Restante do `asmjit-testing`: benches, argumentos, debug do RA e testes UNIT (2026-11-29)
+- `asmjit_bench_regalloc` e `asmjit_bench_overhead` portados (`benchmark/asmjit/regalloc_bench.dart`, `overhead_bench.dart`; sem colunas de memória — o port não tem arenas). As funções do bench de RA, complexidade 1 a 65536, são **idênticas ao upstream** em x64 SysV, Win64 e AArch64 (e o debug do RA até 256) — `tool/upstream_compiler/regalloc_logs.cpp`, `upstream_bench_regalloc_test` (padrão até 64; 4096 em x64/arm64 nativos; `BENCH_REGALLOC_MAX`). No AArch64, a partir de 4096, upstream e port falham com `InvalidDisplacement` (spills fora do alcance).
+- Desempenho: o bin packing copiava todas as live spans a cada tentativa; corrigido (32768 blocos no AArch64: 50 s → 7,4 s; upstream 0,66 s).
+- `FuncArgsContext` + `emit_args_assignment`: **6000 casos** (6 ambientes, todas as convenções, assinaturas aleatórias e de borda, permutações, trocas de tipo, conflitos) idênticos ao upstream, inclusive erros e bytes (`tool/upstream_func/args_dump.cpp`, `upstream_args_test`).
+- Debug/anotação do RA também em x64-win (145/145), x86-linux e x86-win (144/144, build MSVC 32 bits).
+- Portados os `UNIT(...)` do upstream para o que o port tem (support, arena_list, arena_rbtree, func_signature, code_holder, operandos x86/A64, nomes de instruções x86/A64, x86_inst_db) e o `asmjit_test_environment`. `TestUtils::Random` único compartilhado.
+- Correções no port: mensagem de falha A64 com a instrução alternativa (`stur`), tipos de registrador dos vetores A64 por tamanho (vec8..vec128), `fillTrailingBits(0)`/`alignUpPowerOf2(0)`/`isPowerOf2(1<<63)`.
+- **Bugs do upstream provados**: `RegUtils::signature_of_vec_by_size()` (tipos x86 inexistentes para 4/8 bytes, `ctz(0)` a partir de 16: trocar dois `double` falha no build arm64 e gera registradores lixo no x86-64; o port usa XMM/YMM/ZMM por tamanho); **laço infinito** no `emit_args_assignment` A64 quando o registrador dos argumentos na pilha é destino de outro argumento (o port é fiel e também trava); `emit_arg_move` x86 com `Float32`/`Float64` escalares (`InvalidState`) e conversões f64↔f32 trocadas (`cvtss2sd` para f64→f32). Decidir: corrigir o laço e as conversões como desvios documentados.
+- Suítes: nativo 29957, Rosetta 57038, Windows x64 63718.
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
