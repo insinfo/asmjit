@@ -66,22 +66,36 @@ final class JitContext {
   final JitRuntime rt = JitRuntime();
   CpuFeatures features;
 
+  /// `StringLogger logger`: the code of the last function, logged by the
+  /// assembler the compiler is serialized to.
+  final StringLogger logger = StringLogger();
+
   late CodeHolder code;
   late BaseCompiler cc;
   late bool _isA64;
-  String _lastCode = '';
 
   /// Failures of the current section (upstream's EXPECT does not stop).
   final List<String> failures = [];
 
-  JitContext(this.features);
+  /// Whether the SIMD functions are executed. A context that does not
+  /// execute only compiles them, for x86-64 on any host, so that both
+  /// validations check the code of CPU profiles the host does not have (the
+  /// port's addition: no local machine has AVX-512).
+  final bool execute;
+
+  JitContext(this.features, {this.execute = true});
 
   void prepare() {
-    code = CodeHolder(env: rt.environment);
+    code = CodeHolder(env: execute ? rt.environment : Environment.x64SysV());
+    logger.clear();
+    code.setLogger(logger);
     _isA64 = code.env.arch == Arch.aarch64;
     cc = _isA64
         ? A64Compiler(env: code.env, labelManager: code.labelManager)
         : X86Compiler(env: code.env, labelManager: code.labelManager);
+    cc.diagnosticOptions |= DiagnosticOptions.kRAAnnotate |
+        DiagnosticOptions.kValidateAssembler |
+        DiagnosticOptions.kValidateIntermediate;
   }
 
   /// `UniCompiler uc(&ctx.cc, ctx.features, ctx.cpu_hints)`.
@@ -90,14 +104,11 @@ final class JitContext {
   JitFunction finish() {
     cc.finalize();
     cc.serializeToAssembler(_isA64 ? A64Assembler(code) : X86Assembler(code));
-    final fn = rt.add(code);
-    _lastCode = _hexCode(fn);
-    return fn;
+    return rt.add(code);
   }
 
-  /// `logger_content()`: the port has no assembler logging, so the machine
-  /// code of the last function is reported instead.
-  String loggerContent() => _lastCode;
+  /// `logger_content()`.
+  String loggerContent() => logger.data();
 
   void expect(bool condition, String Function() message) {
     if (!condition) failures.add(message());
@@ -114,18 +125,6 @@ final class JitContext {
 }
 
 String _hex(int v) => BigInt.from(v).toUnsigned(64).toRadixString(16);
-
-String _hexCode(JitFunction fn) {
-  final bytes = fn.pointer.cast<Uint8>().asTypedList(fn.size);
-  var end = bytes.length;
-  while (end > 0 && bytes[end - 1] == 0) {
-    end--;
-  }
-  return bytes
-      .sublist(0, end)
-      .map((b) => b.toRadixString(16).padLeft(2, '0'))
-      .join();
-}
 
 /// `mem_ptr(ptr)`.
 BaseMem memPtr(BaseReg ptr) =>
@@ -242,7 +241,7 @@ void testConditionalOp(
             '      Input #2: $b\n'
             '      Expected: ${expected ? 1 : 0}\n'
             '      Observed: $observedRR\n'
-            'Code: $codeRR');
+            'Assembly:\n$codeRR');
 
     final observedRI =
         fnRI.pointer.cast<NativeFunction<_CondRIN>>().asFunction<_CondRID>()(a);
@@ -253,7 +252,7 @@ void testConditionalOp(
             '      Input #2: $b\n'
             '      Expected: ${expected ? 1 : 0}\n'
             '      Observed: $observedRI\n'
-            'Code: $codeRI');
+            'Assembly:\n$codeRI');
 
     ctx.rt.reset();
   }
@@ -992,7 +991,7 @@ void testRRROp(JitContext ctx, UniOpRRR op, int a, int b, int expected) {
           '      Input #2: $b\n'
           '      Expected: $expected\n'
           '      Observed: $observedRRR\n'
-          'Code: $codeRRR');
+          'Assembly:\n$codeRRR');
 
   final fnRRI = createFuncRRI(ctx, op, Imm(b));
   final codeRRI = ctx.loggerContent();
@@ -1005,7 +1004,7 @@ void testRRROp(JitContext ctx, UniOpRRR op, int a, int b, int expected) {
           '      Input #2: $b\n'
           '      Expected: $expected\n'
           '      Observed: $observedRRI\n'
-          'Code: $codeRRI');
+          'Assembly:\n$codeRRI');
 
   ctx.rt.reset();
 }
@@ -1565,7 +1564,7 @@ String _vvFailed(UniOpVV op, int variation, VecOverlay arg0,
       '      Input #0: ${vecStringify(arg0, opInfo.arg(0))}\n'
       '      Expected: ${vecStringify(expected, opInfo.ret)}\n'
       '      Observed: ${vecStringify(observed, opInfo.ret)}\n'
-      'Code: $assembly';
+      'Assembly:\n$assembly';
 }
 
 String _vviFailed(UniOpVVI op, int variation, VecOverlay arg0,
@@ -1576,7 +1575,7 @@ String _vviFailed(UniOpVVI op, int variation, VecOverlay arg0,
       '      ImmValue: $imm (0x${imm.toRadixString(16).padLeft(8, '0')})\n'
       '      Expected: ${vecStringify(expected, opInfo.ret)}\n'
       '      Observed: ${vecStringify(observed, opInfo.ret)}\n'
-      'Code: $assembly';
+      'Assembly:\n$assembly';
 }
 
 String _vvvFailed(UniOpVVV op, int variation, VecOverlay arg0, VecOverlay arg1,
@@ -1587,7 +1586,7 @@ String _vvvFailed(UniOpVVV op, int variation, VecOverlay arg0, VecOverlay arg1,
       '      Input #1: ${vecStringify(arg1, opInfo.arg(1))}\n'
       '      Expected: ${vecStringify(expected, opInfo.ret)}\n'
       '      Observed: ${vecStringify(observed, opInfo.ret)}\n'
-      'Code: $assembly';
+      'Assembly:\n$assembly';
 }
 
 String _vvviFailed(
@@ -1606,7 +1605,7 @@ String _vvviFailed(
       '      ImmValue: $imm (0x${imm.toRadixString(16).padLeft(8, '0')})\n'
       '      Expected: ${vecStringify(expected, opInfo.ret)}\n'
       '      Observed: ${vecStringify(observed, opInfo.ret)}\n'
-      'Code: $assembly';
+      'Assembly:\n$assembly';
 }
 
 String _vvvvFailed(
@@ -1625,7 +1624,7 @@ String _vvvvFailed(
       '      Input #3: ${vecStringify(arg2, opInfo.arg(2))}\n'
       '      Expected: ${vecStringify(expected, opInfo.ret)}\n'
       '      Observed: ${vecStringify(observed, opInfo.ret)}\n'
-      'Code: $assembly';
+      'Assembly:\n$assembly';
 }
 
 // ujit::UniCompiler - Tests - Integer Operations - VV
@@ -1638,6 +1637,7 @@ void testVecopVV(JitContext ctx, VecWidth vw, UniOpVV op, VVOp genericOp,
   final compiledApply = createFuncVV(ctx, vw, op, variation);
   final assembly = ctx.loggerContent();
   _trace(op, variation, assembly);
+  if (!ctx.execute) return;
   final call =
       compiledApply.pointer.cast<NativeFunction<_VVN>>().asFunction<_VVD>();
   final dg = DataGenInt(kRandomSeed);
@@ -1678,6 +1678,7 @@ void testVecopVVI(
   final compiledApply = createFuncVVI(ctx, vw, op, imm, variation);
   final assembly = ctx.loggerContent();
   _trace(op, variation, assembly);
+  if (!ctx.execute) return;
   final call =
       compiledApply.pointer.cast<NativeFunction<_VVN>>().asFunction<_VVD>();
   final dg = DataGenInt(kRandomSeed);
@@ -1718,6 +1719,7 @@ void testVecopVVV(JitContext ctx, VecWidth vw, UniOpVVV op, VVVOp genericOp,
   final compiledApply = createFuncVVV(ctx, vw, op, variation);
   final assembly = ctx.loggerContent();
   _trace(op, variation, assembly);
+  if (!ctx.execute) return;
   final call =
       compiledApply.pointer.cast<NativeFunction<_VVVN>>().asFunction<_VVVD>();
   final dg = DataGenInt(kRandomSeed);
@@ -1762,6 +1764,7 @@ void testVecopVVVI(
   final compiledApply = createFuncVVVI(ctx, vw, op, imm, variation);
   final assembly = ctx.loggerContent();
   _trace(op, variation, assembly);
+  if (!ctx.execute) return;
   final call =
       compiledApply.pointer.cast<NativeFunction<_VVVN>>().asFunction<_VVVD>();
   final dg = DataGenInt(kRandomSeed);
@@ -1805,6 +1808,7 @@ void testVecopVVVV(JitContext ctx, VecWidth vw, UniOpVVVV op, VVVVOp genericOp,
   final compiledApply = createFuncVVVV(ctx, vw, op, variation);
   final assembly = ctx.loggerContent();
   _trace(op, variation, assembly);
+  if (!ctx.execute) return;
   final call =
       compiledApply.pointer.cast<NativeFunction<_VVVVN>>().asFunction<_VVVVD>();
   final dg = DataGenInt(kRandomSeed);

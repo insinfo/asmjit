@@ -691,10 +691,13 @@ void _checkFailures(JitContext ctx) {
 }
 
 /// Registers `test_simd_ops<vw>()` with [features] (one test per section).
-void defineSimdOps(CpuFeatures features, VecWidth vw, {Object? skip}) {
+/// With [execute] false the functions are only compiled for x86-64 (see
+/// [JitContext.execute]).
+void defineSimdOps(CpuFeatures features, VecWidth vw,
+    {Object? skip, bool execute = true}) {
   for (final (name, body) in _simdSections) {
     test('Testing $name', () {
-      final ctx = JitContext(features);
+      final ctx = JitContext(features, execute: execute);
       try {
         // We need to know some behaviors in advance so we can select the
         // right test function, so create a dummy compiler and extract the
