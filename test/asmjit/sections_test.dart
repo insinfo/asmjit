@@ -8,8 +8,10 @@
 // asmjit-testing/tests/asmjit_test_x86_sections.cpp.
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:asmjit/asmjit.dart';
+import 'package:asmjit/src/asmjit/core/reg_utils.dart' show Reg;
 import 'package:test/test.dart';
 
 import '../support/host.dart';
@@ -32,21 +34,56 @@ String _image(CodeHolder code, int base) {
 _DartIdx _fn(JitFunction f) =>
     f.pointer.cast<NativeFunction<_NativeIdx>>().asFunction<_DartIdx>();
 
+void _check(AsmJitError err) {
+  if (err != AsmJitError.ok) throw AsmJitException(err, err.name);
+}
+
+/// The code of upstream asmjit_test_x86_sections.cpp into [code]: a
+/// function `size_t f(size_t idx)` that returns `data_array[idx]` from a
+/// `.data` section, with the prolog, argument assignment and epilog of its
+/// `FuncFrame`.
+void _generateSectionsTest(CodeHolder code) {
+  final dataSection = code.newSection('.data', SectionFlags.none, alignment: 8);
+  final a = X86Assembler(code);
+  final idx = a.zax();
+  final addr = a.zcx();
+
+  final data = a.newLabel();
+
+  final func = FuncDetail();
+  _check(func.init(
+      FuncSignature.build([TypeId.uintPtr], TypeId.uintPtr), code.env));
+
+  final frame = FuncFrame();
+  _check(frame.init(func));
+  frame.addDirtyRegs(RegGroup.gp, (1 << idx.id) | (1 << addr.id));
+
+  final args = FuncArgsAssignment(func);
+  args.assignReg(0, Reg(regType: idx.type, id: idx.id));
+  _check(args.updateFuncFrame(frame));
+  _check(frame.finalize());
+
+  a.emitProlog(frame);
+  a.emitArgsAssignment(frame, args);
+
+  a.lea(addr, X86RipMem.label(data));
+  a.movzx(idx, bytePtrSIB(addr, idx, 1));
+
+  a.emitEpilog(frame);
+
+  a.section(dataSection);
+  a.bind(data);
+
+  a.embed(_dataArray);
+}
+
 void main() {
   group('x64 sections', () {
     test('asmjit_test_x86_sections: lea of a label in .data', () {
+      // The SysV image of upstream (prolog and epilog are empty, the
+      // argument assignment is `mov rax, rdi`).
       final code = CodeHolder(env: Environment.x64SysV());
-      final data = code.newSection('.data', SectionFlags.none, alignment: 8);
-      final a = X86Assembler(code);
-      final l = a.newLabel();
-      a
-        ..emit(X86InstId.kMov, [rax, rdi])
-        ..emit(X86InstId.kLea, [rcx, X86RipMem.label(l)])
-        ..emit(X86InstId.kMovzx, [rax, X86Mem(base: rcx, index: rax, size: 1)])
-        ..emit(X86InstId.kRet, [])
-        ..section(data)
-        ..bind(l)
-        ..embed(_dataArray);
+      _generateSectionsTest(code);
       expect(code.unresolvedFixupCount, 1);
       expect(_image(code, _x64Base),
           '4889F8488D0D06000000480FB60401C302090407010308050600');
@@ -150,22 +187,43 @@ void main() {
 
     final arg = Platform.isWindows ? rcx : rdi;
 
-    test('x64: data section lookup (asmjit_test_x86_sections)', () {
-      final code = CodeHolder();
-      final data = code.newSection('.data', SectionFlags.none, alignment: 8);
-      final a = X86Assembler(code);
-      final l = a.newLabel();
-      a
-        ..emit(X86InstId.kMov, [rax, arg])
-        ..emit(X86InstId.kLea, [rcx, X86RipMem.label(l)])
-        ..emit(X86InstId.kMovzx, [rax, X86Mem(base: rcx, index: rax, size: 1)])
-        ..emit(X86InstId.kRet, [])
-        ..section(data)
-        ..bind(l)
-        ..embed(_dataArray);
-      final fn = _fn(runtime.add(code));
-      for (final i in [0, 3, 6, 9]) {
-        expect(fn(i), _dataArray[i]);
+    test('x64: asmjit_test_x86_sections', () {
+      final code = CodeHolder(env: Environment.host());
+      _generateSectionsTest(code);
+
+      // Manually change the offsets of each section, start at 0 (what
+      // `CodeHolder::flatten()` does).
+      var offset = 0;
+      for (final section in code.sectionsByOrder) {
+        offset = (offset + section.alignment - 1) & ~(section.alignment - 1);
+        section.offset = offset;
+        offset += section.realSize;
+      }
+      final codeSize = offset;
+
+      // Resolve cross-section fixups.
+      expect(code.hasUnresolvedFixups, isTrue);
+      code.resolveCrossSectionFixups();
+      expect(code.unresolvedFixupCount, 0);
+
+      // Allocate memory for the function and relocate it there.
+      final allocator = JitAllocator();
+      final span = JitAllocatorSpan();
+      _check(allocator.alloc(span, codeSize));
+      try {
+        code.relocateToBase(span.rx.address);
+        final image = Uint8List(codeSize);
+        code.copyFlattenedData(image);
+        _check(allocator.write(span, 0, image));
+
+        // Execute the function and test whether it works.
+        final fn =
+            span.rx.cast<NativeFunction<_NativeIdx>>().asFunction<_DartIdx>();
+        for (final i in [0, 3, 6, 9]) {
+          expect(fn(i), _dataArray[i]);
+        }
+      } finally {
+        allocator.release(span.rx);
       }
     }, skip: skipUnlessX64Host);
 
