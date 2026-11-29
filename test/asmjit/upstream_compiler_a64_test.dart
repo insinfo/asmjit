@@ -133,7 +133,11 @@ void main() {
 
   Pointer<Void> compile(void Function(A64Compiler cc) body) {
     final code = CodeHolder(env: rt.environment);
-    final cc = A64Compiler(env: code.env, labelManager: code.labelManager);
+    // Both validations (as upstream's UniCompiler test suite; upstream's
+    // compiler tests do not enable them).
+    final cc = A64Compiler(env: code.env, labelManager: code.labelManager)
+      ..diagnosticOptions = DiagnosticOptions.kValidateAssembler |
+          DiagnosticOptions.kValidateIntermediate;
     body(cc);
     cc.finalize();
     cc.serializeToAssembler(A64Assembler(code));

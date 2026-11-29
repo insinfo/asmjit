@@ -474,7 +474,11 @@ void main() {
 
   Pointer<Void> compile(void Function(X86Compiler cc) body) {
     final code = CodeHolder(env: rt.environment);
-    final cc = X86Compiler(env: code.env, labelManager: code.labelManager);
+    // Both validations (as upstream's UniCompiler test suite; upstream's
+    // compiler tests do not enable them).
+    final cc = X86Compiler(env: code.env, labelManager: code.labelManager)
+      ..diagnosticOptions = DiagnosticOptions.kValidateAssembler |
+          DiagnosticOptions.kValidateIntermediate;
     body(cc);
     cc.finalize();
     cc.serializeToAssembler(X86Assembler(code));
@@ -1227,9 +1231,15 @@ void main() {
         funcNode.setArg(1, 0, v);
         funcNode.setArg(2, 0, vShlParam);
         funcNode.setArg(3, 0, vRorParam);
+        // Upstream's test shifts by the 32-bit registers (`cc.shl(var,
+        // v_shl_param)`), which upstream's own validation rejects: built
+        // with kValidateIntermediate it reports "InvalidInstruction: shl
+        // a@gpd, %2@gpd" (the count operand of SHL/ROR is `cl`). The count
+        // is passed as its 8-bit part, as upstream's other shifts by a
+        // register do (`c.r8_lo()` in asmjit_bench_codegen_x86.cpp).
         cc
-          ..shl(v, vShlParam)
-          ..ror(v, vRorParam)
+          ..shl(v, vShlParam.as8)
+          ..ror(v, vRorParam.as8)
           ..mov(X86Mem.base(dst, size: 4), v)
           ..endFunc();
       });
