@@ -40,7 +40,10 @@ export 'src/blend2d/core/path.dart'
         BLPath,
         blPathStrokeToSink;
 export 'src/blend2d/core/api.dart';
+export 'src/blend2d/core/array.dart' hide ArrayInternal;
 export 'src/blend2d/core/object.dart';
 export 'src/blend2d/core/result.dart';
 export 'src/blend2d/core/rgba.dart';
 export 'src/blend2d/core/runtime.dart';
+export 'src/blend2d/core/string.dart' hide StringInternal;
+export 'src/blend2d/core/var.dart';
