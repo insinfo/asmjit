@@ -1123,9 +1123,13 @@ void main() {
         final tmp = cc.newGpPtr('tmp');
         final acc = cc.newYmm('acc');
 
+        // Upstream moves the 64-bit `tmp` with `vmovd(acc.xmm(), tmp)`,
+        // which upstream's own validation rejects ("InvalidInstruction:
+        // vmovd acc@xmm, tmp@gpq"; VMOVD takes a 32-bit register). The
+        // port moves its 32-bit part.
         cc
           ..mov(tmp, Imm(1))
-          ..inst(X86InstId.kVmovd, [X86Xmm(acc.id), tmp])
+          ..inst(X86InstId.kVmovd, [X86Xmm(acc.id), tmp.as32])
           ..inst(X86InstId.kVpbroadcastd, [acc, X86Xmm(acc.id)])
           ..inst(X86InstId.kVpaddd, [acc, acc, X86Mem.base(aPtr)])
           ..inst(X86InstId.kVmovdqu, [X86Mem.base(dPtr), acc])
