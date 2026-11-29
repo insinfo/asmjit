@@ -22,58 +22,10 @@ import 'package:asmjit/src/asmjit/support/bit_vector_ops.dart';
 import 'package:test/test.dart';
 
 import '../support/host.dart';
+import '../support/test_random.dart';
 
 /// Number of allocations of the stress test (upstream `--quick`).
 const int kCount = 20000;
-
-// =============================================================================
-// TestUtils::Random (asmjit-testing/commons/random.h)
-// =============================================================================
-
-/// A pseudo random number generator based on a paper by Sebastiano Vigna
-/// (xorshift128+), as `TestUtils::Random`.
-final class TestRandom {
-  static const int kStep1Shl = 23;
-  static const int kStep2Shr = 18;
-  static const int kStep3Shr = 5;
-
-  final List<int> _state = [0, 0];
-
-  TestRandom([int seed = 0]) {
-    reset(seed);
-  }
-
-  void reset([int seed = 0]) {
-    // The number is arbitrary, it means nothing.
-    const kZeroSeed = 0x1F0A2BE71D163FA0;
-
-    // Generate the state data by using splitmix64.
-    for (var i = 0; i < 2; i++) {
-      seed += 0x9E3779B97F4A7C15;
-      var x = seed;
-      x = (x ^ (x >>> 30)) * 0xBF58476D1CE4E5B9;
-      x = (x ^ (x >>> 27)) * 0x94D049BB133111EB;
-      x = x ^ (x >>> 31);
-      _state[i] = x != 0 ? x : kZeroSeed;
-    }
-  }
-
-  int nextUint32() => nextUint64() >>> 32;
-
-  int nextUint64() {
-    var x = _state[0];
-    var y = _state[1];
-
-    x ^= x << kStep1Shl;
-    y ^= y >>> kStep3Shr;
-    x ^= x >>> kStep2Shr;
-    x ^= y;
-
-    _state[0] = y;
-    _state[1] = x;
-    return x + y;
-  }
-}
 
 // =============================================================================
 // JitAllocatorUtils / JitAllocatorWrapper
