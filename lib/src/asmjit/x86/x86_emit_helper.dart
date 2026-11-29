@@ -183,7 +183,18 @@ RegType _regSizeToGpType(int size) => switch (size) {
 /// `make_cast_op()`.
 int _makeCastOp(TypeId dst, TypeId src) => (dst.value << 8) | src.value;
 
-/// `RegUtils::signature_of_vec_by_size()`.
+/// `RegUtils::signature_of_vec_by_size()`, used by `emit_arg_move()` for
+/// vector moves.
+///
+/// Deviation (upstream bug, proved by running upstream, see
+/// tool/upstream_func/args_dump.cpp and test/asmjit/upstream_args_test.dart):
+/// upstream computes `ctz((size | 0x40) & 0x0F) - 4 + kVec128`, which is
+/// kVec32/kVec64 for 4/8 bytes (types x86 has no registers of: logged as
+/// `<Reg-9>`/`<Reg-10>`, encoded as XMM) and `ctz(0)` (undefined) for 16,
+/// 32 and 64 bytes. Swapping two `double` arguments (`assign_all(xmm1,
+/// xmm0)`) fails with kInvalidInstruction in an arm64 build of upstream and
+/// moves `<Reg-7>` registers in an x86-64 build. The port uses XMM, YMM and
+/// ZMM by size.
 RegType _vecTypeBySize(int size) => size <= 16
     ? RegType.vec128
     : size <= 32
