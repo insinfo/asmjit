@@ -69,8 +69,9 @@ String? _check(CpuFeatures f, VecWidth w, UjitX64Emit emit) {
 /// them only so; at other widths upstream emits the same invalid
 /// instructions): inserting 128/256-bit parts, 4x64-bit swizzles, and the
 /// `loadInsertF32x2/F64` loads that, unlike the other loadInsert ops, do not
-/// take the XMM part of the destination upstream.
-bool _excluded(Enum op, VecWidth w) {
+/// take the XMM part of the destination upstream; and the [layout]s of
+/// `permuteU64` that upstream's register allocator makes invalid.
+bool _excluded(Enum op, VecWidth w, String layout) {
   final n = op.name;
   if (n.startsWith('insertV128')) return w == VecWidth.k128;
   if (n.startsWith('insertV256')) return w != VecWidth.k512;
@@ -82,9 +83,11 @@ bool _excluded(Enum op, VecWidth w) {
   if (n == 'permuteU32') return w == VecWidth.k128;
   // The register allocator gives an uninitialized `a` of VPERMQ its stack
   // slot as a memory operand in the middle position (`vpermq ymm0,
-  // ymmword ptr [rsp], ymm1`), which only the VEX `vpermq ymm, ymm/m256,
-  // imm8` form allows.
-  if (n == 'permuteU64') return true;
+  // ymmword ptr [rsp], ymm1`), which only the `vpermq ymm, ymm/m256, imm8`
+  // form allows: upstream does the same (see the `permuteU64` test below).
+  if (n == 'permuteU64') {
+    return w == VecWidth.k128 || layout == 'dst' || layout == 'dst=a';
+  }
   return false;
 }
 
@@ -96,8 +99,8 @@ void _group<T extends Enum>(String name, List<T> ops,
         test('$pname ${w.name}', () {
           final errors = <String>[];
           for (final op in ops) {
-            if (_excluded(op, w)) continue;
             for (final (lname, emit) in layouts) {
+              if (_excluded(op, w, lname)) continue;
               final err = _check(f, w, (uc, p) => emit(uc, p, op));
               if (err != null) errors.add('${op.name} ($lname): $err');
             }
@@ -307,6 +310,44 @@ void main() {
   ]);
 
   _gpGroup();
+
+  // Upstream behaviour (tool/upstream_repro/ujit_permute_u64.cpp, upstream
+  // built and run with both validations): the x86 RW info lets operand 1 of
+  // VPERMQ be memory (the `vpermq ymm, ymm/m256, imm8` form), so the
+  // register allocator uses the stack slot of an uninitialized `a` there,
+  // and the three-operand form fails with kInvalidInstruction in upstream
+  // too. With an initialized `a` the code is valid.
+  group('permuteU64 (upstream behaviour)', () {
+    for (final (w, reg, mem) in [
+      (VecWidth.k256, 'ymm', 'ymmword'),
+      (VecWidth.k512, 'zmm', 'zmmword'),
+    ]) {
+      test('uninitialized a ${w.name}', () {
+        for (final dstIsA in [false, true]) {
+          expect(
+              _check(kUjitAvx512Features, w, (uc, p) {
+                final a = uc.newVec('a');
+                uc.emit3v(UniOpVVV.permuteU64, dstIsA ? a : uc.newVec('d'), a,
+                    uc.newVec('b'));
+              }),
+              'InvalidInstruction: vpermq ${reg}0, $mem ptr [rsp], ${reg}1');
+        }
+      });
+
+      test('initialized a ${w.name}', () {
+        expect(
+            _check(kUjitAvx512Features, w, (uc, p) {
+              final a = uc.newVec('a');
+              final b = uc.newVec('b');
+              uc.emitVM(UniOpVM.loadNU32, a, _m(p));
+              uc.emitVM(UniOpVM.loadNU32, b, _m(p, 64));
+              uc.emit3v(UniOpVVV.permuteU64, a, a, b);
+              uc.emitMV(UniOpMV.storeNU32, _m(p), a);
+            }),
+            isNull);
+      });
+    }
+  });
 }
 
 /// `[p + i * 8 + disp]` with a fresh index register.
