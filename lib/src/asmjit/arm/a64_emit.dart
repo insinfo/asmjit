@@ -176,9 +176,13 @@ final class _Op {
       case int():
         return _Op._(opType: _kOpImm, imm: o);
       case double():
-        return _Op._(opType: _kOpImm, imm: 0, immDouble: o);
+        return _Op._(opType: _kOpImm, imm: doubleBits(o), immDouble: o);
       case Imm():
-        return _Op._(opType: _kOpImm, imm: o.value);
+        return _Op._(
+            opType: _kOpImm,
+            imm: o.value,
+            immDouble: o.isDouble ? o.valueAsDouble : null,
+            predicate: o.predicate);
       case A64ShiftOp():
         return _Op._(
             opType: _kOpImm, imm: o.amount, predicate: _shiftOpOf(o.shift));

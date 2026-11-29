@@ -3,6 +3,8 @@
 /// Base classes for operands (registers, memory, immediates).
 /// Ported from asmjit/core/operand.h
 
+import 'dart:typed_data';
+
 import 'globals.dart';
 import 'labels.dart';
 
@@ -52,59 +54,156 @@ class NoneOperand extends Operand {
   static const instance = NoneOperand();
 }
 
-/// An immediate value operand.
+/// Type of an immediate value (`ImmType`).
+enum ImmType {
+  /// Immediate is integer (`ImmType::kInt`).
+  integer,
+
+  /// Immediate is a floating point stored as double-precision
+  /// (`ImmType::kDouble`).
+  float64,
+}
+
+/// Immediate operand (`Imm`).
+///
+/// As upstream, the value is held as a 64-bit integer: integers as they are
+/// and floating point values (`Imm.fromDouble`, upstream `Imm(double)` and
+/// `Imm(float)`) as the bit pattern of the double, with [type]
+/// [ImmType.float64]. [predicate] is the architecture-specific predicate of
+/// the immediate (on ARM the shift operation).
 class Imm extends Operand {
-  /// The immediate value.
+  /// The immediate value as a signed 64-bit integer (`value()`), the
+  /// internal format of [Imm] (the bit pattern of a double immediate).
   final int value;
 
-  /// Size hint in bits (8, 16, 32, 64), or null for automatic.
-  final int? bits;
+  /// Immediate type (`type()`).
+  final ImmType type;
 
-  const Imm(this.value, {this.bits});
+  /// Operation predicate of the immediate (`predicate()`).
+  final int predicate;
 
-  /// Creates an 8-bit immediate.
-  const Imm.i8(this.value) : bits = 8;
+  /// Creates a new integer immediate (`Imm(val, predicate)`).
+  const Imm(this.value, {this.predicate = 0}) : type = ImmType.integer;
 
-  /// Creates a 16-bit immediate.
-  const Imm.i16(this.value) : bits = 16;
+  const Imm._(this.value, this.type, this.predicate);
 
-  /// Creates a 32-bit immediate.
-  const Imm.i32(this.value) : bits = 32;
+  /// Creates a new floating point immediate (`Imm(const double&)` and
+  /// `Imm(const float&)`): the value is stored as the bit pattern of a
+  /// double.
+  factory Imm.fromDouble(double value, {int predicate = 0}) =>
+      Imm._(_f64Bits(value), ImmType.float64, predicate);
 
-  /// Creates a 64-bit immediate.
-  const Imm.i64(this.value) : bits = 64;
+  static int _f64Bits(double v) =>
+      (ByteData(8)..setFloat64(0, v, Endian.little)).getInt64(0, Endian.little);
+
+  static double _bitsF64(int v) =>
+      (ByteData(8)..setInt64(0, v, Endian.little)).getFloat64(0, Endian.little);
 
   @override
   bool get isImm => true;
 
-  /// Whether this immediate fits in 8 bits (signed).
-  bool get fitsInI8 => value >= -128 && value <= 127;
+  /// Whether the immediate is an integer of any size (`is_int()`).
+  bool get isInt => type == ImmType.integer;
 
-  /// Whether this immediate fits in 8 bits (unsigned).
-  bool get fitsInU8 => value >= 0 && value <= 255;
+  /// Whether the immediate is a double precision floating point value
+  /// (`is_double()`).
+  bool get isDouble => type == ImmType.float64;
 
-  /// Whether this immediate fits in 16 bits (signed).
-  bool get fitsInI16 => value >= -32768 && value <= 32767;
+  /// Whether the immediate can be casted to 8-bit signed integer
+  /// (`is_int8()`).
+  bool get isInt8 => isInt && value >= -128 && value <= 127;
 
-  /// Whether this immediate fits in 16 bits (unsigned).
-  bool get fitsInU16 => value >= 0 && value <= 65535;
+  /// Whether the immediate can be casted to 8-bit unsigned integer
+  /// (`is_uint8()`).
+  bool get isUint8 => isInt && value >= 0 && value <= 0xFF;
 
-  /// Whether this immediate fits in 32 bits (signed).
-  bool get fitsInI32 => value >= -2147483648 && value <= 2147483647;
+  /// Whether the immediate can be casted to 16-bit signed integer
+  /// (`is_int16()`).
+  bool get isInt16 => isInt && value >= -32768 && value <= 32767;
 
-  /// Whether this immediate fits in 32 bits (unsigned).
-  bool get fitsInU32 => value >= 0 && value <= 4294967295;
+  /// Whether the immediate can be casted to 16-bit unsigned integer
+  /// (`is_uint16()`).
+  bool get isUint16 => isInt && value >= 0 && value <= 0xFFFF;
+
+  /// Whether the immediate can be casted to 32-bit signed integer
+  /// (`is_int32()`).
+  bool get isInt32 => isInt && value >= -0x80000000 && value <= 0x7FFFFFFF;
+
+  /// Whether the immediate can be casted to 32-bit unsigned integer
+  /// (`is_uint32()`: the high 32 bits are zero).
+  bool get isUint32 => isInt && uintHi32 == 0;
+
+  /// `value_as<int8_t>()`: the low 8 bits as a signed integer.
+  int get valueAsInt8 => value.toSigned(8);
+
+  /// `value_as<uint8_t>()`: the low 8 bits.
+  int get valueAsUint8 => value & 0xFF;
+
+  /// `value_as<int16_t>()`: the low 16 bits as a signed integer.
+  int get valueAsInt16 => value.toSigned(16);
+
+  /// `value_as<uint16_t>()`: the low 16 bits.
+  int get valueAsUint16 => value & 0xFFFF;
+
+  /// `value_as<int32_t>()`: the low 32 bits as a signed integer.
+  int get valueAsInt32 => value.toSigned(32);
+
+  /// `value_as<uint32_t>()`: the low 32 bits.
+  int get valueAsUint32 => value & 0xFFFFFFFF;
+
+  /// `value_as<int64_t>()` (and `value_as<uint64_t>()`, the same 64 bits).
+  int get valueAsInt64 => value;
+
+  /// `value_as<double>()`: the value read as the bit pattern of a double.
+  double get valueAsDouble => _bitsF64(value);
+
+  /// `value_as<float>()`: [valueAsDouble] converted to single precision.
+  double get valueAsFloat => (Float32List(1)..[0] = valueAsDouble)[0];
+
+  /// Low 32-bit signed integer (`int_lo32()`).
+  int get intLo32 => value.toSigned(32);
+
+  /// High 32-bit signed integer (`int_hi32()`).
+  int get intHi32 => (value >> 32).toSigned(32);
+
+  /// Low 32-bit unsigned integer (`uint_lo32()`).
+  int get uintLo32 => value & 0xFFFFFFFF;
+
+  /// High 32-bit unsigned integer (`uint_hi32()`).
+  int get uintHi32 => (value >> 32) & 0xFFFFFFFF;
+
+  /// The immediate with the 8-bit signed value sign extended to 64 bits
+  /// (`sign_extend_int8()`; [Imm] is immutable).
+  Imm signExtendInt8() => Imm(valueAsInt8, predicate: predicate);
+
+  /// `sign_extend_int16()`.
+  Imm signExtendInt16() => Imm(valueAsInt16, predicate: predicate);
+
+  /// `sign_extend_int32()`.
+  Imm signExtendInt32() => Imm(valueAsInt32, predicate: predicate);
+
+  /// `zero_extend_uint8()`.
+  Imm zeroExtendUint8() => Imm(valueAsUint8, predicate: predicate);
+
+  /// `zero_extend_uint16()`.
+  Imm zeroExtendUint16() => Imm(valueAsUint16, predicate: predicate);
+
+  /// `zero_extend_uint32()`: clears the high 32 bits, keeping the type.
+  Imm zeroExtendUint32() => Imm._(valueAsUint32, type, predicate);
 
   @override
-  String toString() => 'Imm($value${bits != null ? ', $bits bits' : ''})';
+  String toString() => isDouble ? 'Imm($valueAsDouble)' : 'Imm($value)';
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is Imm && other.value == value && other.bits == bits;
+      other is Imm &&
+          other.value == value &&
+          other.type == type &&
+          other.predicate == predicate;
 
   @override
-  int get hashCode => Object.hash(value, bits);
+  int get hashCode => Object.hash(value, type, predicate);
 }
 
 /// A label reference operand.

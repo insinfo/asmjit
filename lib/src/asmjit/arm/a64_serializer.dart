@@ -60,7 +60,7 @@ class A64Serializer implements ir.SerializerContext {
       if (op is ir.BaseReg) {
         ops.add(op);
       } else if (op is ir.Imm) {
-        ops.add(op.value);
+        ops.add(op);
       } else if (op is ir.BaseMem) {
         ops.add(op);
       } else if (op is ir.LabelOp) {

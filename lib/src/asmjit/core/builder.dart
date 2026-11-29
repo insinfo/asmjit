@@ -848,16 +848,18 @@ class BaseBuilder {
   /// Emits [instId] with [ops] (upstream `BaseBuilder::_emit()`, the target
   /// of the typed instruction API): adds an instruction node. The operands
   /// are those of the assemblers' `emit()`: registers, memory operands,
-  /// `int` or [Imm] immediates and [Label]s (stored as [Imm] and [LabelOp]
-  /// operands, see [operandOf]).
+  /// `int`, `double` or [Imm] immediates and [Label]s (stored as [Imm] and
+  /// [LabelOp] operands, see [operandOf]).
   void emit(int instId, List<Object> ops) =>
       inst(instId, [for (final o in ops) operandOf(o)]);
 
-  /// The node operand of an `emit()` operand [o]; architectures add their
-  /// immediates (e.g. the AArch64 condition codes and shifts).
+  /// The node operand of an `emit()` operand [o] (an `int` or a `double`
+  /// becomes an [Imm], as upstream `Support::ForwardOp`); architectures add
+  /// their immediates (e.g. the AArch64 condition codes and shifts).
   Operand operandOf(Object o) => switch (o) {
         Operand() => o,
         int() => Imm(o),
+        double() => Imm.fromDouble(o),
         Label() => LabelOp(o),
         _ => throw ArgumentError('builder: unsupported operand $o'),
       };
