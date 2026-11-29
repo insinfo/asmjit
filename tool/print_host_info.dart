@@ -13,16 +13,7 @@ import 'dart:io';
 
 import 'package:asmjit/asmjit.dart';
 
-const _hintNames = [
-  'VecMaskedOps8',
-  'VecMaskedOps16',
-  'VecMaskedOps32',
-  'VecMaskedOps64',
-  'VecFastIntMul32',
-  'VecFastIntMul64',
-  'VecFastGather',
-  'VecMaskedStore',
-];
+import '../test/support/asmjit_testing_commons.dart';
 
 String _hex(int v) => '0x${v.toRadixString(16).toUpperCase().padLeft(8, '0')}';
 
@@ -59,7 +50,7 @@ void _dump(CpuInfo cpu) {
     ..writeln()
     ..write('hints:');
   for (var i = 0; i < 8; i++) {
-    if ((cpu.hints & (1 << i)) != 0) out.write(' ${_hintNames[i]}');
+    if ((cpu.hints & (1 << i)) != 0) out.write(' ${cpuHintNames[i]}');
   }
   out.writeln();
   for (final (arch, name) in [(Arch.x64, 'x64'), (Arch.aarch64, 'aarch64')]) {
@@ -87,41 +78,5 @@ void main(List<String> args) {
     ..writeln('Executes:    ${env.arch} JIT code')
     ..writeln();
 
-  // CPU Information
-  // ---------------
-
-  String hex(int v) => '${_hex(v)} ($v)';
-  stdout
-    ..writeln('CPU Info:')
-    ..writeln('  Vendor                  : ${cpu.vendor}')
-    ..writeln('  Brand                   : ${cpu.brand}')
-    ..writeln('  Model ID                : ${hex(cpu.modelId)}')
-    ..writeln('  Brand ID                : ${hex(cpu.brandId)}')
-    ..writeln('  Family ID               : ${hex(cpu.familyId)}')
-    ..writeln('  Stepping                : ${cpu.stepping}')
-    ..writeln('  Processor Type          : ${cpu.processorType}')
-    ..writeln('  Max logical Processors  : ${cpu.maxLogicalProcessors}')
-    ..writeln('  Cache-Line Size         : ${cpu.cacheLineSize}')
-    ..writeln('  HW-Thread Count         : ${cpu.hwThreadCount}')
-    ..writeln();
-
-  // CPU Features
-  // ------------
-
-  if (_hasFeatureNames(cpu.arch)) {
-    stdout.writeln('CPU Features:');
-    for (final id in cpu.features.ids) {
-      stdout.writeln('  ${_feature(cpu.arch, id)}');
-    }
-    stdout.writeln();
-  }
-
-  // CPU Hints
-  // ---------
-
-  stdout.writeln('CPU Hints:');
-  for (var i = 0; i < 8; i++) {
-    if ((cpu.hints & (1 << i)) != 0) stdout.writeln('  ${_hintNames[i]}');
-  }
-  stdout.writeln();
+  printCpuInfo(stdout, cpu);
 }
