@@ -3,12 +3,9 @@
 // simplification of a composition operator for a destination/source format
 // pair ([compOpSimplifyInfoTable]).
 //
-// The simplification table needs the `Pipeline::Signature` masks of
-// blend2d/pipeline/pipedefs_p.h. The pipeline module isn't ported yet, so
-// [PipelineSignatureMasks] defines only those three masks here: the pipeline
-// agent must move them to pipeline/pipedefs.dart (into its `Signature`) and
-// make this file import them from there. `FormatExt` comes from format.dart
-// (format_p.h).
+// The simplification table uses the `Pipeline::Signature` masks of
+// blend2d/pipeline/pipedefs_p.h ([Signature] in pipeline/pipedefs.dart).
+// `FormatExt` comes from format.dart (format_p.h).
 //
 // Upstream builds both tables at compile time (constexpr generators); the
 // port builds them with the same generators once, at first use.
@@ -16,15 +13,8 @@
 import 'dart:typed_data';
 
 import 'compop.dart';
+import '../pipeline/pipedefs.dart' show Signature;
 import 'format.dart' show BLFormat, FormatExt, kFormatExtCount;
-
-/// The `Pipeline::Signature::Masks` used by [CompOpSimplifyInfo] (see the
-/// file comment: these belong to pipeline/pipedefs).
-abstract final class PipelineSignatureMasks {
-  static const int kMaskDstFormat = 0x0000000F; // (4 bits)
-  static const int kMaskSrcFormat = 0x000000F0; // (4 bits)
-  static const int kMaskCompOp = 0x00003F00; // (6 bits)
-}
 
 /// `bl::CompOpInfo` - information about a composition operator.
 extension type const CompOpInfo(int _flags) {
@@ -214,15 +204,13 @@ extension type const CompOpSimplifyInfo(int data) {
   int get signatureBits => data & 0xFFFF;
 
   /// `comp_op()` ([CompOpExt]).
-  int get compOp => (data & PipelineSignatureMasks.kMaskCompOp) >> kCompOpShift;
+  int get compOp => (data & Signature.kMaskCompOp) >> kCompOpShift;
 
   /// `dst_format()` ([FormatExt]).
-  int get dstFormat =>
-      (data & PipelineSignatureMasks.kMaskDstFormat) >> kDstFmtShift;
+  int get dstFormat => (data & Signature.kMaskDstFormat) >> kDstFmtShift;
 
   /// `src_format()` ([FormatExt]).
-  int get srcFormat =>
-      (data & PipelineSignatureMasks.kMaskSrcFormat) >> kSrcFmtShift;
+  int get srcFormat => (data & Signature.kMaskSrcFormat) >> kSrcFmtShift;
 
   /// `solid_id()` ([CompOpSolidId]).
   int get solidId => data >> kSolidIdShift;
