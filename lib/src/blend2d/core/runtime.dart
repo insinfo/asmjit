@@ -23,6 +23,11 @@ import 'array.dart' show blArrayRtInit;
 import 'bitarray.dart' show blBitArrayRtInit;
 import 'bitset.dart' show blBitSetRtInit;
 import 'gradient.dart' show blGradientRtInit;
+import 'font.dart' show blFontRtInit;
+import 'fontdata.dart' show blFontDataRtInit;
+import 'fontface.dart' show blFontFaceRtInit;
+import 'fontfeaturesettings.dart' show blFontFeatureSettingsRtInit;
+import 'fontvariationsettings.dart' show blFontVariationSettingsRtInit;
 import 'image.dart' show blImageRtInit;
 import 'imagecodec.dart' show blImageCodecRtInit, blRegisterBuiltInCodecs;
 import 'imagedecoder.dart' show blImageDecoderRtInit;
@@ -33,6 +38,7 @@ import 'string.dart' show blStringRtInit;
 import '../pipeline/reference/fixedpiperuntime.dart'
     show blStaticPipelineRtInit;
 import '../pixelops/funcs.dart' show blPixelOpsRtInit;
+import '../opentype/otface.dart' show blOpenTypeRtInit;
 
 /// `BLRuntimeLimits`.
 abstract final class BLRuntimeLimits {
@@ -427,9 +433,13 @@ void _blRuntimeInitModules(BLRuntimeContext rt) {
   // bl_image_scale_rt_init.
   blPatternRtInit(rt);
   blGradientRtInit(rt);
-  // bl_font_feature_settings_rt_init, bl_font_variation_settings_rt_init,
-  // bl_font_data_rt_init, bl_font_face_rt_init, bl_open_type_rt_init,
-  // bl_font_rt_init, bl_font_manager_rt_init.
+  blFontFeatureSettingsRtInit(rt);
+  blFontVariationSettingsRtInit(rt);
+  blFontDataRtInit(rt);
+  blFontFaceRtInit(rt);
+  blOpenTypeRtInit(rt);
+  blFontRtInit(rt);
+  // bl_font_manager_rt_init.
   blStaticPipelineRtInit(rt);
   // bl_dynamic_pipeline_rt_init, bl_context_rt_init.
   blRegisterBuiltInCodecs(rt);
