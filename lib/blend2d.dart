@@ -42,7 +42,19 @@ export 'src/blend2d/core/bitarray.dart' hide bitArrayOps;
 export 'src/blend2d/core/bitset.dart' hide BitSetInternal, bitSetOps;
 export 'src/blend2d/core/compop.dart' show BLCompOp;
 export 'src/blend2d/core/format.dart' hide FormatInternal;
+export 'src/blend2d/core/filesystem.dart'
+    show
+        BLFileReadFlags,
+        BLFileSystem,
+        BLFileBytesWritten,
+        blFileSystemReadFile,
+        blFileSystemWriteFile;
 export 'src/blend2d/core/image.dart' hide ImageInternal;
+export 'src/blend2d/core/imagecodec.dart'
+    hide blImageCodecRtInit, blRegisterBuiltInCodecs;
+export 'src/blend2d/core/imagedecoder.dart'
+    hide blImageDecoderRtInit, blImageInfoCopy;
+export 'src/blend2d/core/imageencoder.dart' hide blImageEncoderRtInit;
 export 'src/blend2d/core/object.dart';
 export 'src/blend2d/core/pixelconverter.dart'
     show

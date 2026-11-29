@@ -6,15 +6,20 @@
 // upstream's pointer does). Images created by Blend2D own a `Uint8List` of
 // `h * stride` bytes (upstream allocates it after the impl).
 //
-// Not ported (they need the codec modules of a later wave):
 // `bl_image_read_from_file()`, `bl_image_read_from_data()`,
-// `bl_image_write_to_file()`, `bl_image_write_to_data()`.
+// `bl_image_write_to_file()` and `bl_image_write_to_data()` use the image
+// codecs (imagecodec.dart) and `BLFileSystem` (filesystem.dart).
 
 import 'dart:typed_data';
 
 import 'api.dart';
+import 'array.dart';
+import 'filesystem.dart';
 import 'format.dart';
 import 'geometry.dart';
+import 'imagecodec.dart';
+import 'imagedecoder.dart';
+import 'imageencoder.dart';
 import 'imagescale.dart';
 import 'object.dart';
 import 'pixelconverter.dart';
@@ -201,6 +206,29 @@ final class BLImage extends BLObjectCore {
       blImageMakeMutable(this, dataOut);
 
   BLResult convert(int format) => blImageConvert(this, format);
+
+  /// `read_from_file(file_name[, codecs])`.
+  BLResult readFromFile(String fileName, [BLArrayCore? codecs]) =>
+      blImageReadFromFile(this, fileName, codecs);
+
+  /// `read_from_data(data[, codecs])` - uses all bytes of [data] unless
+  /// [size] is given.
+  BLResult readFromData(Uint8List data, [int? size, BLArrayCore? codecs]) =>
+      blImageReadFromData(this, data, size ?? data.length, codecs);
+
+  /// `read_from_data(const BLArray<uint8_t>& array[, codecs])`.
+  BLResult readFromBuffer(BLArray<int> array, [BLArrayCore? codecs]) =>
+      blImageReadFromData(
+          this, ArrayInternal.getBytes(array), array.size, codecs);
+
+  /// `write_to_file(file_name[, codec])` - the codec is selected by the file
+  /// extension when [codec] is null.
+  BLResult writeToFile(String fileName, [BLImageCodecCore? codec]) =>
+      blImageWriteToFile(this, fileName, codec);
+
+  /// `write_to_data(dst, codec)` - [dst] is a `BLArray<uint8_t>`.
+  BLResult writeToData(BLArray<int> dst, BLImageCodecCore codec) =>
+      blImageWriteToData(this, dst, codec);
 
   /// `BLImage::scale(dst, src, size, filter)`.
   static BLResult scale(BLImage dst, BLImage src, BLSizeI size, int filter) =>
@@ -846,6 +874,127 @@ BLResult blImageScale(
   // `~BLImage()` of `tmp`.
   tmp.destroy();
   return BLResultCode.kSuccess;
+}
+
+// bl::Image - API - Read File
+// ===========================
+
+/// `bl_image_read_from_file()`.
+BLResult blImageReadFromFile(
+    BLObjectCore self, String fileName, BLArrayCore? codecs) {
+  assert(self.d.isImage);
+
+  final BLArray<int> buffer = BLArray.uint8();
+  BLResult r = BLFileSystem.readFile(fileName, buffer);
+  if (r != BLResultCode.kSuccess) return r;
+
+  if (buffer.isEmpty) return blMakeError(BLResultCode.kErrorFileEmpty);
+
+  final Uint8List data = ArrayInternal.getBytes(buffer);
+  final BLImageCodec codec = BLImageCodec();
+  r = blImageCodecFindByData(codec, data, buffer.size, codecs);
+  if (r != BLResultCode.kSuccess) return r;
+
+  if ((codec.features & BLImageCodecFeatures.kRead) == 0) {
+    return blMakeError(BLResultCode.kErrorImageDecoderNotProvided);
+  }
+
+  final BLImageDecoder decoder = BLImageDecoder();
+  r = codec.createDecoder(decoder);
+  if (r != BLResultCode.kSuccess) return r;
+  r = decoder.readFrame(BLImage.view(self.d), data, buffer.size);
+
+  // `~BLImageDecoder()`, `~BLImageCodec()` and `~BLArray()`.
+  decoder.destroy();
+  codec.destroy();
+  buffer.reset();
+  return r;
+}
+
+// bl::Image - API - Read Data
+// ===========================
+
+/// `bl_image_read_from_data()`.
+BLResult blImageReadFromData(
+    BLObjectCore self, Uint8List data, int size, BLArrayCore? codecs) {
+  assert(self.d.isImage);
+
+  final BLImageCodec codec = BLImageCodec();
+  BLResult r = blImageCodecFindByData(codec, data, size, codecs);
+  if (r != BLResultCode.kSuccess) return r;
+
+  if ((codec.features & BLImageCodecFeatures.kRead) == 0) {
+    return blMakeError(BLResultCode.kErrorImageDecoderNotProvided);
+  }
+
+  final BLImageDecoder decoder = BLImageDecoder();
+  r = codec.createDecoder(decoder);
+  if (r != BLResultCode.kSuccess) return r;
+  r = decoder.readFrame(BLImage.view(self.d), data, size);
+
+  // `~BLImageDecoder()` and `~BLImageCodec()`.
+  decoder.destroy();
+  codec.destroy();
+  return r;
+}
+
+// bl::Image - API - Write File
+// ============================
+
+BLResult _writeToFileInternal(
+    BLObjectCore self, String fileName, BLImageCodecCore codec) {
+  assert(self.d.isImage);
+  assert(codec.d.isImageCodec);
+
+  final BLArray<int> buffer = BLArray.uint8();
+  BLResult r = blImageWriteToData(self, buffer, codec);
+  if (r == BLResultCode.kSuccess) {
+    r = BLFileSystem.writeFileFromArray(fileName, buffer);
+  }
+  buffer.reset();
+  return r;
+}
+
+/// `bl_image_write_to_file()`.
+BLResult blImageWriteToFile(
+    BLObjectCore self, String fileName, BLImageCodecCore? codec) {
+  assert(self.d.isImage);
+
+  if (codec == null) {
+    final BLImageCodec localCodec = BLImageCodec();
+    BLResult r = localCodec.findByExtension(fileName);
+    if (r != BLResultCode.kSuccess) return r;
+    r = _writeToFileInternal(self, fileName, localCodec);
+    localCodec.destroy();
+    return r;
+  } else {
+    assert(codec.d.isImageCodec);
+    return _writeToFileInternal(self, fileName, codec);
+  }
+}
+
+// bl::Image - API - Write Data
+// ============================
+
+/// `bl_image_write_to_data()` - [dst] is a `BLArray<uint8_t>`.
+BLResult blImageWriteToData(
+    BLObjectCore self, BLArrayCore dst, BLImageCodecCore codec) {
+  assert(self.d.isImage);
+  assert(codec.d.isImageCodec);
+
+  final BLImageCodec c = BLImageCodec.view(codec.d);
+  if ((c.features & BLImageCodecFeatures.kWrite) == 0) {
+    return blMakeError(BLResultCode.kErrorImageEncoderNotProvided);
+  }
+
+  final BLImageEncoder encoder = BLImageEncoder();
+  BLResult r = c.createEncoder(encoder);
+  if (r != BLResultCode.kSuccess) return r;
+  r = blImageEncoderWriteFrame(encoder, dst, BLImage.view(self.d));
+
+  // `~BLImageEncoder()`.
+  encoder.destroy();
+  return r;
 }
 
 // bl::Image - Runtime Registration
