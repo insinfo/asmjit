@@ -312,6 +312,13 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Desvio: `remove_avx10()` do upstream remove o id 143 (AMX_COMPLEX) em vez de AVX10_1/AVX10_2 (provado executando); o port remove os AVX10.
 - Pendentes: detecção ARM por ID_AA64* (só NetBSD/OpenBSD no upstream), `_init_extensions()` do A64 no UJIT, `CpuHints` no UniCompiler, `maxVecWidthFromCpuFeatures()` devolve 256 só com AVX (o upstream exige AVX2).
 
+### Validação ligada no UJIT e `log_instruction_failed` (2026-11-28)
+- Portado `EmitterUtils::log_instruction_failed()`: assemblers x86/A64 e compilers (`kValidateIntermediate`) entregam ao error handler a mensagem do upstream (`InvalidInstruction: add eax, rbx ; comentário`, registradores virtuais como `x@xmm`/`%2@gpd`), conferida com o upstream compilado (`tool/upstream_formatter/emitter_logs.cpp`). Builder com comentário inline e error handler; serializers passam comentários ao assembler; o assembler do `serializeToAssembler()` reporta ao error handler do compiler.
+- O UJIT emitia nós diretamente (a validação intermediária nunca rodava); agora usa `cc.inst()` como o `cc->emit()` do upstream. Harnesses com memória sem tamanho (`mem_ptr()`), e todos os testes do UJIT, do unicompiler do upstream e dos compilers rodam com as duas validações (como o teste do upstream). `upstream_unicompiler_validate_test` compila os perfis x86 0..14 (até AVX-512 com VBMI/BF16/FP16, 128/256/512 bits) com validação em qualquer host. Falhas mostram a listagem em assembly.
+- Bugs revelados: `avx_mov()` do port sem `vmovdqa32/vmovdqu32` a 512 bits; **três bugs do upstream provados com o upstream validado**, corrigidos como desvios documentados: conversões Lo de estreitamento de memória sem tamanho (`vcvtpd2ps xmm, [mem]` tamanho 0; a 256 bits converte só dois doubles), `vmovss ymm, [mem]` no abs/neg escalar a 256 bits, e `vdivss/vmulss/vsubss` com ymm no mod escalar AVX a 256 bits. Os testes `X86Test_ShlRor` e `FuncCallAVXClobber` do upstream são rejeitados pela própria validação do upstream (os testes de compiler do upstream não a ligam); o port usa a parte de 8/32 bits.
+- Banco A64: `asrv/lslv/lsrv/rorv` com ids próprios; formatter A64 **3992/3992**.
+- Pendentes: anotação `kRAAnnotate` do RA; `rev|rev64` e aliases de `mov` ainda fundidos no banco A64.
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.

@@ -675,9 +675,13 @@ void main() {
     }, skip: host == Arch.aarch64 && Platform.isMacOS ? false : 'Apple host');
 
     test('hostX86Features', () {
-      expect(hostX86Features.equals(CpuInfo.host().features),
-          hostIsX64 ? isTrue : isFalse);
-      if (!hostIsX64) expect(hostX86Features.isEmpty, isTrue);
+      // Not x86-64: empty (the host features may be empty too, as on
+      // riscv64, where nothing is detected).
+      if (hostIsX64) {
+        expect(hostX86Features.equals(CpuInfo.host().features), isTrue);
+      } else {
+        expect(hostX86Features.isEmpty, isTrue);
+      }
     });
   });
 }
