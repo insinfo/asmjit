@@ -83,11 +83,13 @@ class A64Assembler extends BaseAssembler with A64EmitterExplicit<A64Assembler> {
   /// condition code and no relocation part.
   void emit(int instId, List<Object> ops) {
     instructionCount++;
-    String failed(AsmJitError err) =>
+    // Upstream logs the failed instruction with the `inst_id` `_emit()`
+    // failed with ([failedUpId]: an alternative such as STUR of STR).
+    String failed(AsmJitError err, [int failedUpId = -1]) =>
         EmitterUtils.logInstructionFailed(this, err, (sb, flags) {
           final (upId, cc, upOps) = A64Emitter.toUpstream(instId, ops);
-          A64Formatter.formatUpstreamInstruction(
-              sb, flags, this, code.env.arch, upId, cc, upOps);
+          A64Formatter.formatUpstreamInstruction(sb, flags, this, code.env.arch,
+              failedUpId >= 0 ? failedUpId : upId, cc, upOps);
         });
 
     if ((diagnosticOptions & DiagnosticOptions.kValidateAssembler) != 0) {
@@ -101,7 +103,7 @@ class A64Assembler extends BaseAssembler with A64EmitterExplicit<A64Assembler> {
       try {
         _emitter.emit(instId, ops);
       } on A64EmitError catch (e) {
-        failed(errorFromString(e.error));
+        failed(errorFromString(e.error), e.upInstId);
         rethrow;
       }
       if (logger == null) return;

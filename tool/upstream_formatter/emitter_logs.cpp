@@ -359,6 +359,9 @@ static void a64_failed(const char* name) {
   a.emit(Inst::kIdSub, x0, x1, Imm(-1));
   a.emit(Inst::kIdLdr, x0, ptr(x1, 3));
   a.emit(Inst::kIdAdd, v0.s4(), v1.s4(), v2.h8());
+  // Fails as STUR, the alternative upstream tries for an offset LDR/STR
+  // cannot encode.
+  a.emit(Inst::kIdStr_v, d0, ptr(sp, 38408));
   a.ret(x30);
   print_failures(name, eh, logger);
 }

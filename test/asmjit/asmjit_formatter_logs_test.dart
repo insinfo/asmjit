@@ -357,6 +357,10 @@ String _a64Failed() {
   _failing(() => a.emit(A64InstId.kSub, [x0, x1, -1]));
   a.emit(A64InstId.kLdr, [x0, A64Mem.baseOffset(x1, 3)]);
   _failing(() => a.emit(A64InstId.kAdd, [v0.s4, v1.s4, v2.h8]));
+  // Fails as STUR, the alternative upstream tries for an offset LDR/STR
+  // cannot encode.
+  _failing(() => a.emit(
+      A64InstId.kStr, [d0, A64Mem.baseOffset(const A64Gp(31, 64), 38408)]));
   a.emit(A64InstId.kRet, [x30]);
   return _failures(eh, logger);
 }

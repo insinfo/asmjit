@@ -7449,7 +7449,7 @@ final class A64Emitter {
     final name = instId > 0 && instId < kA64UpInstNames.length
         ? kA64UpInstNames[instId]
         : '#$instId';
-    throw A64EmitError(error, name);
+    throw A64EmitError(error, name, instId);
   }
 }
 
@@ -7457,7 +7457,12 @@ final class A64Emitter {
 class A64EmitError extends ArgumentError {
   final String error;
   final String instruction;
-  A64EmitError(this.error, this.instruction)
+
+  /// The upstream instruction id `_emit()` failed with (`inst_id` at
+  /// `Failed:`, an alternative such as STUR of STR included), or -1.
+  final int upInstId;
+
+  A64EmitError(this.error, this.instruction, [this.upInstId = -1])
       : super('a64 $instruction: $error');
 }
 
