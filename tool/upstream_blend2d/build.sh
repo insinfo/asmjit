@@ -20,7 +20,7 @@
 #
 # The dump programs include upstream's private headers (blend2d/core/*_p.h,
 # blend2d/support/*_p.h), so they are compiled with the same defines as the
-# library and -I<blend2d-src> -I<asmjit-src>/src.
+# library and -I<blend2d-src> -I<asmjit-src>.
 set -e
 
 OUT="$1"
@@ -80,7 +80,7 @@ for src in "$HERE"/*.cpp; do
   clang++ -std=c++17 -O1 $ARCH_FLAGS -fno-exceptions -fno-rtti \
     -DBL_STATIC -DASMJIT_STATIC -DASMJIT_NO_FOREIGN -DASMJIT_NO_STDCXX \
     -DASMJIT_ABI_NAMESPACE=abi_bl \
-    -I"$B2D" -I"$AJ/src" "$src" $LIBS $EXTRA -o "$OUT/$name"
+    -I"$B2D" -I"$AJ" "$src" $LIBS $EXTRA -o "$OUT/$name"
   n=$((n + 1))
 done
 echo "built libblend2d.a, bl_test_runner and $n dump programs into $OUT ($ARCH)"
