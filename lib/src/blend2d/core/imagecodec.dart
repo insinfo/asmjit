@@ -23,6 +23,7 @@ import 'dart:convert' show utf8;
 import 'dart:typed_data';
 
 import '../codec/bmpcodec.dart' show bmpCodecOnInit;
+import '../codec/jpegcodec.dart' show jpegCodecOnInit;
 import '../codec/pngcodec.dart' show pngCodecOnInit;
 import '../codec/qoicodec.dart' show qoiCodecOnInit;
 import 'api.dart';
@@ -612,7 +613,7 @@ void blRegisterBuiltInCodecs(BLRuntimeContext rt) {
   final BLArray<BLImageCodec> codecs = _builtinCodecsArray!;
   codecs.reserve(4);
   bmpCodecOnInit(rt, codecs);
-  // jpegCodecOnInit(rt, codecs);
+  jpegCodecOnInit(rt, codecs);
   pngCodecOnInit(rt, codecs);
   qoiCodecOnInit(rt, codecs);
 }
