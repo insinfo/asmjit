@@ -14,6 +14,11 @@
 # <build-dir>/compiler_<config>.txt, which tool/gen_compiler_logs.dart copies
 # to test/data/asmjit_compiler_<config>.txt.
 #
+# regalloc_logs.cpp prints the functions of asmjit_bench_regalloc.cpp
+# (<build-dir>/regalloc_<config>.txt, 150 MB for x64 up to complexity
+# 65536), which tool/gen_bench_regalloc_logs.dart stores in
+# test/data/asmjit_bench_regalloc.txt.
+#
 # The 32-bit x86 logs (x86-linux, x86-win) need a 32-bit build, which macOS
 # cannot make: run build_win32.bat (MSVC x86) on Windows and copy its
 # compiler_x86-*.txt files to <build-dir>.
@@ -32,6 +37,8 @@ build() {
     "$HERE/compiler_logs.cpp" "$OUT/lib-$1/libasmjit.a" -o "$OUT/compiler_logs-$1"
   clang++ -arch "$1" -std=c++17 -O1 -DASMJIT_STATIC -I"$SRC" \
     "$HERE/ujit_logs.cpp" "$OUT/lib-$1/libasmjit.a" -o "$OUT/ujit_logs-$1"
+  clang++ -arch "$1" -std=c++17 -O1 -DASMJIT_STATIC -I"$SRC" \
+    "$HERE/regalloc_logs.cpp" "$OUT/lib-$1/libasmjit.a" -o "$OUT/regalloc_logs-$1"
 }
 
 build x86_64
@@ -50,3 +57,12 @@ arch -arm64 "$OUT/compiler_logs-arm64" a64-linux ra-debug > "$OUT/compiler_ra-a6
 arch -x86_64 "$OUT/ujit_logs-x86_64" x64-sse2 > "$OUT/compiler_ujit-x64-sse2.txt"
 arch -x86_64 "$OUT/ujit_logs-x86_64" x64-avx2 > "$OUT/compiler_ujit-x64-avx2.txt"
 arch -arm64 "$OUT/ujit_logs-arm64" a64 > "$OUT/compiler_ujit-a64.txt"
+
+# The functions of asmjit_bench_regalloc.cpp (as the bench, up to complexity
+# 65536; with the register allocator's debug output up to 256).
+arch -x86_64 "$OUT/regalloc_logs-x86_64" x64-sysv 65536 > "$OUT/regalloc_x64-sysv.txt"
+arch -x86_64 "$OUT/regalloc_logs-x86_64" x64-win 65536 > "$OUT/regalloc_x64-win.txt"
+arch -arm64 "$OUT/regalloc_logs-arm64" a64-linux 65536 > "$OUT/regalloc_a64-linux.txt"
+arch -x86_64 "$OUT/regalloc_logs-x86_64" x64-sysv 256 ra-debug > "$OUT/regalloc_ra-x64-sysv.txt"
+arch -x86_64 "$OUT/regalloc_logs-x86_64" x64-win 256 ra-debug > "$OUT/regalloc_ra-x64-win.txt"
+arch -arm64 "$OUT/regalloc_logs-arm64" a64-linux 256 ra-debug > "$OUT/regalloc_ra-a64-linux.txt"
