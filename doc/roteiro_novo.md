@@ -305,6 +305,13 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Bug do upstream provado: `parse_command()` não inicializa `Operand_ operands[6]`; `insb/outsb...` sem operandos validam lixo de pilha (`outsb` → `InvalidState`); no port os operandos começam vazios (`InvalidInstruction`).
 - Pendências: ordem numérica do `AsmJitError` diferente do upstream; `stringToInstId` para AArch64 (o asmtk do upstream só faz x86).
 
+### CpuInfo/CpuFeatures portados fielmente (2026-11-28)
+- `runtime/cpuinfo.dart` é port de `core/cpuinfo.h/.cpp`: ids exatos do upstream (`X86Feature` 150, `ArmFeature` 224), visões `CpuFeaturesX86`/`CpuFeaturesArm` com todos os `has_*()`, `CpuHints`, todos os campos do `CpuInfo`. x86: `detect_x86_cpu()` linha a linha (XCR0 para AVX/AVX-512/AMX/AVX10, AVX-512 sob demanda da Apple, normalização de vendor/brand), via stubs JIT (xgetbv com ECX; novo stub cdecl de 32 bits para ia32). ARM: HWCAP/HWCAP2 (Linux/Android, `getauxval`), `sysctlbyname` + tabela de famílias (Apple), `IsProcessorFeaturePresent` (Windows); sem detecção (riscv64) `wasDetected = false`.
+- `Formatter.formatFeature()` portado; `InstAPI.queryFeatures` usa o novo `CpuFeatures` (`CpuFeatureSet` removido); UJIT porta `_init_extensions()` (MOVBE, GFNI, VAES, AVX_VNNI/IFMA/NE_CONVERT, subextensões AVX-512) e os perfis do teste upstream do unicompiler ficaram idênticos aos do upstream (no Windows, o `asmjit_test_unicompiler` C++ roda a mesma sequência de perfis).
+- Validação (`tool/upstream_cpuinfo/`, dados em `test/data/upstream_cpuinfo.txt`): saída idêntica ao upstream compilado em macOS arm64 (M4), Rosetta x64, Windows x64 (MSVC) e Windows ia32. `tool/print_host_info.dart --dump` imprime o bloco do upstream.
+- Desvio: `remove_avx10()` do upstream remove o id 143 (AMX_COMPLEX) em vez de AVX10_1/AVX10_2 (provado executando); o port remove os AVX10.
+- Pendentes: detecção ARM por ID_AA64* (só NetBSD/OpenBSD no upstream), `_init_extensions()` do A64 no UJIT, `CpuHints` no UniCompiler, `maxVecWidthFromCpuFeatures()` devolve 256 só com AVX (o upstream exige AVX2).
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
