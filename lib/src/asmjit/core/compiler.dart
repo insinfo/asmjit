@@ -13,7 +13,6 @@ import 'error.dart';
 import 'builder.dart';
 import 'reg_utils.dart';
 import 'arch.dart';
-import 'const_pool.dart';
 import 'type.dart';
 import 'support.dart' as support;
 import 'emitter.dart';
@@ -307,18 +306,13 @@ class BaseCompiler extends BaseBuilder {
   /// Stores jump annotations.
   final List<JumpAnnotation> _jumpAnnotations = [];
 
-  /// Local and global constant pools.
-  late final ConstPool? _constPools;
-
   /// CPU features of the target (`code()->cpu_features()`); the register
   /// allocator checks them before patching a register operand to memory.
   CpuFeatures cpuFeatures = CpuFeatures();
 
   BaseCompiler({Environment? env, LabelManager? labelManager})
       : _env = env ?? Environment.host(),
-        super(labelManager: labelManager ?? LabelManager()) {
-    _constPools = ConstPool(this.labelManager!);
-  }
+        super(labelManager: labelManager ?? LabelManager());
 
   /// Finalizes the compiler (runs passes).
   void finalize() {
@@ -381,9 +375,6 @@ class BaseCompiler extends BaseBuilder {
   List<JumpAnnotation> get jumpAnnotations =>
       List.unmodifiable(_jumpAnnotations);
 
-  /// Get constant pools.
-  ConstPool? get constPools => _constPools;
-
   /// The local and global constant pools being filled (`_const_pools`).
   final List<ConstPoolNode?> _constPoolNodes = [null, null];
 
@@ -391,7 +382,7 @@ class BaseCompiler extends BaseBuilder {
   /// returns the pool label and the offset of the constant in it; the
   /// architecture makes the memory operand `[label + offset]`.
   (Label, int) newConstData(ConstPoolScope scope, List<int> data) {
-    final pool = _constPoolNodes[scope.index] ??= ConstPoolNode(newLabel());
+    final pool = _constPoolNodes[scope.index] ??= newConstPoolNode();
     return (pool.label, pool.add(data));
   }
 

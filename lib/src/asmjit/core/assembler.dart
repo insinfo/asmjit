@@ -7,12 +7,12 @@ library;
 
 import 'code_buffer.dart';
 import 'code_holder.dart';
+import 'const_pool.dart';
 import 'emitter.dart';
 import 'emitter_utils.dart';
 import 'error.dart';
 import 'fixup.dart';
 import 'formatter.dart';
-import 'builder.dart' show ConstPoolNode;
 import 'globals.dart';
 import 'labels.dart';
 import 'type.dart';
@@ -144,34 +144,6 @@ abstract class BaseAssembler extends BaseEmitter {
     embedDataArray(typeSize, items);
   }
 
-  /// `embed_const_pool()`: the constants of [pool], aligned, at its label.
-  void embedConstPool(ConstPoolNode pool) {
-    align(AlignMode.data, pool.alignment);
-    bind(pool.label);
-
-    final size = pool.size;
-    if (size == 0) return;
-
-    final data = pool.data;
-    buffer.emitBytes(data);
-
-    final logger = this.logger;
-    if (logger != null) {
-      var dataSizeLog2 = 0;
-      while ((pool.minItemSize >> dataSizeLog2) & 1 == 0) {
-        dataSizeLog2++;
-      }
-      if (dataSizeLog2 > 3) dataSizeLog2 = 3;
-      final dataSize = 1 << dataSizeLog2;
-
-      final sb = StringBuffer();
-      Formatter.formatData(sb, logger.flags, code.env.arch,
-          _dataTypeIdBySize(dataSize), data, size >> dataSizeLog2);
-      sb.write('\n');
-      logger.logBuffer(sb);
-    }
-  }
-
   /// Embeds [items] of [typeSize] bytes each (1, 2, 4 or 8), little endian,
   /// [repeatCount] times (`embed_data_array()`).
   void embedDataArray(int typeSize, List<int> items, [int repeatCount = 1]) {
@@ -227,6 +199,45 @@ abstract class BaseAssembler extends BaseEmitter {
   /// `embed_uint64()`.
   void embedUInt64(int value, [int repeatCount = 1]) =>
       embedDataArray(8, [value], repeatCount);
+
+  /// Embeds the constant pool [pool] at [label] (`embed_const_pool()`):
+  /// aligns the data to the pool alignment, binds [label] and writes the
+  /// pool, logged as data of its smallest item size (up to 8 bytes).
+  void embedConstPool(Label label, ConstPool pool) {
+    if (!label.isValid || label.id >= code.labelCount) {
+      throw AsmJitException(AsmJitError.invalidLabel, 'Invalid label $label');
+    }
+
+    align(AlignMode.data, pool.alignment);
+    bind(label);
+
+    final size = pool.size;
+    if (size == 0) return;
+
+    final data = pool.toBytes();
+    buffer.emitBytes(data);
+
+    final logger = this.logger;
+    if (logger != null) {
+      var dataSizeLog2 = _ctz(pool.minItemSize);
+      if (dataSizeLog2 > 3) dataSizeLog2 = 3;
+      final dataSize = 1 << dataSizeLog2;
+
+      final sb = StringBuffer();
+      Formatter.formatData(sb, logger.flags, code.env.arch,
+          _dataTypeIdBySize(dataSize), data, size >> dataSizeLog2, 1);
+      sb.write('\n');
+      logger.logBuffer(sb);
+    }
+  }
+
+  static int _ctz(int x) {
+    var n = 0;
+    while (n < 64 && (x & (1 << n)) == 0) {
+      n++;
+    }
+    return n;
+  }
 
   static bool _isPowerOf2UpTo8(int n) => n == 1 || n == 2 || n == 4 || n == 8;
 

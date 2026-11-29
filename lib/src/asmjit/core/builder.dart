@@ -4,6 +4,7 @@
 /// that can be modified before serialization to machine code.
 
 import 'code_holder.dart' show Section;
+import 'const_pool.dart';
 import 'emitter.dart' show DiagnosticOptions, ErrorHandler;
 import 'emitter_utils.dart';
 import 'error.dart';
@@ -191,28 +192,13 @@ class InstNode extends BaseNode {
   String toString() => 'InstNode($instId, $operands)';
 }
 
-/// Constant pool (`ConstPoolNode` and its `ConstPool`): its label is bound
-/// at the aligned start of the constants, which are referenced as `[label +
-/// offset]`. The layout is the one of upstream `ConstPool::add()`.
+/// Constant pool (`ConstPoolNode`): a label node wrapping a [ConstPool]
+/// (the layout of upstream `ConstPool::add()`); the label is bound at the
+/// aligned start of the constants, which are referenced as `[label +
+/// offset]`.
 class ConstPoolNode extends LabelNode {
-  static const int _kIndexCount = 7;
-
-  /// `_tree[]`: the constants of each size (1..64 bytes), by content.
-  final List<Map<String, int>> _tree =
-      List.generate(_kIndexCount, (_) => <String, int>{});
-
-  /// The constants that are not shared (`Node::_shared == false`) as
-  /// `(offset, bytes)`, which `fill()` copies.
-  final List<(int, List<int>)> _items = [];
-
-  /// `_gaps[]`: free ranges of each size class, as a stack of
-  /// `(offset, size)`.
-  final List<List<(int, int)>> _gaps =
-      List.generate(_kIndexCount, (_) => <(int, int)>[]);
-
-  int _size = 0;
-  int _alignment = 0;
-  int _minItemSize = 0;
+  /// The wrapped constant pool (`const_pool()`).
+  final ConstPool constPool = ConstPool();
 
   ConstPoolNode(Label label) : super(label, type: NodeType.constPool) {
     // `ConstPoolNode()`: data, acts as a label.
@@ -220,153 +206,23 @@ class ConstPoolNode extends LabelNode {
         ~(NodeFlags.isCode | NodeFlags.hasNoEffect);
   }
 
-  /// The bytes of the pool (`fill()`; gaps are zeros).
-  List<int> get data {
-    final out = List<int>.filled(_size, 0);
-    for (final (offset, bytes) in _items) {
-      out.setRange(offset, offset + bytes.length, bytes);
-    }
-    return out;
-  }
+  /// The bytes of the pool ([ConstPool.fill]; gaps are zeros).
+  List<int> get data => constPool.toBytes();
 
   /// The alignment of the pool (`alignment()`).
-  int get alignment => _alignment;
+  int get alignment => constPool.alignment;
 
   /// `min_item_size()`.
-  int get minItemSize => _minItemSize;
+  int get minItemSize => constPool.minItemSize;
 
-  int get size => _size;
-  bool get isEmpty => _size == 0;
+  /// Returns the size of the constant-pool in bytes (`size()`).
+  int get size => constPool.size;
 
-  static String _key(List<int> bytes, int start, int n) =>
-      String.fromCharCodes(bytes, start, start + n);
-
-  /// `ConstPool_addGap()`.
-  void _addGap(int offset, int size) {
-    assert(size > 0);
-
-    while (size > 0) {
-      int gapIndex;
-      int gapSize;
-
-      if (size >= 32 && offset % 32 == 0) {
-        gapIndex = 5;
-        gapSize = 32;
-      } else if (size >= 16 && offset % 16 == 0) {
-        gapIndex = 4;
-        gapSize = 16;
-      } else if (size >= 8 && offset % 8 == 0) {
-        gapIndex = 3;
-        gapSize = 8;
-      } else if (size >= 4 && offset % 4 == 0) {
-        gapIndex = 2;
-        gapSize = 4;
-      } else if (size >= 2 && offset % 2 == 0) {
-        gapIndex = 1;
-        gapSize = 2;
-      } else {
-        gapIndex = 0;
-        gapSize = 1;
-      }
-
-      _gaps[gapIndex].add((offset, gapSize));
-
-      offset += gapSize;
-      size -= gapSize;
-    }
-  }
+  /// Tests whether the constant-pool is empty (`is_empty()`).
+  bool get isEmpty => constPool.isEmpty;
 
   /// Adds [bytes] (`ConstPool::add()`) and returns their offset.
-  int add(List<int> bytes) {
-    const kMaxSize = 1 << (_kIndexCount - 1);
-    final size = bytes.length;
-
-    // Avoid sizes outside of the supported range.
-    if (size == 0 || size > kMaxSize) {
-      throw AsmJitException(AsmJitError.invalidArgument, 'const size $size');
-    }
-
-    var treeIndex = 0;
-    while ((1 << treeIndex) < size) {
-      treeIndex++;
-    }
-
-    // Avoid sizes, which are not aligned to power of 2.
-    if ((1 << treeIndex) != size) {
-      throw AsmJitException(AsmJitError.invalidArgument, 'const size $size');
-    }
-
-    final existing = _tree[treeIndex][_key(bytes, 0, size)];
-    if (existing != null) return existing;
-
-    // Before incrementing the current offset try if there is a gap that can
-    // be used for the requested data.
-    var offset = -1;
-    var gapIndex = treeIndex;
-
-    while (gapIndex != _kIndexCount - 1) {
-      // NOTE: upstream looks at `_gaps[tree_index]` in every iteration.
-      final gaps = _gaps[treeIndex];
-
-      // Check if there is a gap.
-      if (gaps.isNotEmpty) {
-        final (gapOffset, gapSize0) = gaps.removeLast();
-        var gapSize = gapSize0;
-
-        offset = gapOffset;
-        assert(offset % size == 0);
-
-        gapSize -= size;
-        if (gapSize > 0) _addGap(gapOffset, gapSize);
-      }
-
-      gapIndex++;
-    }
-
-    if (offset == -1) {
-      // Get how many bytes have to be skipped so the address is aligned
-      // accordingly to the 'size'.
-      final diff = (size - _size % size) % size;
-
-      if (diff != 0) {
-        _addGap(_size, diff);
-        _size += diff;
-      }
-
-      offset = _size;
-      _size += size;
-    }
-
-    // Add the initial node to the right index.
-    _tree[treeIndex][_key(bytes, 0, size)] = offset;
-    _items.add((offset, List<int>.of(bytes)));
-
-    if (size > _alignment) _alignment = size;
-
-    // Now create a bunch of shared constants that are based on the data
-    // pattern. We stop at size 4, it probably doesn't make sense to split
-    // constants down to 1 byte.
-    var pCount = 1;
-    var smallerSize = size;
-
-    while (smallerSize > 4) {
-      pCount <<= 1;
-      smallerSize >>= 1;
-
-      assert(treeIndex != 0);
-      treeIndex--;
-
-      for (var i = 0; i < pCount; i++) {
-        final key = _key(bytes, i * smallerSize, smallerSize);
-        if (_tree[treeIndex].containsKey(key)) continue;
-        _tree[treeIndex][key] = offset + i * smallerSize;
-      }
-    }
-
-    _minItemSize =
-        _minItemSize == 0 ? size : (size < _minItemSize ? size : _minItemSize);
-    return offset;
-  }
+  int add(List<int> bytes) => constPool.add(bytes);
 }
 
 /// Label node.
@@ -752,6 +608,10 @@ class BaseBuilder {
     _labelCounter = 0;
     _cursor = null;
   }
+
+  /// Creates a new constant pool node with a new label
+  /// (`new_const_pool_node()`); add it to the code with [addNode].
+  ConstPoolNode newConstPoolNode() => ConstPoolNode(newLabel());
 
   /// Create a new label.
   Label newLabel() {

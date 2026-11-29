@@ -24,7 +24,8 @@ class A64Serializer implements ir.SerializerContext {
       asm.embedDataBytes(data, typeSize);
 
   @override
-  void onConstPool(ir.ConstPoolNode pool) => asm.embedConstPool(pool);
+  void onConstPool(ir.ConstPoolNode pool) =>
+      asm.embedConstPool(pool.label, pool.constPool);
 
   @override
   void onSection(Section section) => asm.section(section);
