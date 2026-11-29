@@ -1,0 +1,500 @@
+# Upstream compiler test cases whose final assembly the port does not reproduce yet
+# (see test/asmjit/upstream_compiler_logs_test.dart). Identical: x64-sysv: 0/145, x64-win: 0/145, a64-linux: 0/104, a64-apple: 0/104.
+x64-sysv	NoCode
+x64-sysv	NoAlign
+x64-sysv	IndirectBranchProtection
+x64-sysv	AlignBase {NumArgs=0 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=0 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=0 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=0 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=1 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=1 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=1 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=1 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=2 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=2 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=2 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=2 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=3 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=3 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=3 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=3 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=4 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=4 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=4 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=4 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=5 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=5 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=5 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=5 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=6 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=6 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=6 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=6 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=7 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=7 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=7 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=7 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=8 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=8 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=8 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=8 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=9 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=9 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=9 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=9 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=10 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=10 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=10 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=10 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=11 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=11 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=11 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=11 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=12 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=12 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=12 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=12 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=13 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=13 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=13 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=13 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=14 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=14 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=14 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=14 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=15 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=15 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=15 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=15 Alignment=32 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=16 Alignment=16 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=16 Alignment=16 PreserveFP=N}
+x64-sysv	AlignBase {NumArgs=16 Alignment=32 PreserveFP=Y}
+x64-sysv	AlignBase {NumArgs=16 Alignment=32 PreserveFP=N}
+x64-sysv	JumpMerge
+x64-sysv	JumpCross
+x64-sysv	JumpMany
+x64-sysv	JumpUnreachable1
+x64-sysv	JumpUnreachable2
+x64-sysv	JumpTable {Unknown Reg/Mem}
+x64-sysv	JumpTable {Annotated}
+x64-sysv	JumpTable {Jumping to Begin}
+x64-sysv	JumpTable {Jumping to a single label}
+x64-sysv	JumpTable {Jumping to a single label and multiple labels}
+x64-sysv	AllocBase
+x64-sysv	AllocMany1
+x64-sysv	AllocMany2
+x64-sysv	AllocInt8
+x64-sysv	AllocUnhandledArg
+x64-sysv	AllocArgsIntPtr
+x64-sysv	AllocArgsFloat
+x64-sysv	AllocArgsDouble
+x64-sysv	AllocArgsVec
+x64-sysv	AllocRetFloat1
+x64-sysv	AllocRetFloat2
+x64-sysv	AllocRetDouble1
+x64-sysv	AllocRetDouble2
+x64-sysv	AllocStack
+x64-sysv	Imul1
+x64-sysv	Imul2
+x64-sysv	Idiv1
+x64-sysv	Setz
+x64-sysv	ShlRor
+x64-sysv	GpbLo1
+x64-sysv	GpbLo2
+x64-sysv	RepMovsb
+x64-sysv	IfElse1
+x64-sysv	IfElse2
+x64-sysv	IfElse3
+x64-sysv	IfElse4
+x64-sysv	Memcpy
+x64-sysv	ExtraBlock
+x64-sysv	AlphaBlend
+x64-sysv	AVX512_KK
+x64-sysv	AVX512_TernLog
+x64-sysv	FuncArgInt8
+x64-sysv	FuncCallBase1
+x64-sysv	FuncCallBase2
+x64-sysv	FuncCallStd
+x64-sysv	FuncCallFast
+x64-sysv	FuncCallSIMD {__cdecl}
+x64-sysv	FuncCallLight
+x64-sysv	FuncCallManyArgs
+x64-sysv	FuncCallDuplicateArgs
+x64-sysv	FuncCallImmArgs
+x64-sysv	FuncCallPtrArgs
+x64-sysv	FuncCallRefArgs
+x64-sysv	FuncCallFloatAsXmmRet
+x64-sysv	FuncCallDoubleAsXmmRet
+x64-sysv	FuncCallConditional
+x64-sysv	FuncCallMultiple
+x64-sysv	FuncCallRecursive
+x64-sysv	FuncCallVarArg1
+x64-sysv	FuncCallVarArg2
+x64-sysv	FuncCallInt64Arg
+x64-sysv	FuncCallMisc1
+x64-sysv	FuncCallMisc2
+x64-sysv	FuncCallMisc3
+x64-sysv	FuncCallMisc4
+x64-sysv	FuncCallMisc5
+x64-sysv	FuncCallMisc6
+x64-sysv	FuncCallAVXClobber
+x64-sysv	VecToScalar
+x64-sysv	MiscLocalConstPool
+x64-sysv	MiscGlobalConstPool
+x64-sysv	MiscMultiRet
+x64-sysv	MiscMultiFunc
+x64-sysv	MiscUnfollow
+x64-win	NoCode
+x64-win	NoAlign
+x64-win	IndirectBranchProtection
+x64-win	AlignBase {NumArgs=0 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=0 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=0 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=0 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=1 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=1 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=1 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=1 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=2 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=2 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=2 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=2 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=3 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=3 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=3 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=3 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=4 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=4 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=4 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=4 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=5 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=5 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=5 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=5 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=6 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=6 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=6 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=6 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=7 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=7 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=7 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=7 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=8 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=8 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=8 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=8 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=9 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=9 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=9 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=9 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=10 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=10 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=10 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=10 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=11 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=11 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=11 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=11 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=12 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=12 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=12 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=12 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=13 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=13 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=13 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=13 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=14 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=14 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=14 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=14 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=15 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=15 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=15 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=15 Alignment=32 PreserveFP=N}
+x64-win	AlignBase {NumArgs=16 Alignment=16 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=16 Alignment=16 PreserveFP=N}
+x64-win	AlignBase {NumArgs=16 Alignment=32 PreserveFP=Y}
+x64-win	AlignBase {NumArgs=16 Alignment=32 PreserveFP=N}
+x64-win	JumpMerge
+x64-win	JumpCross
+x64-win	JumpMany
+x64-win	JumpUnreachable1
+x64-win	JumpUnreachable2
+x64-win	JumpTable {Unknown Reg/Mem}
+x64-win	JumpTable {Annotated}
+x64-win	JumpTable {Jumping to Begin}
+x64-win	JumpTable {Jumping to a single label}
+x64-win	JumpTable {Jumping to a single label and multiple labels}
+x64-win	AllocBase
+x64-win	AllocMany1
+x64-win	AllocMany2
+x64-win	AllocInt8
+x64-win	AllocUnhandledArg
+x64-win	AllocArgsIntPtr
+x64-win	AllocArgsFloat
+x64-win	AllocArgsDouble
+x64-win	AllocArgsVec
+x64-win	AllocRetFloat1
+x64-win	AllocRetFloat2
+x64-win	AllocRetDouble1
+x64-win	AllocRetDouble2
+x64-win	AllocStack
+x64-win	Imul1
+x64-win	Imul2
+x64-win	Idiv1
+x64-win	Setz
+x64-win	ShlRor
+x64-win	GpbLo1
+x64-win	GpbLo2
+x64-win	RepMovsb
+x64-win	IfElse1
+x64-win	IfElse2
+x64-win	IfElse3
+x64-win	IfElse4
+x64-win	Memcpy
+x64-win	ExtraBlock
+x64-win	AlphaBlend
+x64-win	AVX512_KK
+x64-win	AVX512_TernLog
+x64-win	FuncArgInt8
+x64-win	FuncCallBase1
+x64-win	FuncCallBase2
+x64-win	FuncCallStd
+x64-win	FuncCallFast
+x64-win	FuncCallSIMD {__cdecl}
+x64-win	FuncCallLight
+x64-win	FuncCallManyArgs
+x64-win	FuncCallDuplicateArgs
+x64-win	FuncCallImmArgs
+x64-win	FuncCallPtrArgs
+x64-win	FuncCallRefArgs
+x64-win	FuncCallFloatAsXmmRet
+x64-win	FuncCallDoubleAsXmmRet
+x64-win	FuncCallConditional
+x64-win	FuncCallMultiple
+x64-win	FuncCallRecursive
+x64-win	FuncCallVarArg1
+x64-win	FuncCallVarArg2
+x64-win	FuncCallInt64Arg
+x64-win	FuncCallMisc1
+x64-win	FuncCallMisc2
+x64-win	FuncCallMisc3
+x64-win	FuncCallMisc4
+x64-win	FuncCallMisc5
+x64-win	FuncCallMisc6
+x64-win	FuncCallAVXClobber
+x64-win	VecToScalar
+x64-win	MiscLocalConstPool
+x64-win	MiscGlobalConstPool
+x64-win	MiscMultiRet
+x64-win	MiscMultiFunc
+x64-win	MiscUnfollow
+a64-linux	GpArgs {NumArgs=0 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=0 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=1 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=1 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=2 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=2 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=3 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=3 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=4 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=4 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=5 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=5 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=6 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=6 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=7 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=7 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=8 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=8 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=9 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=9 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=10 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=10 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=11 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=11 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=12 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=12 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=13 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=13 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=14 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=14 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=15 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=15 PreserveFP=N}
+a64-linux	GpArgs {NumArgs=16 PreserveFP=Y}
+a64-linux	GpArgs {NumArgs=16 PreserveFP=N}
+a64-linux	GpRegs {NumRegs=2}
+a64-linux	GpRegs {NumRegs=3}
+a64-linux	GpRegs {NumRegs=4}
+a64-linux	GpRegs {NumRegs=5}
+a64-linux	GpRegs {NumRegs=6}
+a64-linux	GpRegs {NumRegs=7}
+a64-linux	GpRegs {NumRegs=8}
+a64-linux	GpRegs {NumRegs=9}
+a64-linux	GpRegs {NumRegs=10}
+a64-linux	GpRegs {NumRegs=11}
+a64-linux	GpRegs {NumRegs=12}
+a64-linux	GpRegs {NumRegs=13}
+a64-linux	GpRegs {NumRegs=14}
+a64-linux	GpRegs {NumRegs=15}
+a64-linux	GpRegs {NumRegs=16}
+a64-linux	GpRegs {NumRegs=17}
+a64-linux	GpRegs {NumRegs=18}
+a64-linux	GpRegs {NumRegs=19}
+a64-linux	GpRegs {NumRegs=20}
+a64-linux	GpRegs {NumRegs=21}
+a64-linux	GpRegs {NumRegs=22}
+a64-linux	GpRegs {NumRegs=23}
+a64-linux	GpRegs {NumRegs=24}
+a64-linux	GpRegs {NumRegs=25}
+a64-linux	GpRegs {NumRegs=26}
+a64-linux	GpRegs {NumRegs=27}
+a64-linux	GpRegs {NumRegs=28}
+a64-linux	GpRegs {NumRegs=29}
+a64-linux	GpRegs {NumRegs=30}
+a64-linux	GpRegs {NumRegs=31}
+a64-linux	GpRegs {NumRegs=32}
+a64-linux	GpRegs {NumRegs=33}
+a64-linux	GpRegs {NumRegs=34}
+a64-linux	GpRegs {NumRegs=35}
+a64-linux	GpRegs {NumRegs=36}
+a64-linux	GpRegs {NumRegs=37}
+a64-linux	GpRegs {NumRegs=38}
+a64-linux	GpRegs {NumRegs=39}
+a64-linux	GpRegs {NumRegs=40}
+a64-linux	GpRegs {NumRegs=41}
+a64-linux	GpRegs {NumRegs=42}
+a64-linux	GpRegs {NumRegs=43}
+a64-linux	GpRegs {NumRegs=44}
+a64-linux	GpRegs {NumRegs=45}
+a64-linux	GpRegs {NumRegs=46}
+a64-linux	GpRegs {NumRegs=47}
+a64-linux	GpRegs {NumRegs=48}
+a64-linux	GpRegs {NumRegs=49}
+a64-linux	GpRegs {NumRegs=50}
+a64-linux	GpRegs {NumRegs=51}
+a64-linux	GpRegs {NumRegs=52}
+a64-linux	GpRegs {NumRegs=53}
+a64-linux	GpRegs {NumRegs=54}
+a64-linux	GpRegs {NumRegs=55}
+a64-linux	GpRegs {NumRegs=56}
+a64-linux	GpRegs {NumRegs=57}
+a64-linux	GpRegs {NumRegs=58}
+a64-linux	GpRegs {NumRegs=59}
+a64-linux	GpRegs {NumRegs=60}
+a64-linux	GpRegs {NumRegs=61}
+a64-linux	GpRegs {NumRegs=62}
+a64-linux	GpRegs {NumRegs=63}
+a64-linux	Simd1
+a64-linux	Adr
+a64-linux	Branch1
+a64-linux	Invoke1
+a64-linux	Invoke2
+a64-linux	Invoke3
+a64-linux	JumpTable {Unknown Target}
+a64-linux	JumpTable {Annotated}
+a64-apple	GpArgs {NumArgs=0 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=0 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=1 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=1 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=2 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=2 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=3 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=3 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=4 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=4 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=5 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=5 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=6 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=6 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=7 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=7 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=8 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=8 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=9 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=9 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=10 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=10 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=11 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=11 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=12 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=12 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=13 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=13 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=14 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=14 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=15 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=15 PreserveFP=N}
+a64-apple	GpArgs {NumArgs=16 PreserveFP=Y}
+a64-apple	GpArgs {NumArgs=16 PreserveFP=N}
+a64-apple	GpRegs {NumRegs=2}
+a64-apple	GpRegs {NumRegs=3}
+a64-apple	GpRegs {NumRegs=4}
+a64-apple	GpRegs {NumRegs=5}
+a64-apple	GpRegs {NumRegs=6}
+a64-apple	GpRegs {NumRegs=7}
+a64-apple	GpRegs {NumRegs=8}
+a64-apple	GpRegs {NumRegs=9}
+a64-apple	GpRegs {NumRegs=10}
+a64-apple	GpRegs {NumRegs=11}
+a64-apple	GpRegs {NumRegs=12}
+a64-apple	GpRegs {NumRegs=13}
+a64-apple	GpRegs {NumRegs=14}
+a64-apple	GpRegs {NumRegs=15}
+a64-apple	GpRegs {NumRegs=16}
+a64-apple	GpRegs {NumRegs=17}
+a64-apple	GpRegs {NumRegs=18}
+a64-apple	GpRegs {NumRegs=19}
+a64-apple	GpRegs {NumRegs=20}
+a64-apple	GpRegs {NumRegs=21}
+a64-apple	GpRegs {NumRegs=22}
+a64-apple	GpRegs {NumRegs=23}
+a64-apple	GpRegs {NumRegs=24}
+a64-apple	GpRegs {NumRegs=25}
+a64-apple	GpRegs {NumRegs=26}
+a64-apple	GpRegs {NumRegs=27}
+a64-apple	GpRegs {NumRegs=28}
+a64-apple	GpRegs {NumRegs=29}
+a64-apple	GpRegs {NumRegs=30}
+a64-apple	GpRegs {NumRegs=31}
+a64-apple	GpRegs {NumRegs=32}
+a64-apple	GpRegs {NumRegs=33}
+a64-apple	GpRegs {NumRegs=34}
+a64-apple	GpRegs {NumRegs=35}
+a64-apple	GpRegs {NumRegs=36}
+a64-apple	GpRegs {NumRegs=37}
+a64-apple	GpRegs {NumRegs=38}
+a64-apple	GpRegs {NumRegs=39}
+a64-apple	GpRegs {NumRegs=40}
+a64-apple	GpRegs {NumRegs=41}
+a64-apple	GpRegs {NumRegs=42}
+a64-apple	GpRegs {NumRegs=43}
+a64-apple	GpRegs {NumRegs=44}
+a64-apple	GpRegs {NumRegs=45}
+a64-apple	GpRegs {NumRegs=46}
+a64-apple	GpRegs {NumRegs=47}
+a64-apple	GpRegs {NumRegs=48}
+a64-apple	GpRegs {NumRegs=49}
+a64-apple	GpRegs {NumRegs=50}
+a64-apple	GpRegs {NumRegs=51}
+a64-apple	GpRegs {NumRegs=52}
+a64-apple	GpRegs {NumRegs=53}
+a64-apple	GpRegs {NumRegs=54}
+a64-apple	GpRegs {NumRegs=55}
+a64-apple	GpRegs {NumRegs=56}
+a64-apple	GpRegs {NumRegs=57}
+a64-apple	GpRegs {NumRegs=58}
+a64-apple	GpRegs {NumRegs=59}
+a64-apple	GpRegs {NumRegs=60}
+a64-apple	GpRegs {NumRegs=61}
+a64-apple	GpRegs {NumRegs=62}
+a64-apple	GpRegs {NumRegs=63}
+a64-apple	Simd1
+a64-apple	Adr
+a64-apple	Branch1
+a64-apple	Invoke1
+a64-apple	Invoke2
+a64-apple	Invoke3
+a64-apple	JumpTable {Unknown Target}
+a64-apple	JumpTable {Annotated}
