@@ -347,6 +347,14 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Pendente: `RegGroup` (port: x86Mm=3, extra=4; upstream: kExtra=kX86_MM=3, kTile=4 e 4 grupos virtuais).
 - CI do RA: o linux-x64 com Dart stable (EPYC 9V45) abortou num GC; causa: `ujit_const_test` compilava com `x64Windows` funções chamadas por FFI num host SysV (ponteiro lido de RCX, stores em memória alheia). Corrigido para `cdecl`.
 
+### x86 de 32 bits, x87, `RegGroup`, anotação do RA e convenções de chamada (2026-11-28)
+- Testes de compiler do upstream comparados também em x86 de 32 bits (Linux e Windows): os logs vêm de um build MSVC x86 de 32 bits do upstream (`tool/upstream_compiler/build_win32.bat`, na máquina Windows) — os testes do upstream passam `size_t` a `FuncSignature::build<>()`, e um build de 64 bits gera outro layout de pilha; endereços de função achados ligando em duas bases de imagem. Retorno x87 portado (`fstp`/`fld` via slot temporário). **x86-linux 144/144, x86-win 144/144** idênticos; os testes x86 portados rodam também em hosts de 32 bits (Windows ia32: 142 + 4 pulados como no upstream).
+- `RegGroup` com os valores do upstream (kExtra=kX86_MM=3, kTile=4, grupos 10..15, `kMaxVirt`; `kNumVirtGroups` = 4): corrigiu MMX/x87/segmento num grupo 4 inexistente, MMX virtual no grupo GP do `X86Compiler` e alinhamento no grupo errado na convenção A64.
+- Anotação e log de debug do RA (`kRAAnnotate`, `kRADebugAll`: CFG, dominadores, inalcançável, liveness, live spans, bin packing, `<MOVE>/<SWAP>/<LOAD>/<SAVE>`) idênticos ao upstream em 145 testes x64 SysV e 104 A64; ids virtuais a partir de 256 e `[&nome]` para memória de registrador, como o upstream; `BaseBuilder.setLogger()`.
+- `FuncDetail`/`FuncFrame`/`CallConv` conferidos com o upstream (`tool/upstream_func`, `upstream_func_test`): 15 convenções × 7 ambientes × 23 assinaturas (com variádicas) × 3 frames, **3918 linhas idênticas**. Bugs do port corrigidos: retorno de inteiros de 8/16 bits sem promoção a int32/uint32, argumentos MMX sem registro no Win64/vectorcall, vetor indireto marcando GP como usado, máscara de preservados de 64 bits no light call (o frame salvava 62 vetores) e atributo "finalized" que o upstream não põe.
+- Suítes: nativo 20746, Rosetta 48019, Windows x64 54699, Windows ia32 3762.
+- Pendentes: dump direto do `FuncArgsContext` (hoje coberto pelos logs), debug do RA em Win64/x86.
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
