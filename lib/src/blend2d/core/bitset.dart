@@ -1596,7 +1596,15 @@ BLResult blBitSetAssignWords(
 
     // Trailing segment requires special handling, if it doesn't end on a
     // segment boundary.
-    if (wordIndex != wordIndexEnd) {
+    //
+    // Deviation: upstream tests `word_index != word_index_end`, which is also
+    // true when all words fit the leading segment and end before its
+    // boundary (`word_index` is then past `word_index_end`): it then copies
+    // `uint32_t(word_index_end - word_index)` (~4G) words and crashes
+    // (proven by running upstream: `assign_words(2, {0x80000000}, 1)` on a
+    // mutable dynamic BitSet segfaults). The port only adds a trailing
+    // segment when there are trailing words.
+    if (wordIndex < wordIndexEnd) {
       _initDenseSegment(dstBuf, dstSegment, wordIndex);
       final int o = _segDataOffset(dstSegment);
       for (int i = 0; i < wordIndexEnd - wordIndex; i++) {
@@ -4141,6 +4149,3 @@ abstract final class BitSetInternal {
   /// `get_impl()`.
   static BLBitSetImpl getImpl(BLObjectCore self) => _getImpl(self);
 }
-
-/// `SIZE_MAX` re-export for convenience (64-bit size model).
-const int blBitSetSizeMax = blSizeMax;

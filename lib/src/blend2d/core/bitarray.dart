@@ -329,7 +329,11 @@ BLResult _combineWordData(BitOperator bitOp, _BitData d, int bitIndex,
 
   int lastWordBits = ops.shiftToStart(w, bitShiftInv);
   if (bitShiftInv < bitCount) {
-    lastWordBits |= ops.shiftToEnd(wordData[wordOffset + i], bitShift);
+    // NOTE: Upstream can read one word past `word_data` here; the bits it
+    // contributes are always masked out below, so a missing word reads as 0.
+    final int k = wordOffset + i;
+    lastWordBits |=
+        ops.shiftToEnd(k < wordData.length ? wordData[k] : 0, bitShift);
   }
 
   dst[wordIndex + i] = bitOp.opMasked(
@@ -553,12 +557,16 @@ bool blBitArrayHasBitsInRange(BLObjectCore self, int startBit, int endBit) {
     if (d.data[i] != 0) return true;
   }
 
-  // NOTE: `non_zero_start_mask(0)` is `0xFFFFFFFF >> 32` upstream, which x86
-  // evaluates as no shift (all ones) and AArch64 as 0 (`lsr` by 32); the
-  // port computes 0 (`end_word` is then outside of the range anyway).
-  final int endBits = end & _kBitMask;
-  final int endMask = endBits == 0 ? 0 : ops.nonZeroStartMask(endBits);
-  return (d.data[endWord] & endMask) != 0;
+  // NOTE: When `end` is aligned to a word, upstream computes
+  // `non_zero_start_mask(0)`, which is all ones (see bitops.dart), and reads
+  // the word at `end_word`, which is outside of the BitArray: the info word
+  // of the detail in SSO mode (so a 96-bit SSO BitArray reports bits in
+  // [0, 96) even if all are zero) or stale words of the impl. The port reads
+  // the same words; a word past the impl's capacity (heap memory upstream)
+  // reads as zero.
+  final int endMask = ops.nonZeroStartMask(end & _kBitMask);
+  final int endWordBits = endWord < d.data.length ? d.data[endWord] : 0;
+  return (endWordBits & endMask) != 0;
 }
 
 // bl::BitArray - API - Testing
@@ -794,7 +802,12 @@ BLResult blBitArrayReserve(BLObjectCore self, int nBits) {
     d = _BitData(selfImpl.words, selfImpl.size);
   }
 
-  final int implSize = _implSizeFromWordCapacity(_wordCountFromBitCount(nBits));
+  // Deviation: a shared (immutable) dynamic BitArray always takes this path,
+  // even when `nBits < size`; upstream then allocates `nBits` bits and copies
+  // `size` bits into them (a heap overflow, proven by running upstream with
+  // libgmalloc). The port allocates at least `size` bits in that case.
+  final int implSize = _implSizeFromWordCapacity(
+      _wordCountFromBitCount(nBits < d.size ? d.size : nBits));
   final BLObjectCore newO = BLObjectCore();
   final BLResult r = _initDynamic(newO, implSize, d.size);
   if (r != BLResultCode.kSuccess) return r;
@@ -1197,6 +1210,3 @@ final class BLBitArray extends BLObjectCore {
   @override
   int get hashCode => Object.hash(size, cardinality);
 }
-
-/// `BLBitArray::size_t` helper used by tests: `SIZE_MAX` of the size model.
-const int blBitArraySizeMax = blSizeMax;

@@ -41,6 +41,8 @@ export 'src/blend2d/core/path.dart'
         blPathStrokeToSink;
 export 'src/blend2d/core/api.dart';
 export 'src/blend2d/core/array.dart' hide ArrayInternal;
+export 'src/blend2d/core/bitarray.dart' hide bitArrayOps;
+export 'src/blend2d/core/bitset.dart' hide BitSetInternal, bitSetOps;
 export 'src/blend2d/core/format.dart' hide FormatInternal;
 export 'src/blend2d/core/geometry_int.dart';
 export 'src/blend2d/core/image.dart' hide ImageInternal;

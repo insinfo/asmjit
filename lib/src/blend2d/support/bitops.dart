@@ -145,10 +145,16 @@ final class ParametrizedBitOps {
 
   int _shr(int x, int y) => _is32 ? (x & 0xFFFFFFFF) >>> y : x >>> y;
 
-  int _lsbMask(int n) => _is32 ? 0xFFFFFFFF >>> (32 - n) : -1 >>> (64 - n);
+  // Shift counts are masked to the word size like x86/AArch64 shifts by a
+  // register do: upstream computes masks of 0 bits (`n == 0`, a shift by the
+  // full width - UB in C++) in a few places, which then give all ones on both
+  // architectures (verified by running upstream).
+  int _lsbMask(int n) =>
+      _is32 ? 0xFFFFFFFF >>> ((32 - n) & 31) : -1 >>> ((64 - n) & 63);
 
-  int _msbMask(int n) =>
-      _is32 ? (((0x80000000 << 32) >> (n - 1)) >>> 32) : (1 << 63) >> (n - 1);
+  int _msbMask(int n) => _is32
+      ? (((0x80000000 << 32) >> ((n - 1) & 31)) >>> 32)
+      : (1 << 63) >> ((n - 1) & 63);
 
   bool hasBit(int x, int index) => isLSB
       ? ((_shr(x, index)) & 0x1) != 0
