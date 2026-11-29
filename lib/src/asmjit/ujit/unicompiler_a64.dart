@@ -2188,9 +2188,12 @@ mixin UniCompilerA64 on UniCompilerBase {
         if (b is Imm) {
           // Deviation from upstream, which computes the mask as the 32-bit
           // `1u << bit_index`; running upstream with bt_nz(a, Imm(40))
-          // emits `tst x0, 256` (bit 8).
+          // emits `tst x0, 256` (bit 8), and an index outside 0..31 is an
+          // undefined shift in C++ (bt_nz(a, Imm(-1)) emits `tst x0,
+          // 2147483648`, Imm(4096) `tst x0, 1`). The port takes the index
+          // modulo the register width, like x86 `bt`.
           op = UniOpCond.test;
-          b = Imm(1 << b.value);
+          b = Imm(1 << (b.value & (width - 1)));
         }
       default:
         break;

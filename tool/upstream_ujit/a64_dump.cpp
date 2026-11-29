@@ -67,6 +67,47 @@ public:
   }
 };
 
+struct CondInfo { const char* name; UniOpCond op; CondCode cond; };
+
+// The condition helpers of unicondition.h.
+static const CondInfo cond_table[] = {
+  { "and_z", UniOpCond::kAssignAnd, CondCode::kZero },
+  { "and_nz", UniOpCond::kAssignAnd, CondCode::kNotZero },
+  { "or_z", UniOpCond::kAssignOr, CondCode::kZero },
+  { "or_nz", UniOpCond::kAssignOr, CondCode::kNotZero },
+  { "xor_z", UniOpCond::kAssignXor, CondCode::kZero },
+  { "xor_nz", UniOpCond::kAssignXor, CondCode::kNotZero },
+  { "add_z", UniOpCond::kAssignAdd, CondCode::kZero },
+  { "add_nz", UniOpCond::kAssignAdd, CondCode::kNotZero },
+  { "add_c", UniOpCond::kAssignAdd, CondCode::kCarry },
+  { "add_nc", UniOpCond::kAssignAdd, CondCode::kNotCarry },
+  { "add_s", UniOpCond::kAssignAdd, CondCode::kSign },
+  { "add_ns", UniOpCond::kAssignAdd, CondCode::kNotSign },
+  { "sub_z", UniOpCond::kAssignSub, CondCode::kZero },
+  { "sub_nz", UniOpCond::kAssignSub, CondCode::kNotZero },
+  { "sub_c", UniOpCond::kAssignSub, CondCode::kUnsignedLT },
+  { "sub_nc", UniOpCond::kAssignSub, CondCode::kUnsignedGE },
+  { "sub_s", UniOpCond::kAssignSub, CondCode::kSign },
+  { "sub_ns", UniOpCond::kAssignSub, CondCode::kNotSign },
+  { "sub_ugt", UniOpCond::kAssignSub, CondCode::kUnsignedGT },
+  { "shr_z", UniOpCond::kAssignShr, CondCode::kZero },
+  { "shr_nz", UniOpCond::kAssignShr, CondCode::kNotZero },
+  { "cmp_eq", UniOpCond::kCompare, CondCode::kEqual },
+  { "cmp_ne", UniOpCond::kCompare, CondCode::kNotEqual },
+  { "scmp_lt", UniOpCond::kCompare, CondCode::kSignedLT },
+  { "scmp_le", UniOpCond::kCompare, CondCode::kSignedLE },
+  { "scmp_gt", UniOpCond::kCompare, CondCode::kSignedGT },
+  { "scmp_ge", UniOpCond::kCompare, CondCode::kSignedGE },
+  { "ucmp_lt", UniOpCond::kCompare, CondCode::kUnsignedLT },
+  { "ucmp_le", UniOpCond::kCompare, CondCode::kUnsignedLE },
+  { "ucmp_gt", UniOpCond::kCompare, CondCode::kUnsignedGT },
+  { "ucmp_ge", UniOpCond::kCompare, CondCode::kUnsignedGE },
+  { "test_z", UniOpCond::kTest, CondCode::kZero },
+  { "test_nz", UniOpCond::kTest, CondCode::kNotZero },
+  { "bt_z", UniOpCond::kBitTest, CondCode::kBTZero },
+  { "bt_nz", UniOpCond::kBitTest, CondCode::kBTNotZero },
+};
+
 struct Ctx {
   UniCompiler* uc;
   a64::Compiler* cc;
@@ -129,13 +170,22 @@ static bool run_case(const char* group, const std::string& op_name, const std::s
   ctx.z = cc.new_gp64("z");
   ctx.w = cc.new_gp32("w");
 
+  // `<emit operands>|<condition operands>` for CMOV, SELECT and JIF.
   std::vector<Operand> o;
+  std::vector<Operand> co;
   size_t pos = 0;
+  bool in_cond = false;
   while (pos <= ops.size()) {
-    size_t e = ops.find(',', pos);
+    size_t e = ops.find_first_of(",|", pos);
     if (e == std::string::npos) e = ops.size();
-    o.push_back(parse_operand(ctx, ops.substr(pos, e - pos)));
+    (in_cond ? co : o).push_back(parse_operand(ctx, ops.substr(pos, e - pos)));
+    if (e < ops.size() && ops[e] == '|') in_cond = true;
     pos = e + 1;
+  }
+
+  const CondInfo* ci = nullptr;
+  for (const CondInfo& c : cond_table) {
+    if (op_name == c.name) ci = &c;
   }
 
   BaseNode* first = cc.cursor();
@@ -167,6 +217,9 @@ static bool run_case(const char* group, const std::string& op_name, const std::s
     uc.emit_mr(UniOpMR(id), o[0].as<Mem>(), o[1].as<Gp>());
   else if (strcmp(group, "M") == 0 && (id = find_op(names_UniOpM, op_name)) >= 0)
     uc.emit_m(UniOpM(id), o[0].as<Mem>());
+  else if (strcmp(group, "CMOV") == 0 && ci) { id = 0; uc.emit_cmov(o[0].as<Gp>(), o[1], UniCondition(ci->op, ci->cond, co[0], co[1])); }
+  else if (strcmp(group, "SELECT") == 0 && ci) { id = 0; uc.emit_select(o[0].as<Gp>(), o[1], o[2], UniCondition(ci->op, ci->cond, co[0], co[1])); }
+  else if (strcmp(group, "JIF") == 0 && ci) { id = 0; Label L = cc.new_label(); uc.emit_j_if(L, UniCondition(ci->op, ci->cond, co[0], co[1])); cc.bind(L); }
   else if (strcmp(group, "ADDSU8") == 0) { id = 0; uc.adds_u8(o[0].as<Gp>(), o[1].as<Gp>(), o[2].as<Gp>()); }
   else if (strcmp(group, "INVU8") == 0) { id = 0; uc.inv_u8(o[0].as<Gp>(), o[1].as<Gp>()); }
   else if (strcmp(group, "DIV255U32") == 0) { id = 0; uc.div_255_u32(o[0].as<Gp>(), o[1].as<Gp>()); }

@@ -202,8 +202,57 @@ List<String> _cases() {
   for (final m in ['m0', 'm16', 'mi0', 'mi3']) {
     out.add('LEA - X,$m 0');
   }
+  for (final c in _conditions.keys) {
+    for (final b in ['Z', '#0', '#1', '#3', '#40', '#-1', '#4096', '#65535']) {
+      out.add('CMOV $c X,Y|X,$b 0');
+      out.add('CMOV $c X,m16|Y,$b 0');
+      out.add('SELECT $c X,Y,Z|X,$b 0');
+      out.add('SELECT $c X,Y,#5|Z,$b 0');
+      out.add('SELECT $c X,#0,Y|Z,$b 0');
+      out.add('JIF $c X|Y,$b 0');
+    }
+  }
   return out;
 }
+
+/// The condition helpers of unicondition.h.
+final Map<String, UniCondition Function(Operand, Operand)> _conditions = {
+  'and_z': UniCondition.and_z,
+  'and_nz': UniCondition.and_nz,
+  'or_z': UniCondition.or_z,
+  'or_nz': UniCondition.or_nz,
+  'xor_z': UniCondition.xor_z,
+  'xor_nz': UniCondition.xor_nz,
+  'add_z': UniCondition.add_z,
+  'add_nz': UniCondition.add_nz,
+  'add_c': UniCondition.add_c,
+  'add_nc': UniCondition.add_nc,
+  'add_s': UniCondition.add_s,
+  'add_ns': UniCondition.add_ns,
+  'sub_z': UniCondition.sub_z,
+  'sub_nz': UniCondition.sub_nz,
+  'sub_c': UniCondition.sub_c,
+  'sub_nc': UniCondition.sub_nc,
+  'sub_s': UniCondition.sub_s,
+  'sub_ns': UniCondition.sub_ns,
+  'sub_ugt': UniCondition.sub_ugt,
+  'shr_z': UniCondition.shr_z,
+  'shr_nz': UniCondition.shr_nz,
+  'cmp_eq': UniCondition.cmp_eq,
+  'cmp_ne': UniCondition.cmp_ne,
+  'scmp_lt': UniCondition.scmp_lt,
+  'scmp_le': UniCondition.scmp_le,
+  'scmp_gt': UniCondition.scmp_gt,
+  'scmp_ge': UniCondition.scmp_ge,
+  'ucmp_lt': UniCondition.ucmp_lt,
+  'ucmp_le': UniCondition.ucmp_le,
+  'ucmp_gt': UniCondition.ucmp_gt,
+  'ucmp_ge': UniCondition.ucmp_ge,
+  'test_z': UniCondition.test_z,
+  'test_nz': UniCondition.test_nz,
+  'bt_z': UniCondition.bt_z,
+  'bt_nz': UniCondition.bt_nz,
+};
 
 class _Errors implements ErrorHandler {
   final StringBuffer sb = StringBuffer();
@@ -269,7 +318,11 @@ String _runCase(String group, String opName, String ops, int imm) {
     throw ArgumentError('unknown operand $t');
   }
 
-  final o = ops.split(',').map(parse).toList();
+  // `<emit operands>|<condition operands>` for CMOV, SELECT and JIF.
+  final parts = ops.split('|');
+  final o = parts[0].split(',').map(parse).toList();
+  final co = parts.length > 1 ? parts[1].split(',').map(parse).toList() : [];
+  UniCondition cond() => _conditions[opName]!(co[0], co[1]);
   try {
     switch (group) {
       case 'VV':
@@ -303,6 +356,14 @@ String _runCase(String group, String opName, String ops, int imm) {
         uc.emitMR(_byNorm(UniOpMR.values, opName), o[0], o[1]);
       case 'M':
         uc.emitM(_byNorm(UniOpM.values, opName), o[0]);
+      case 'CMOV':
+        uc.emitCmov(o[0] as BaseReg, o[1], cond());
+      case 'SELECT':
+        uc.emitSelect(o[0] as BaseReg, o[1], o[2], cond());
+      case 'JIF':
+        final l = cc.newLabel();
+        uc.emitJIf(l, cond());
+        cc.bind(l);
       // Public wrappers of the GP helpers (`adds_u8()`...), called
       // dynamically: an unwired helper prints a NoSuchMethodError.
       case 'ADDSU8':
