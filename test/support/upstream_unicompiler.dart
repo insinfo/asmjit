@@ -83,10 +83,15 @@ final class JitContext {
   /// port's addition: no local machine has AVX-512).
   final bool execute;
 
-  JitContext(this.features, {this.execute = true});
+  /// The environment of a context that does not execute (x64 SysV by
+  /// default).
+  final Environment? env;
+
+  JitContext(this.features, {this.execute = true, this.env});
 
   void prepare() {
-    code = CodeHolder(env: execute ? rt.environment : Environment.x64SysV());
+    code = CodeHolder(
+        env: execute ? rt.environment : (env ?? Environment.x64SysV()));
     logger.clear();
     code.setLogger(logger);
     _isA64 = code.env.arch == Arch.aarch64;
