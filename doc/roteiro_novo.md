@@ -298,6 +298,13 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 
 - CI `46199380212`: linux-x64 em Intel Xeon 6975P-C e Xeon 8573C (AVX-512): execução com 32 registradores (`x86_avx512_regs_test`, 128/256/512 bits e Compiler) e os perfis AVX-512 de `upstream_unicompiler_simd_avx512_test` rodaram sem skip e passaram. Único erro: linux-ia32 no `asmtk_test`, que montava código x64 no ambiente do host (x86 de 32 bits) — antes codificado em silêncio, agora `InvalidRexPrefix` como no upstream; o teste passou a usar `Environment.x64SysV()` (só codifica) e roda em qualquer host.
 
+### asmtk portado fielmente (2026-11-28)
+- `lib/src/asmtk/` (`asmtokenizer.dart`, `asmparser.dart`, `parserutils.dart`, `strtod.dart`) é port linha a linha do asmtk: tokenizer completo, `AsmParser` x86/x64 (registradores, tamanhos, memória com `abs`/`rel` e segmentos, prefixos, `short`/`long`, `{k}{z}`, broadcast, `{sae}`/`{rn-sae}`, `.align/.db/.dw/.dd/.dq`, aliases, labels globais e locais, handler de símbolos desconhecidos, erros do upstream) e emissão pelo caminho genérico (`InstAPI.stringToInstId` + `validate` + `emit`). `lib/asmtk.dart` só usa a API pública do asmjit.
+- Para isso: labels com tipos (anônimo/local/global/externo) e pais como o upstream (`labelIdByName`, `formatLabel` com `parent.local`), `InstAPI.stringToInstId()` x86 com aliases (gerado), `X86Rip`/`rip`, `NoneOperand` no encoder.
+- Validação contra o asmtk compilado (`tool/upstream_asmtk/build.sh`, dados por `tool/gen_asmtk_goldens.dart`): bytes/erro de **35269 textos x64 e 16692 x86** (todos os logs do Formatter + 392 casos de borda) idênticos; os 850 casos do `asmtk_test_x86parser`, `asmtk_test_x86handler` e uma sessão do `asmtk_test_x86cmd` idênticos.
+- Bug do upstream provado: `parse_command()` não inicializa `Operand_ operands[6]`; `insb/outsb...` sem operandos validam lixo de pilha (`outsb` → `InvalidState`); no port os operandos começam vazios (`InvalidInstruction`).
+- Pendências: ordem numérica do `AsmJitError` diferente do upstream; `stringToInstId` para AArch64 (o asmtk do upstream só faz x86).
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
