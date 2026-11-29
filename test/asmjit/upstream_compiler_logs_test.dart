@@ -45,7 +45,7 @@ final _environments = <String, Environment>{
       objectFormat: ObjectFormat.jit),
   'a64-apple': const Environment(
       arch: Arch.aarch64,
-      platform: TargetPlatform.macos,
+      platform: TargetPlatform.osx,
       platformABI: PlatformABI.darwin,
       objectFormat: ObjectFormat.jit),
 };

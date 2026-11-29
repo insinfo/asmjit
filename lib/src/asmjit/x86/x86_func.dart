@@ -36,7 +36,7 @@ class X86FuncInternal {
     const int kZsi = 6; // Gp::kIdSi
     const int kZdi = 7; // Gp::kIdDi
 
-    bool winAbi = env.platform == TargetPlatform.windows;
+    bool winAbi = env.isPlatformWindows || env.isMsvcAbi;
 
     cc.setArch(env.arch);
     cc.setSaveRestoreRegSize(RegGroup.vec, 16);

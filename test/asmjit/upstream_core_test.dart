@@ -401,6 +401,66 @@ List<String> _codeHolderA64() {
   return out;
 }
 
+/// The `environment` case: [Arch] helpers, `stack_alignment()` of every
+/// platform and the [ArchTraits] of the architectures upstream has traits
+/// for (and two it has none for).
+List<String> _environment() {
+  int b(bool v) => v ? 1 : 0;
+  final out = <String>[];
+  for (var a = 0; a <= Arch.maxValue.value; a++) {
+    final arch = Arch.fromValue(a);
+    // 14 is not an architecture (between kThumb_BE and kMIPS32_BE).
+    if (arch == Arch.unknown && a != 0) {
+      out.add('arch $a skipped');
+      out.add('');
+      continue;
+    }
+    final env = Environment(arch: arch);
+    out.add('arch $a 32=${b(env.is32Bit)} 64=${b(env.is64Bit)} '
+        'le=${b(env.isLittleEndian)} be=${b(env.isBigEndian)} '
+        'x86=${b(env.isX86Family)} arm=${b(env.isArmFamily)} '
+        'a32=${b(env.isAArch32Family)} a64=${b(env.isAArch64Family)} '
+        'mips=${b(env.isMipsFamily)} riscv=${b(env.isRiscvFamily)} '
+        'thumb=${b(env.isArchThumb)} reg=${env.registerSize} '
+        'valid=${b(Environment.isValidArch(arch))}');
+    out.add([
+      for (final p in TargetPlatform.values)
+        Environment(arch: arch, platform: p).stackAlignment
+    ].join());
+  }
+
+  for (final arch in [
+    Arch.x86,
+    Arch.x64,
+    Arch.aarch64,
+    Arch.arm,
+    Arch.riscv64
+  ]) {
+    final t = ArchTraits.forArch(arch);
+    final hints = [
+      for (final g in [
+        RegGroup.gp,
+        RegGroup.vec,
+        RegGroup.mask,
+        RegGroup.extra
+      ])
+        t.instFeatureHints(g)
+    ].join(',');
+    out.add('traits ${arch.value} sp=${t.spRegId} fp=${t.fpRegId} '
+        'lr=${t.linkRegId} pc=${t.pcRegId} hw=${t.hwStackAlignment} '
+        'min=${t.minStackOffset} max=${t.maxStackOffset} '
+        'types=${t.supportedRegTypes.toRadixString(16).padLeft(8, '0').toUpperCase()} '
+        'hints=$hints link=${b(t.hasLinkReg)}');
+    final types = <int>[];
+    for (var i = 0; i < 32; i++) {
+      final typeId = TypeId.values.where((id) => id.value == 32 + i);
+      types.add(typeId.isEmpty ? 0 : t.typeIdToRegType(typeId.first).value);
+    }
+    out.add('type_to_reg ${types.join(' ')}');
+  }
+  return out;
+}
+
 void main() {
   test('error values and error_as_string()', () {
     final lines = _cases['errors']!;
@@ -519,6 +579,14 @@ void main() {
         expect(id, InstAPI.kIdNone, reason: name);
       }
     }
+  });
+
+  test('Environment and ArchTraits', () {
+    final expected = [..._cases['environment']!];
+    // The port has no Arch of value 14 (not an upstream architecture).
+    final i = expected.indexWhere((l) => l.startsWith('arch 14 '));
+    expected.replaceRange(i, i + 2, ['arch 14 skipped', '']);
+    expect(_environment(), expected);
   });
 
   group('CodeHolder', () {

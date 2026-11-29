@@ -43,7 +43,7 @@ class A64FuncInternal {
 
   static AsmJitError initCallConv(CallConv cc, CallConvId id, Environment env) {
     cc.setArch(env.arch);
-    cc.setStrategy(env.platform == TargetPlatform.macos
+    cc.setStrategy(env.isDarwinAbi
         ? CallConvStrategy.aarch64Apple
         : CallConvStrategy.defaultStrategy);
 

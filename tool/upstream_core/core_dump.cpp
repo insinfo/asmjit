@@ -296,6 +296,44 @@ static void dump_builder_const_pool(Arch arch, const char* name) {
 }
 
 // ============================================================================
+// Environment and ArchTraits
+// ============================================================================
+
+static void dump_environment() {
+  printf("=== environment\n");
+  for (uint32_t a = 0; a <= uint32_t(Arch::kMaxValue); a++) {
+    Arch arch = Arch(a);
+    Environment env(arch);
+    printf("arch %u 32=%d 64=%d le=%d be=%d x86=%d arm=%d a32=%d a64=%d mips=%d riscv=%d thumb=%d reg=%u valid=%d\n",
+           a, env.is_32bit(), env.is_64bit(), env.is_little_endian(), env.is_big_endian(),
+           env.is_family_x86(), env.is_family_arm(), env.is_family_aarch32(), env.is_family_aarch64(),
+           env.is_family_mips(), env.is_family_riscv(), env.is_arch_thumb(), env.register_size(),
+           Environment::is_valid_arch(arch));
+    for (uint32_t p = 0; p <= uint32_t(Platform::kMaxValue); p++) {
+      Environment e(arch, SubArch::kUnknown, Vendor::kUnknown, Platform(p));
+      printf("%u", e.stack_alignment());
+    }
+    printf("\n");
+  }
+
+  const Arch arches[] = { Arch::kX86, Arch::kX64, Arch::kAArch64, Arch::kARM, Arch::kRISCV64 };
+  for (Arch arch : arches) {
+    const ArchTraits& t = ArchTraits::by_arch(arch);
+    printf("traits %u sp=%u fp=%u lr=%u pc=%u hw=%u min=%u max=%u types=%08X hints=%u,%u,%u,%u link=%d\n",
+           uint32_t(arch), t.sp_reg_id(), t.fp_reg_id(), t.link_reg_id(), t.pc_reg_id(),
+           t.hw_stack_alignment(), t.min_stack_offset(), t.max_stack_offset(), t._supported_reg_types,
+           uint32_t(t.inst_feature_hints(RegGroup::kGp)), uint32_t(t.inst_feature_hints(RegGroup::kVec)),
+           uint32_t(t.inst_feature_hints(RegGroup::kMask)), uint32_t(t.inst_feature_hints(RegGroup::kExtra)),
+           t.has_link_reg());
+    printf("type_to_reg");
+    for (uint32_t i = 0; i < 32; i++) {
+      printf(" %u", uint32_t(t._type_id_to_reg_type[i]));
+    }
+    printf("\n");
+  }
+}
+
+// ============================================================================
 // AArch64 instruction names
 // ============================================================================
 
@@ -549,6 +587,7 @@ int main(int argc, char** argv) {
   else if (!strcmp(c, "builder_const_pool_x64")) dump_builder_const_pool<x86::Builder>(Arch::kX64, "x64");
   else if (!strcmp(c, "builder_const_pool_a64")) dump_builder_const_pool<a64::Builder>(Arch::kAArch64, "a64");
   else if (!strcmp(c, "a64_names")) dump_a64_names();
+  else if (!strcmp(c, "environment")) dump_environment();
   else if (!strcmp(c, "codeholder_x64")) dump_code_holder_x64();
   else if (!strcmp(c, "codeholder_addrtab_far")) dump_code_holder_addrtab(0x7FFF00000000ull);
   else if (!strcmp(c, "codeholder_addrtab_near")) dump_code_holder_addrtab(0x100000000000ull);

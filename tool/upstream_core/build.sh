@@ -24,7 +24,7 @@ clang++ -std=c++17 -O1 -DASMJIT_STATIC -I"$SRC" \
   "$HERE/core_dump.cpp" "$OUT/lib/libasmjit.a" -o "$OUT/core_dump"
 : > test/data/upstream_core.txt
 for c in errors imm a64_builder_doubles constpool builder_const_pool_x64 \
-         builder_const_pool_a64 a64_names codeholder_x64 \
+         builder_const_pool_a64 a64_names environment codeholder_x64 \
          codeholder_addrtab_far codeholder_addrtab_near codeholder_order \
          codeholder_a64; do
   "$OUT/core_dump" $c >> test/data/upstream_core.txt

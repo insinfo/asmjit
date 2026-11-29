@@ -1,43 +1,44 @@
 /// AsmJit Environment
 ///
 /// Represents the target environment for code generation.
-/// Ported from asmjit/core/environment.h
+/// Ported from asmjit/core/environment.h / environment.cpp.
+library;
 
 import 'dart:io' show Platform;
 import 'dart:typed_data' show Endian;
 
 import 'arch.dart';
 
-/// Represents the execution environment for code generation.
+/// The environment of the code generated (`Environment`): the
+/// architecture, sub-architecture, vendor, platform, ABI, object format
+/// and floating point ABI, with the `is_*()` helpers of upstream.
 ///
-/// This class encapsulates all platform-specific information needed
-/// for proper code generation, including architecture, ABI, and
-/// operating system details.
+/// The endianness comes from [arch] as upstream (`is_little_endian()`).
 class Environment {
-  /// Target architecture.
+  /// Target architecture (`arch()`).
   final Arch arch;
 
-  /// Sub-architecture.
+  /// Sub-architecture (`sub_arch()`).
   final SubArch subArch;
 
-  /// CPU vendor.
+  /// Vendor (`vendor()`).
   final Vendor vendor;
 
-  /// Target platform.
+  /// Target platform (`platform()`).
   final TargetPlatform platform;
 
-  /// Platform ABI.
+  /// Platform ABI (`platform_abi()`).
   final PlatformABI platformABI;
 
-  /// Object format.
+  /// Object format (`object_format()`).
   final ObjectFormat objectFormat;
 
-  /// Float ABI.
+  /// Float ABI (`float_abi()`).
   final FloatABI floatABI;
 
-  /// Byte order (endianness).
-  final Endian endian;
-
+  /// Creates an environment (`Environment(arch, sub_arch, vendor, platform,
+  /// platform_abi, object_format, float_abi)`); everything but [arch]
+  /// defaults to unknown (hard float), as upstream.
   const Environment({
     required this.arch,
     this.subArch = SubArch.unknown,
@@ -46,10 +47,10 @@ class Environment {
     this.platformABI = PlatformABI.unknown,
     this.objectFormat = ObjectFormat.unknown,
     this.floatABI = FloatABI.hardFloat,
-    this.endian = Endian.little,
   });
 
-  /// Creates an environment for the host system.
+  /// The environment of the host (`Environment::host()`): the host
+  /// architecture, platform and ABI, unknown object format.
   factory Environment.host() {
     return Environment(
       arch: Arch.host,
@@ -57,22 +58,18 @@ class Environment {
       vendor: Vendor.host,
       platform: TargetPlatform.host,
       platformABI: PlatformABI.host,
-      objectFormat: ObjectFormat.jit, // We're doing JIT
+      objectFormat: ObjectFormat.unknown,
       floatABI: FloatABI.host,
-      endian: Endian.host,
     );
   }
 
-  /// Creates an x64 environment with SysV ABI (Linux/macOS).
+  /// An x64 environment with the SysV ABI (port convenience: upstream
+  /// `Environment(Arch::kX64)` for JIT code; SysV as it is not Windows).
   factory Environment.x64SysV() {
-    return const Environment(
-      arch: Arch.x64,
-      platformABI: PlatformABI.sysv,
-      objectFormat: ObjectFormat.jit,
-    );
+    return const Environment(arch: Arch.x64, objectFormat: ObjectFormat.jit);
   }
 
-  /// Creates an x64 environment with Windows ABI.
+  /// An x64 environment with the Windows ABI (port convenience).
   factory Environment.x64Windows() {
     return const Environment(
       arch: Arch.x64,
@@ -82,15 +79,12 @@ class Environment {
     );
   }
 
-  /// Creates an x86 environment (32-bit).
+  /// A 32-bit x86 environment (port convenience).
   factory Environment.x86() {
-    return const Environment(
-      arch: Arch.x86,
-      objectFormat: ObjectFormat.jit,
-    );
+    return const Environment(arch: Arch.x86, objectFormat: ObjectFormat.jit);
   }
 
-  /// Creates an AArch64 environment.
+  /// An AArch64 environment with the ABI of the host (port convenience).
   factory Environment.aarch64() {
     return Environment(
       arch: Arch.aarch64,
@@ -99,57 +93,158 @@ class Environment {
     );
   }
 
-  /// Whether the environment is empty (uninitialized).
-  bool get isEmpty => arch == Arch.unknown;
+  /// Tests whether the environment is empty, all fields zero (`is_empty()`).
+  bool get isEmpty =>
+      arch == Arch.unknown &&
+      subArch == SubArch.unknown &&
+      vendor == Vendor.unknown &&
+      platform == TargetPlatform.unknown &&
+      platformABI == PlatformABI.unknown &&
+      objectFormat == ObjectFormat.unknown &&
+      floatABI == FloatABI.hardFloat;
 
-  /// Whether the environment is initialized.
+  /// Tests whether the environment is initialized, which means it must have
+  /// a valid architecture (`is_initialized()`).
   bool get isInitialized => arch != Arch.unknown;
 
-  /// Whether this is a 32-bit environment.
+  /// `is_arch_x86()`.
+  bool get isArchX86 => arch == Arch.x86;
+
+  /// `is_arch_x64()`.
+  bool get isArchX64 => arch == Arch.x64;
+
+  /// `is_arch_arm()`.
+  bool get isArchArm => arch.isArm;
+
+  /// `is_arch_thumb()`.
+  bool get isArchThumb => arch.isThumb;
+
+  /// `is_arch_aarch64()`.
+  bool get isArchAArch64 => arch.isAArch64;
+
+  /// `is_arch_mips32()`.
+  bool get isArchMips32 => arch.isMips32;
+
+  /// `is_arch_mips64()`.
+  bool get isArchMips64 => arch.isMips64;
+
+  /// `is_arch_riscv32()`.
+  bool get isArchRiscv32 => arch == Arch.riscv32;
+
+  /// `is_arch_riscv64()`.
+  bool get isArchRiscv64 => arch == Arch.riscv64;
+
+  /// Whether the architecture is 32-bit (`is_32bit()`).
   bool get is32Bit => arch.is32Bit;
 
-  /// Whether this is a 64-bit environment.
+  /// Whether the architecture is 64-bit (`is_64bit()`).
   bool get is64Bit => arch.is64Bit;
 
-  /// Architecture family.
-  ArchFamily get archFamily => arch.family;
+  /// `is_little_endian()`.
+  bool get isLittleEndian => arch.isLittleEndian;
 
-  /// Returns whether [arch] is valid.
-  static bool isValidArch(Arch arch) => arch != Arch.unknown;
+  /// `is_big_endian()`.
+  bool get isBigEndian => arch.isBigEndian;
 
-  /// Whether this is an x86 family environment.
+  /// The byte order of [arch].
+  Endian get endian => isBigEndian ? Endian.big : Endian.little;
+
+  /// `is_family_x86()`.
   bool get isX86Family => arch.isX86Family;
 
-  /// Whether this is an ARM family environment.
+  /// `is_family_arm()`.
   bool get isArmFamily => arch.isArmFamily;
 
-  /// Whether this is a big-endian environment.
-  bool get isBigEndian => endian == Endian.big;
+  /// `is_family_aarch32()`.
+  bool get isAArch32Family => arch.isAArch32Family;
 
-  /// Whether this is a little-endian environment.
-  bool get isLittleEndian => endian == Endian.little;
+  /// `is_family_aarch64()`.
+  bool get isAArch64Family => arch.isAArch64Family;
 
-  /// Returns the register size for this environment.
+  /// `is_family_mips()`.
+  bool get isMipsFamily => arch.isMipsFamily;
+
+  /// `is_family_riscv()`.
+  bool get isRiscvFamily => arch.isRiscvFamily;
+
+  /// Architecture family (port-only).
+  ArchFamily get archFamily => arch.family;
+
+  /// `is_platform_windows()`.
+  bool get isPlatformWindows => platform == TargetPlatform.windows;
+
+  /// `is_platform_linux()`.
+  bool get isPlatformLinux => platform == TargetPlatform.linux;
+
+  /// `is_platform_hurd()`.
+  bool get isPlatformHurd => platform == TargetPlatform.hurd;
+
+  /// `is_platform_haiku()`.
+  bool get isPlatformHaiku => platform == TargetPlatform.haiku;
+
+  /// `is_platform_bsd()`.
+  bool get isPlatformBsd => platform.isBsd;
+
+  /// `is_platform_apple()`.
+  bool get isPlatformApple => platform.isApple;
+
+  /// `is_msvc_abi()`.
+  bool get isMsvcAbi => platformABI == PlatformABI.msvc;
+
+  /// `is_gnu_abi()`.
+  bool get isGnuAbi => platformABI == PlatformABI.gnu;
+
+  /// `is_darwin_abi()`.
+  bool get isDarwinAbi => platformABI == PlatformABI.darwin;
+
+  /// Returns a calculated stack alignment for this environment
+  /// (`stack_alignment()`): 16 on 64-bit targets; in 32-bit mode 16 on
+  /// Linux, BSD, Apple and Haiku, 8 on ARM and 4 otherwise.
+  int get stackAlignment {
+    if (is64Bit) {
+      // Assume 16-byte alignment on any 64-bit target.
+      return 16;
+    }
+
+    // The following platforms use 16-byte alignment in 32-bit mode.
+    if (isPlatformLinux ||
+        isPlatformBsd ||
+        isPlatformApple ||
+        isPlatformHaiku) {
+      return 16;
+    }
+
+    if (isArmFamily) return 8;
+
+    // Bail to 4-byte alignment if we don't know.
+    return 4;
+  }
+
+  /// Returns a native register size of this architecture
+  /// (`register_size()`).
   int get registerSize => arch.registerSize;
 
-  /// Returns the stack alignment for this environment.
-  int get stackAlignment => arch.stackAlignment;
+  /// Returns whether [arch] is valid (`is_valid_arch()`).
+  static bool isValidArch(Arch arch) => arch != Arch.unknown;
 
-  /// Returns the calling convention for this environment.
+  /// Returns whether [arch] is defined (`is_defined_arch()`; every [Arch]
+  /// value is).
+  static bool isDefinedArch(Arch arch) => true;
+
+  /// Returns the register size for [arch] (`reg_size_of_arch()`).
+  static int regSizeOfArch(Arch arch) => arch.registerSize;
+
+  /// Returns whether [arch] is a 32-bit architecture (`is_32bit(arch)`).
+  static bool is32BitArch(Arch arch) => arch.is32Bit;
+
+  /// The calling convention the port's x86 helpers use (port-only): Win64
+  /// on Windows or with the MSVC ABI (as upstream `x86::CallConv` init),
+  /// SysV64 otherwise; AAPCS64 and cdecl for AArch64 and x86.
   CallingConvention get callingConvention {
-    // First check if we have explicit platform info
     if (arch == Arch.x64) {
-      if (platformABI == PlatformABI.msvc ||
-          platform == TargetPlatform.windows) {
-        return CallingConvention.win64;
-      }
-      if (platformABI == PlatformABI.sysv ||
-          platformABI == PlatformABI.gnu ||
-          platformABI == PlatformABI.darwin) {
-        return CallingConvention.sysV64;
-      }
-      // Fall back to host detection
-      return PlatformABI.callingConventionFor(arch);
+      return isPlatformWindows || isMsvcAbi
+          ? CallingConvention.win64
+          : CallingConvention.sysV64;
     }
     return PlatformABI.callingConventionFor(arch);
   }
@@ -166,7 +261,6 @@ class Environment {
     PlatformABI? platformABI,
     ObjectFormat? objectFormat,
     FloatABI? floatABI,
-    Endian? endian,
   }) {
     return Environment(
       arch: arch ?? this.arch,
@@ -176,10 +270,10 @@ class Environment {
       platformABI: platformABI ?? this.platformABI,
       objectFormat: objectFormat ?? this.objectFormat,
       floatABI: floatABI ?? this.floatABI,
-      endian: endian ?? this.endian,
     );
   }
 
+  /// `equals()`.
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
@@ -190,102 +284,96 @@ class Environment {
         other.platform == platform &&
         other.platformABI == platformABI &&
         other.objectFormat == objectFormat &&
-        other.floatABI == floatABI &&
-        other.endian == endian;
+        other.floatABI == floatABI;
   }
 
   @override
   int get hashCode => Object.hash(
-        arch,
-        subArch,
-        vendor,
-        platform,
-        platformABI,
-        objectFormat,
-        floatABI,
-        endian,
-      );
-
-  /// Returns the register size for [arch].
-  static int regSizeOfArch(Arch arch) => arch.registerSize;
-
-  /// Returns whether [arch] is a 32-bit architecture.
-  static bool is32BitArch(Arch arch) => arch.is32Bit;
+      arch, subArch, vendor, platform, platformABI, objectFormat, floatABI);
 
   @override
   String toString() {
     return 'Environment('
         'arch: $arch, '
         'platform: $platform, '
-        'abi: $platformABI, '
-        'endian: ${endian == Endian.little ? "little" : "big"}'
+        'abi: $platformABI'
         ')';
-  }
-
-  /// Helper to get OS string name, compatible with logic expecting strings.
-  String get os {
-    if (platform == TargetPlatform.windows) return 'windows';
-    if (platform == TargetPlatform.linux) return 'linux';
-    if (platform == TargetPlatform.macos) return 'macos';
-    if (platform == TargetPlatform.android) return 'android';
-    if (platform == TargetPlatform.ios) return 'ios';
-    return 'unknown';
   }
 }
 
-/// Target platform - the operating system.
+/// Platform - runtime environment or operating system (`Platform`), the
+/// values of upstream.
 enum TargetPlatform {
-  /// Unknown or uninitialized platform.
+  /// Unknown platform (`kUnknown`).
   unknown,
 
-  /// Windows.
+  /// Windows OS (`kWindows`).
   windows,
 
-  /// Linux.
+  /// Other platform that is not Windows, most likely POSIX based
+  /// (`kOther`).
+  other,
+
+  /// Linux OS (`kLinux`).
   linux,
 
-  /// macOS (OSX).
-  macos,
+  /// GNU/Hurd OS (`kHurd`).
+  hurd,
 
-  /// iOS.
-  ios,
-
-  /// Android.
-  android,
-
-  /// FreeBSD.
+  /// FreeBSD OS (`kFreeBSD`).
   freeBsd,
 
-  /// NetBSD.
-  netBsd,
-
-  /// OpenBSD.
+  /// OpenBSD OS (`kOpenBSD`).
   openBsd,
 
-  /// Fuchsia.
-  fuchsia,
+  /// NetBSD OS (`kNetBSD`).
+  netBsd,
 
-  /// Other POSIX-like platform.
-  other;
+  /// DragonFly BSD OS (`kDragonFlyBSD`).
+  dragonFlyBsd,
 
-  /// Returns the host platform.
+  /// Haiku OS (`kHaiku`).
+  haiku,
+
+  /// Apple OSX (`kOSX`).
+  osx,
+
+  /// Apple iOS (`kIOS`).
+  ios,
+
+  /// Apple TVOS (`kTVOS`).
+  tvos,
+
+  /// Apple WatchOS (`kWatchOS`).
+  watchos,
+
+  /// Emscripten platform (`kEmscripten`).
+  emscripten;
+
+  /// `Platform::kHost`: Android is Linux (with the Android ABI) and
+  /// Fuchsia is other, as upstream.
   static TargetPlatform get host {
     if (Platform.isWindows) return TargetPlatform.windows;
-    if (Platform.isLinux) return TargetPlatform.linux;
-    if (Platform.isMacOS) return TargetPlatform.macos;
+    if (Platform.isLinux || Platform.isAndroid) return TargetPlatform.linux;
+    if (Platform.isMacOS) return TargetPlatform.osx;
     if (Platform.isIOS) return TargetPlatform.ios;
-    if (Platform.isAndroid) return TargetPlatform.android;
-    if (Platform.isFuchsia) return TargetPlatform.fuchsia;
     return TargetPlatform.other;
   }
 
-  /// Whether this is a Windows platform.
+  /// Whether this is Windows.
   bool get isWindows => this == TargetPlatform.windows;
 
-  /// Whether this is a POSIX-like platform.
-  bool get isPosix => !isWindows && this != TargetPlatform.unknown;
+  /// Whether this is any BSD (`is_platform_bsd()`).
+  bool get isBsd =>
+      this == TargetPlatform.freeBsd ||
+      this == TargetPlatform.openBsd ||
+      this == TargetPlatform.netBsd ||
+      this == TargetPlatform.dragonFlyBsd;
 
-  /// Whether this is an Apple platform.
+  /// Whether this is any Apple platform (`is_platform_apple()`).
   bool get isApple =>
-      this == TargetPlatform.macos || this == TargetPlatform.ios;
+      this == TargetPlatform.osx ||
+      this == TargetPlatform.ios ||
+      this == TargetPlatform.tvos ||
+      this == TargetPlatform.watchos;
 }

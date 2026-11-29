@@ -13,20 +13,6 @@ import 'dart:io';
 
 import 'package:asmjit/asmjit.dart';
 
-/// Upstream `Arch` values (asmjit/core/archtraits.h, little endian).
-const _upstreamArch = {
-  Arch.unknown: 0,
-  Arch.x86: 1,
-  Arch.x64: 2,
-  Arch.riscv32: 3,
-  Arch.riscv64: 4,
-  Arch.arm: 5,
-  Arch.aarch64: 6,
-  Arch.loongarch64: 8,
-  Arch.mips32: 9,
-  Arch.mips64: 10,
-};
-
 const _hintNames = [
   'VecMaskedOps8',
   'VecMaskedOps16',
@@ -51,7 +37,7 @@ bool _hasFeatureNames(Arch arch) => arch.isX86Family || arch.isArmFamily;
 
 void _dump(CpuInfo cpu) {
   final out = StringBuffer()
-    ..writeln('arch: ${_upstreamArch[cpu.arch]}')
+    ..writeln('arch: ${cpu.arch.value}')
     ..writeln('sub_arch: 0') // `SubArch::kUnknown`, the only value.
     ..writeln('was_detected: ${cpu.wasDetected}')
     ..writeln('vendor: ${cpu.vendor}')
