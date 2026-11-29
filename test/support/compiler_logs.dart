@@ -16,7 +16,13 @@ const compilerLogConfigs = [
 /// `ra-debug` (`ra-<config>`): the register allocator's debug output and
 /// annotations (`DiagnosticOptions::kRAAnnotate | kRADebugAll`, as
 /// upstream's test runner).
-const raLogConfigs = ['ra-x64-sysv', 'ra-a64-linux'];
+const raLogConfigs = [
+  'ra-x86-linux',
+  'ra-x86-win',
+  'ra-x64-sysv',
+  'ra-x64-win',
+  'ra-a64-linux',
+];
 
 /// The configurations of tool/upstream_compiler/ujit_logs.cpp (UniCompiler
 /// functions; x86-64 SysV and AArch64 Apple).

@@ -29,7 +29,7 @@ void main(List<String> args) {
     ...ujitLogConfigs,
   ]) {
     var text = read('compiler_$config.txt');
-    if (config.startsWith('x86-')) {
+    if (config.startsWith('x86-') || config.startsWith('ra-x86-')) {
       text = _replaceAddresses(text, read('compiler_$config.base2.txt'));
     }
     final cases = parseCompilerLogs(text);
@@ -71,7 +71,10 @@ String _replaceAddresses(String text, String other) {
 String _replaceLine(String a, String b) {
   final ma = _int.allMatches(a).toList();
   final mb = _int.allMatches(b).toList();
-  String skeleton(String s) => s.replaceAll(_int, '#');
+  // The padding of the annotations (`ra-` logs) depends on the length of
+  // the addresses; normalizeCompilerLog() collapses it in lines with one.
+  String skeleton(String s) =>
+      s.replaceAll(_int, '#').replaceAll(RegExp(' {2,}'), ' ');
   if (ma.length != mb.length || skeleton(a) != skeleton(b)) {
     throw StateError('lines differ in more than integers:\n$a\n$b');
   }

@@ -24,5 +24,7 @@ link /nologo /DYNAMICBASE:NO /FIXED /BASE:0x31000000 compiler_logs-x86.obj lib-x
 for %%c in (x86-linux x86-win) do (
   compiler_logs-x86.exe %%c > compiler_%%c.txt || exit /b 7
   compiler_logs-x86-base2.exe %%c > compiler_%%c.base2.txt || exit /b 8
+  compiler_logs-x86.exe %%c ra-debug > compiler_ra-%%c.txt || exit /b 9
+  compiler_logs-x86-base2.exe %%c ra-debug > compiler_ra-%%c.base2.txt || exit /b 10
 )
 echo BUILD-OK
