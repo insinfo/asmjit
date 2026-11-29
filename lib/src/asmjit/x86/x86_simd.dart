@@ -218,7 +218,7 @@ class X86St extends BaseReg {
   int get size => 10;
 
   @override
-  RegGroup get group => RegGroup.extra;
+  RegGroup get group => RegGroup.x86St;
 
   @override
   BaseReg toPhys(int physId) => X86St(physId);
@@ -248,7 +248,7 @@ class X86Bnd extends BaseReg {
   int get size => 16;
 
   @override
-  RegGroup get group => RegGroup.extra;
+  RegGroup get group => RegGroup.x86Bnd;
 
   @override
   BaseReg toPhys(int physId) => X86Bnd(physId);
@@ -278,7 +278,7 @@ class X86SReg extends BaseReg {
   int get size => 2;
 
   @override
-  RegGroup get group => RegGroup.extra;
+  RegGroup get group => RegGroup.segment;
 
   @override
   BaseReg toPhys(int physId) => X86SReg(physId);
@@ -308,7 +308,7 @@ class X86CReg extends BaseReg {
   int get size => 8;
 
   @override
-  RegGroup get group => RegGroup.extra;
+  RegGroup get group => RegGroup.control;
 
   @override
   BaseReg toPhys(int physId) => X86CReg(physId);
@@ -338,7 +338,7 @@ class X86DReg extends BaseReg {
   int get size => 8;
 
   @override
-  RegGroup get group => RegGroup.extra;
+  RegGroup get group => RegGroup.debug;
 
   @override
   BaseReg toPhys(int physId) => X86DReg(physId);
@@ -368,7 +368,7 @@ class X86Tmm extends BaseReg {
   int get size => 0;
 
   @override
-  RegGroup get group => RegGroup.extra;
+  RegGroup get group => RegGroup.tile;
 
   @override
   BaseReg toPhys(int physId) => X86Tmm(physId);
@@ -399,7 +399,7 @@ class X86Rip extends BaseReg {
   int get size => 8;
 
   @override
-  RegGroup get group => RegGroup.extra;
+  RegGroup get group => RegGroup.pc;
 
   @override
   BaseReg toPhys(int physId) => X86Rip(physId);

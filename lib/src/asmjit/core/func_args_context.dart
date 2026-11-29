@@ -201,7 +201,7 @@ class FuncArgsContext {
         final currentVar = _vars[varId];
         currentVar.init(src, dst);
 
-        var dstGroup = RegGroup.extra;
+        var dstGroup = RegGroup.kMaxValue;
         var dstId = Reg.kIdBad;
         FuncArgsContextWorkData? dstWd;
 
@@ -221,7 +221,7 @@ class FuncArgsContext {
           }
 
           dstGroup = dstGroupCandidate;
-          if (dstGroup.index >= RegGroup.values.length) {
+          if (!dstGroup.isVirt) {
             return AsmJitError.invalidRegGroup;
           }
 
@@ -276,7 +276,7 @@ class FuncArgsContext {
               }
             }
           } else {
-            if (srcGroup.index >= RegGroup.values.length) {
+            if (!srcGroup.isVirt) {
               return AsmJitError.invalidState;
             }
             final srcData = _workData[srcGroup.index];

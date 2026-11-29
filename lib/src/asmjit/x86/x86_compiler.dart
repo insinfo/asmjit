@@ -36,15 +36,9 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
       newVirtReg(
               typeId,
               OperandSignature.fromRegTypeAndGroup(
-                  regType, regGroupOf(regType)),
+                  regType, RegUtils.groupOf(regType)),
               name)
           .id;
-
-  static RegGroup regGroupOf(RegType type) => switch (type) {
-        RegType.vec128 || RegType.vec256 || RegType.vec512 => RegGroup.vec,
-        RegType.mask => RegGroup.mask,
-        _ => RegGroup.gp,
-      };
 
   X86Gp newGp(RegType type, [String? name]) {
     switch (type) {

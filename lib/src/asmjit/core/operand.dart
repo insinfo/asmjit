@@ -227,24 +227,73 @@ class LabelOp extends Operand {
   int get hashCode => label.hashCode;
 }
 
-/// Register group (for allocation purposes).
+/// Register group (`RegGroup` of core/operand.h), with the values of
+/// upstream ([value]). The groups up to [kMaxVirt] are the virtual groups
+/// the Compiler allocates; their [index] equals their [value] (as for
+/// [tile]), so arrays of the virtual groups are indexed by either.
 enum RegGroup {
-  /// General purpose registers.
-  gp,
+  /// General purpose register group compatible with all backends (`kGp`).
+  gp(0),
 
-  /// Vector registers.
-  vec,
+  /// Vector register group compatible with all backends (`kVec`):
+  /// `XMM|YMM|ZMM` on x86 and `V|Q|D|S|H|B` on AArch64.
+  vec(1),
 
-  /// Mask registers.
-  mask,
+  /// Mask register group compatible with all backends that can use masking
+  /// (`kMask`): `K` registers on x86 (AVX-512), `P` registers on AArch64
+  /// (SVE/SVE2).
+  mask(2),
 
-  /// x86 MMX registers.
-  x86Mm,
+  /// Extra virtual group #3 that can be used by Compiler for register
+  /// allocation (`kExtra`; [x86Mm] on x86).
+  extra(3),
 
-  /// Other/extra registers.
-  extra;
+  /// TMM register group (`kTile`, x86).
+  tile(4),
 
-  static const int kMaxVirt = 3; // gp, vec, mask, x86Mm
+  /// Segment register group (`kSegment`, x86).
+  segment(10),
+
+  /// Control register group (`kControl`, x86).
+  control(11),
+
+  /// Debug register group (`kDebug`, x86).
+  debug(12),
+
+  /// FPU register group (`kX86_St`).
+  x86St(13),
+
+  /// BND register group (`kX86_Bnd`).
+  x86Bnd(14),
+
+  /// Program counter group (`kPC`, also EIP/RIP on x86).
+  pc(15);
+
+  /// The value of upstream's `RegGroup`.
+  final int value;
+
+  const RegGroup(this.value);
+
+  /// MMX register group (`kX86_MM`), which maps to [extra].
+  static const RegGroup x86Mm = extra;
+
+  /// Maximum value of `RegGroup` (`kMaxValue`).
+  static const RegGroup kMaxValue = pc;
+
+  /// Last value of a virtual register group managed by BaseCompiler
+  /// (`kMaxVirt` = `Globals::kNumVirtGroups - 1`).
+  static const RegGroup kMaxVirt = extra;
+
+  /// Whether the group is a virtual group (`group <= RegGroup::kMaxVirt`).
+  bool get isVirt => value <= kMaxVirt.value;
+
+  /// The group of [value], or null when no group has it.
+  static RegGroup? fromValue(int value) {
+    for (final g in values) {
+      if (g.value == value) return g;
+    }
+    return null;
+  }
 }
 
 /// Operand-level register types (for register allocator features).

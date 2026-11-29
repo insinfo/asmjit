@@ -25,8 +25,8 @@ class Reg {
 /// and group, memory base/index types, immediate type, predicate and size
 /// packed in 32 bits, with the layout of upstream (asmjit/core/operand.h).
 ///
-/// Register types are stored by their upstream value ([RegType.value]);
-/// the register group is the port's [RegGroup] index.
+/// Register types and groups are stored by their upstream values
+/// ([RegType.value], [RegGroup.value]).
 class OperandSignature {
   final int value;
 
@@ -82,7 +82,7 @@ class OperandSignature {
 
   /// `from_reg_group()`.
   static OperandSignature fromRegGroup(RegGroup group) =>
-      OperandSignature((group.index & kRegGroupMask) << kRegGroupShift);
+      OperandSignature((group.value & kRegGroupMask) << kRegGroupShift);
 
   /// `from_reg_type_and_group()`.
   static OperandSignature fromRegTypeAndGroup(RegType type, RegGroup group) =>
@@ -149,7 +149,7 @@ class OperandSignature {
   /// The signature with the register group [group].
   OperandSignature withRegGroup(RegGroup group) =>
       OperandSignature((value & ~(kRegGroupMask << kRegGroupShift)) |
-          ((group.index & kRegGroupMask) << kRegGroupShift));
+          ((group.value & kRegGroupMask) << kRegGroupShift));
 
   /// The signature with the memory base type [type].
   OperandSignature withMemBaseType(RegType type) =>
@@ -168,8 +168,13 @@ class OperandSignature {
 
 /// Register utility helpers.
 class RegUtils {
+  /// `RegUtils::group_of()`: the group of the register traits of [type]
+  /// (`ASMJIT_DEFINE_REG_TRAITS` of operand.h; the types without traits
+  /// have `RegGroup::kGp`, as `RegTraits<RegType::kNone>`).
   static RegGroup groupOf(RegType type) {
     switch (type) {
+      case RegType.pc:
+        return RegGroup.pc;
       case RegType.gp8Lo:
       case RegType.gp8Hi:
       case RegType.gp16:
@@ -183,11 +188,26 @@ class RegUtils {
       case RegType.vec128:
       case RegType.vec256:
       case RegType.vec512:
+      case RegType.vecNLen:
         return RegGroup.vec;
       case RegType.mask:
         return RegGroup.mask;
+      case RegType.tile:
+        return RegGroup.tile;
+      case RegType.segment:
+        return RegGroup.segment;
+      case RegType.control:
+        return RegGroup.control;
+      case RegType.debug:
+        return RegGroup.debug;
+      case RegType.x86Mm:
+        return RegGroup.x86Mm;
+      case RegType.x86St:
+        return RegGroup.x86St;
+      case RegType.x86Bnd:
+        return RegGroup.x86Bnd;
       default:
-        return RegGroup.extra;
+        return RegGroup.gp;
     }
   }
 
