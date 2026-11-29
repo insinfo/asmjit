@@ -13,35 +13,6 @@ import 'package:asmjit/asmjit.dart';
 import 'package:asmjit/asmtk.dart';
 import 'package:test/test.dart';
 
-/// The names of upstream's `Error` values, by value (asmjit/core/globals.h):
-/// what the program prints as the number of an error. The port's
-/// [AsmJitError] lists them in another order (and has a few others).
-const _kUpstreamErrors = [
-  'Ok', 'OutOfMemory', 'InvalidArgument', 'InvalidState', 'InvalidArch', //
-  'NotInitialized', 'AlreadyInitialized', 'FeatureNotEnabled',
-  'TooManyHandles', 'TooLarge', 'NoCodeGenerated', 'InvalidDirective',
-  'InvalidLabel', 'TooManyLabels', 'LabelAlreadyBound',
-  'LabelAlreadyDefined', 'LabelNameTooLong', 'InvalidLabelName',
-  'InvalidParentLabel', 'InvalidSection', 'TooManySections',
-  'InvalidSectionName', 'TooManyRelocations', 'InvalidRelocEntry',
-  'RelocOffsetOutOfRange', 'InvalidAssignment', 'InvalidInstruction',
-  'InvalidRegType', 'InvalidRegGroup', 'InvalidPhysId', 'InvalidVirtId',
-  'InvalidElementIndex', 'InvalidPrefixCombination', 'InvalidLockPrefix',
-  'InvalidXAcquirePrefix', 'InvalidXReleasePrefix', 'InvalidRepPrefix',
-  'InvalidRexPrefix', 'InvalidExtraReg', 'InvalidKMaskUse',
-  'InvalidKZeroUse', 'InvalidBroadcast', 'InvalidEROrSAE', 'InvalidAddress',
-  'InvalidAddressIndex', 'InvalidAddressScale', 'InvalidAddress64Bit',
-  'InvalidAddress64BitZeroExtension', 'InvalidDisplacement',
-  'InvalidSegment', 'InvalidImmediate', 'InvalidOperandSize',
-  'AmbiguousOperandSize', 'OperandSizeMismatch', 'InvalidOption',
-  'OptionAlreadyDefined', 'InvalidTypeId', 'InvalidUseOfGpbHi',
-  'InvalidUseOfGpq', 'InvalidUseOfF80', 'NotConsecutiveRegs',
-  'ConsecutiveRegsAllocation', 'IllegalVirtReg', 'TooManyVirtRegs',
-  'NoMorePhysRegs', 'OverlappedRegs', 'OverlappingStackRegWithRegArg',
-  'ExpressionLabelNotBound', 'ExpressionOverflow',
-  'FailedToOpenAnonymousMemory', 'FailedToOpenFile', 'ProtectionFailure',
-];
-
 /// `hexToU64()`.
 int? _hexToU64(String src) {
   var val = 0;
@@ -213,9 +184,8 @@ int x86cmd(List<String> argv, List<String> input, StringSink out) {
 
       if (i < size) out.write(log.substring(i));
     } else {
-      final name =
-          err.name.substring(0, 1).toUpperCase() + err.name.substring(1);
-      final value = _kUpstreamErrors.indexOf(name);
+      final name = errorAsString(err);
+      final value = err.index;
       final hex = value.toRadixString(16).toUpperCase().padLeft(8, '0');
       out.writeln('ERROR: 0x$hex: $name');
     }

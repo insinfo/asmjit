@@ -478,19 +478,8 @@ AsmJitError _guard(void Function() f) {
   } on AsmJitException catch (e) {
     return e.code;
   } on X86EmitError catch (e) {
-    return _errorByName(e.error);
+    return errorFromString(e.error);
   }
-}
-
-/// The [AsmJitError] of an upstream error name (`InvalidInstruction`...).
-AsmJitError _errorByName(String name) {
-  final dartName = name.isEmpty
-      ? name
-      : name.substring(0, 1).toLowerCase() + name.substring(1);
-  for (final e in AsmJitError.values) {
-    if (e.name == dartName) return e;
-  }
-  return AsmJitError.unknown;
 }
 
 /// Unsigned 64-bit `a > b`.
