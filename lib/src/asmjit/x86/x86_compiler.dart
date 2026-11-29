@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import '../core/compiler.dart';
 import 'x86_assembler.dart';
 import '../core/labels.dart';
-import '../core/rapass.dart';
 import '../core/environment.dart';
 import 'x86_inst_db.g.dart';
 import 'x86.dart';
@@ -13,7 +12,6 @@ import '../core/reg_type.dart';
 import '../core/builder.dart' as ir;
 import 'x86_serializer.dart';
 import 'x86_rapass.dart';
-import '../core/raarch.dart';
 import '../core/reg_utils.dart';
 import '../core/error.dart';
 import '../core/func.dart';
@@ -24,19 +22,11 @@ import 'x86_emitter.dart';
 
 /// X86 Compiler.
 class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
-  @override
-  BaseMem newStackSlot(int baseId, int offset, int size) {
-    // Assuming baseId is SP/FP which are usually 64-bit in 64-bit mode.
-    // Ideally use ArchTraits to know size? Or assume standard stack pointer size.
-    final base = X86Gp.r64(baseId);
-    return X86Mem.base(base, disp: offset, size: size);
-  }
-
   X86Compiler({Environment? env, LabelManager? labelManager})
       : super(env: env, labelManager: labelManager) {
     // Passes must be ordered!
-    addPass(CFGBuilder(this, X86InstructionAnalyzer()));
-    addPass(RAPass(this));
+    // `x86::Compiler::on_attach()`.
+    addPass(X86RAPass(this));
   }
 
   /// New virtual register of [typeId] whose operand signature is
@@ -172,13 +162,17 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
     return this;
   }
 
-  /// Create new stack allocation.
-  X86Mem newStack(int size, [int alignment = 1, String? name]) {
+  /// `new_stack()`: a memory operand of a new stack area of [size] bytes
+  /// (a register home of its virtual register, without size, as upstream).
+  X86Mem newStack(int size, [int alignment = 1, String? name]) =>
+      newStackRegHome(size, alignment, name);
+
+  @override
+  X86Mem newStackRegHome(int size, int alignment, [String? name]) {
     final vReg = createStackVirtReg(size, alignment, name);
-    // Create memory operand pointing to the virtual register.
-    // The RA will assign the stack offset.
-    // We use r64 for base as the virtual ID holder (typical for 64-bit pointers).
-    return X86Mem.base(X86Gp.r64(vReg.id), size: size);
+    return X86Mem(
+        base: arch.is64Bit ? X86Gp.r64(vReg.id) : X86Gp.r32(vReg.id),
+        regHome: true);
   }
 
   /// Create new memory operand with index.
@@ -193,23 +187,30 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
   }
 
   @override
-  RAArch createRAArch() => X86RAArch(this);
 
-  /// Emits the function prolog described by [frame] (`emit_prolog()`).
+  /// Emits the function prolog described by [frame] (`emit_prolog()`:
+  /// `x86::EmitHelper` with the AVX state of the frame).
   @override
-  AsmJitError emitProlog(FuncFrame frame) =>
-      X86EmitHelper(this).emitProlog(frame);
+  AsmJitError emitProlog(FuncFrame frame) => X86EmitHelper(this,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitProlog(frame);
 
   /// Emits the function epilog described by [frame] (`emit_epilog()`).
   @override
-  AsmJitError emitEpilog(FuncFrame frame) =>
-      X86EmitHelper(this).emitEpilog(frame);
+  AsmJitError emitEpilog(FuncFrame frame) => X86EmitHelper(this,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitEpilog(frame);
 
   /// Emits the moves that assign the function arguments [args]
   /// (`emit_args_assignment()`).
   @override
   AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) =>
-      X86EmitHelper(this).emitArgsAssignment(frame, args);
+      X86EmitHelper(this,
+              avxEnabled: frame.isAvxEnabled(),
+              avx512Enabled: frame.isAvx512Enabled())
+          .emitArgsAssignment(frame, args);
 
   @override
   void serializeToAssembler(BaseEmitter assembler) {
@@ -272,150 +273,10 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
       addInvokeNode(X86InstId.kCall, target, signature);
 
   // ===========================================================================
-  // RA Emission Interface Implementation
-  // ===========================================================================
-
-  @override
-  void emitMove(Operand dst, Operand src) {
-    if (dst is BaseReg) {
-      if (dst.isVec) {
-        // Vector move
-        // Using kMovaps as a generic vector move for now (typical for XMM/YMM)
-        // Ideally should match type (Int/Float), but Movaps works for register copies on most SIMD units.
-        inst(X86InstId.kMovaps, [dst, src]);
-        return;
-      }
-    }
-
-    if (dst is BaseReg && src is BaseReg) {
-      if (dst.group == src.group) {
-        // Simple register move
-        inst(X86InstId.kMov, [dst, src]);
-        return;
-      }
-      // Note: Cross-group moves (e.g. MOVD/MOVQ) are handled by specialized methods or explicit inst calls.
-      // Automatic conversion is not yet implemented.
-    }
-    // Handle memory operands
-    inst(X86InstId.kMov, [dst, src]);
-  }
-
-  @override
-  void emitSwap(Operand a, Operand b) {
-    inst(X86InstId.kXchg, [a, b]);
-  }
-
-  // ===========================================================================
   // SIMD (Manual additions)
   // ===========================================================================
 
   // String instructions (explicit memory operands, `movs(dst, src)`).
 
   // SSE.
-}
-
-/// X86 Instruction Analyzer.
-class X86InstructionAnalyzer extends InstructionAnalyzer {
-  @override
-  bool isJoin(InstNode node) {
-    // Only basic check for now.
-    return false;
-  }
-
-  @override
-  bool isJump(InstNode node) {
-    final id = node.instId;
-    return (id >= X86InstId.kJb && id <= X86InstId.kJz) || id == X86InstId.kJmp;
-  }
-
-  @override
-  bool isUnconditionalJump(InstNode node) {
-    return node.instId == X86InstId.kJmp;
-  }
-
-  @override
-  bool isReturn(InstNode node) {
-    return node.instId == X86InstId.kRet;
-  }
-
-  @override
-  Label? getJumpTarget(InstNode node) {
-    if (isJump(node) && node.opCount > 0 && node.operands[0] is LabelOp) {
-      return (node.operands[0] as LabelOp).label;
-    }
-    return null;
-  }
-
-  @override
-  void analyze(BaseNode node, Set<BaseReg> def, Set<BaseReg> use) {
-    if (node is! InstNode) return;
-
-    final id = node.instId;
-    final ops = node.operands;
-    final opCount = node.opCount;
-
-    // Helper to add if reg
-    void addUse(Operand op) {
-      if (op is BaseReg) use.add(op);
-      if (op is BaseMem) {
-        if (op.base != null) use.add(op.base!);
-        if (op.index != null) use.add(op.index!);
-      }
-    }
-
-    void addDef(Operand op) {
-      if (op is BaseReg) def.add(op);
-    }
-
-    // Handle specific instruction groups
-    if (id == X86InstId.kMov ||
-        id == X86InstId.kMovsx ||
-        id == X86InstId.kMovzx ||
-        id == X86InstId.kLea) {
-      // MOV/LEA: Write op0, Read op1
-      if (opCount > 0) addDef(ops[0]);
-      if (opCount > 1) addUse(ops[1]);
-      return;
-    }
-
-    if (id == X86InstId.kCmp || id == X86InstId.kTest) {
-      // CMP/TEST: Read op0, Read op1
-      if (opCount > 0) addUse(ops[0]);
-      if (opCount > 1) addUse(ops[1]);
-      return;
-    }
-
-    if (id == X86InstId.kPush) {
-      // PUSH: Read op0
-      if (opCount > 0) addUse(ops[0]);
-      return;
-    }
-
-    if (id == X86InstId.kPop) {
-      // POP: Write op0
-      if (opCount > 0) addDef(ops[0]);
-      return;
-    }
-
-    if (id == X86InstId.kDiv || id == X86InstId.kIdiv || id == X86InstId.kMul) {
-      // Implicit Use/Def of AX/DX
-      // DIV/MUL r/m: Reads AX (and DX for 64-bit/32-bit), Writes AX, DX
-      def.add(X86Gp.rax);
-      def.add(X86Gp.rdx);
-      use.add(X86Gp.rax);
-      use.add(X86Gp.rdx);
-      if (opCount > 0) addUse(ops[0]);
-      return;
-    }
-
-    // Default RMW (Read-Modify-Write) behavior for binary ops (ADD, SUB, XOR, etc)
-    // op0 is R+W, op1 is R
-    if (opCount > 0) {
-      addUse(ops[0]);
-      addDef(ops[0]);
-    }
-    for (var i = 1; i < opCount; i++) {
-      addUse(ops[i]);
-    }
-  }
 }

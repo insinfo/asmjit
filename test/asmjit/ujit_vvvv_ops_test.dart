@@ -152,9 +152,13 @@ void main() {
   // LLVM decodes its bytes as <unknown>, AVX-512 CPUs raise SIGILL); the port
   // uses the AVX-512BW form. Checked on every host, the bytes were decoded
   // with LLVM (`objdump -d`):
-  //   vmovups zmm0, [rdi]; vmovups zmm1, [rdi+0x40]; vmovups zmm2, [rdi+0x80]
-  //   vpmovb2m k1, zmm2; vpblendmb zmm3 {k1}, zmm0, zmm1
-  //   vmovups [rdi+0xC0], zmm3
+  //   vmovups zmm2, [rdi]; vmovups zmm1, [rdi+0x40]; vmovups zmm0, [rdi+0x80]
+  //   vpmovb2m k1, zmm0; vmovdqa32 zmm3, [rsp]
+  //   vpblendmb zmm3 {k1}, zmm2, zmm1; vmovups [rdi+0xC0], zmm3
+  // The destination of the merge-masked `vpblendmb` is read (RW info of the
+  // `{k}` form) but never written before, so the register allocator loads it
+  // from its stack slot, as upstream does for a register used before it is
+  // assigned.
   test('blendvU8 at 512 bits: vpmovb2m + vpblendmb', () {
     final code = ujitX64Code((uc, p) {
       X86Mem at(int i) => X86Mem.baseDisp(p, i * 64, size: 64);
@@ -168,8 +172,8 @@ void main() {
     });
     expect(
         hexOf(code),
-        contains('62F17C48100762F17C48104F0162F17C4810570262F27E4829CA'
-            '62F27D4966D962F17C48115F03'));
+        contains('62F17C48101762F17C48104F0162F17C4810470262F27E4829C8'
+            '62F17D486F1C2462F26D4966D962F17C48115F03'));
   });
 
   // 256-bit vectors (AVX2): the ops work per 128-bit lane; the high lane gets

@@ -68,17 +68,35 @@ void _expectEvexEncodable(X86Compiler cc) {
   }
 }
 
-/// Vector registers stored to the frame (`[rbp - x]`) by the prolog.
-Map<int, int> _savedVecRegs(X86Compiler cc) => {
-      for (final n in cc.nodes.nodes)
-        if (n is InstNode &&
-            n.operands.length == 2 &&
-            n.operands[0] is X86Mem &&
-            (n.operands[0] as X86Mem).base?.id == X86RegId.rbp.index &&
-            n.operands[1] is BaseReg &&
-            (n.operands[1] as BaseReg).group == RegGroup.vec)
-          (n.operands[1] as BaseReg).id: n.instId
-    };
+/// Vector registers saved by the prolog (upstream `emit_prolog()`: the GP
+/// pushes and stack adjustment followed by the vector stores to
+/// `[rsp + extra_reg_save_offset + x]`), with the store instruction.
+Map<int, int> _savedVecRegs(X86Compiler cc) {
+  final saved = <int, int>{};
+  var node = cc.nodes.nodes.firstWhere((n) => n is FuncNode).next;
+  while (node != null) {
+    if (node is InstNode) {
+      final ops = node.operands;
+      final isVecStore = ops.length == 2 &&
+          ops[0] is X86Mem &&
+          (ops[0] as X86Mem).base?.id == X86RegId.rsp.index &&
+          ops[1] is BaseReg &&
+          (ops[1] as BaseReg).group == RegGroup.vec;
+      final isGpFrameInst = ops.isNotEmpty &&
+          ops.every((o) =>
+              o is Imm ||
+              (o is BaseReg && o.group == RegGroup.gp) ||
+              (o is X86Mem && o.base?.id == X86RegId.rsp.index));
+      if (isVecStore) {
+        saved[(ops[1] as BaseReg).id] = node.instId;
+      } else if (!isGpFrameInst || saved.isNotEmpty) {
+        break;
+      }
+    }
+    node = node.next;
+  }
+  return saved;
+}
 
 // ---------------------------------------------------------------------------
 // UniCompiler: 28 vectors live at once.
@@ -364,8 +382,20 @@ void main() {
           env: Environment.x64Windows());
       expect(_maxVecId(cc), greaterThanOrEqualTo(16));
       _expectEvexEncodable(cc);
+      // The prolog saves the callee-saved registers the function uses (the
+      // dirty ones, upstream `FuncFrame::saved_regs()`): the allocator takes
+      // the volatile 0-5 and 16-31 first, so 28 live vectors need 6 of
+      // XMM6-15.
       final saved = _savedVecRegs(cc);
-      expect(saved.keys.toSet(), {for (var i = 6; i < 16; i++) i});
+      final used = {
+        for (final n in cc.nodes.nodes)
+          if (n is InstNode)
+            for (final r in _vecRegs(n))
+              if (r.id >= 6 && r.id < 16) r.id
+      };
+      expect(saved.keys.toSet(), used);
+      expect(saved.keys.every((id) => id >= 6 && id < 16), isTrue);
+      expect(saved, hasLength(_k - 22));
     });
 
     test('light call with AVX-512: XMM16-31 saved with vmovups', () {
@@ -375,6 +405,11 @@ void main() {
       final cc = _compileForX64((cc) {
         final f = cc.addFunc(FuncSignature.build(
             [TypeId.intPtr], TypeId.void_, CallConvId.lightCall2));
+        // Upstream `get_xmm_mov_inst()` picks the save instruction from
+        // `is_avx_enabled()` (`movaps` without it, which cannot encode
+        // XMM16-31), so AVX is enabled together with AVX-512 as the
+        // UniCompiler does.
+        f.frame.setAvxEnabled();
         f.frame.setAvx512Enabled();
         final p = cc.newGpPtr('p');
         f.setArg(0, 0, p);
@@ -396,7 +431,10 @@ void main() {
       final high = saved.keys.where((id) => id >= 16).toList();
       expect(high, isNotEmpty);
       for (final id in high) {
-        expect(_name(saved[id]!), 'vmovups', reason: 'xmm$id');
+        // `vmovaps` with an aligned save area, `vmovups` otherwise (both are
+        // encoded with EVEX for XMM16-31).
+        expect(_name(saved[id]!), anyOf('vmovaps', 'vmovups'),
+            reason: 'xmm$id');
       }
       expect(saved.keys.where((id) => id < 2), isEmpty);
     });

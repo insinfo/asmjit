@@ -1,15 +1,12 @@
-/// x86 emit helper
-///
-/// Provides concrete `BaseEmitHelper` implementation for the x86 backend:
-/// the argument moves of `emit_args_assignment()` and the port of
-/// `x86::EmitHelper::emit_prolog()` / `emit_epilog()` (x86emithelper.cpp),
-/// emitted through the typed instruction API, so they work with any x86
-/// emitter (assembler, builder or compiler) as upstream.
+// Port of asmjit/x86/x86emithelper_p.h and x86emithelper.cpp: the x86
+// `EmitHelper` (register moves, argument moves, prolog and epilog).
 
+import '../core/compiler.dart';
 import '../core/emit_helper.dart';
+import '../core/environment.dart';
+import '../core/arch.dart';
 import '../core/error.dart';
 import '../core/func.dart';
-import '../core/operand.dart';
 import '../core/reg_type.dart';
 import '../core/reg_utils.dart';
 import '../core/type.dart';
@@ -19,278 +16,728 @@ import 'x86_inst_db.g.dart';
 import 'x86_operands.dart';
 import 'x86_simd.dart';
 
-class X86EmitHelper extends BaseEmitHelper {
-  final X86EmitterExplicit _e;
+/// `EmitHelperInstructionIds`.
+class X86EmitHelperInstructionIds {
+  final List<int> _movdMovss;
+  final List<int> _movqMovsd;
+  final List<int> _movupsMovaps;
+  final List<int> _movupdMovapd;
+  final List<int> _movdquMovdqa;
+  final int _movlps;
+  final List<int> _cvtss2sdCvtsd2ss;
+  final List<int> _cvtps2pdCvtpd2ps;
 
-  X86EmitHelper(X86EmitterExplicit emitter)
-      : _e = emitter,
-        super(emitter);
+  const X86EmitHelperInstructionIds(
+      this._movdMovss,
+      this._movqMovsd,
+      this._movupsMovaps,
+      this._movupdMovapd,
+      this._movdquMovdqa,
+      this._movlps,
+      this._cvtss2sdCvtsd2ss,
+      this._cvtps2pdCvtpd2ps);
 
-  X86Gp _asGp(RegOperand reg) {
-    switch (reg.regType) {
-      case RegType.gp64:
-        return X86Gp.r64(reg.regId);
-      case RegType.gp32:
-        return X86Gp.r32(reg.regId);
-      case RegType.gp16:
-        return X86Gp.r16(reg.regId);
-      case RegType.gp8Lo:
-        return X86Gp.r8(reg.regId);
-      case RegType.gp8Hi:
-        return X86Gp.r8h(reg.regId);
-      default:
-        return _e.gpz(reg.regId);
-    }
+  int get movd => _movdMovss[0];
+  int get movss => _movdMovss[1];
+  int movdOrMovss(bool idx) => _movdMovss[idx ? 1 : 0];
+  int get movq => _movqMovsd[0];
+  int get movsd => _movqMovsd[1];
+  int movqOrMovsd(bool idx) => _movqMovsd[idx ? 1 : 0];
+  int get movups => _movupsMovaps[0];
+  int get movaps => _movupsMovaps[1];
+  int movupsOrMovaps(bool idx) => _movupsMovaps[idx ? 1 : 0];
+  int get movupd => _movupdMovapd[0];
+  int get movapd => _movupdMovapd[1];
+  int get movdqu => _movdquMovdqa[0];
+  int get movdqa => _movdquMovdqa[1];
+  int get movlps => _movlps;
+  int get cvtss2sd => _cvtss2sdCvtsd2ss[0];
+  int get cvtsd2ss => _cvtss2sdCvtsd2ss[1];
+  int get cvtps2pd => _cvtps2pdCvtpd2ps[0];
+  int get cvtpd2ps => _cvtps2pdCvtpd2ps[1];
+}
+
+/// `_emit_helper_instruction_ids`.
+const List<X86EmitHelperInstructionIds> x86EmitHelperInstructionIds = [
+  // SSE/SSE2
+  X86EmitHelperInstructionIds(
+    [X86InstId.kMovd, X86InstId.kMovss],
+    [X86InstId.kMovq, X86InstId.kMovsd],
+    [X86InstId.kMovups, X86InstId.kMovaps],
+    [X86InstId.kMovupd, X86InstId.kMovapd],
+    [X86InstId.kMovdqu, X86InstId.kMovdqa],
+    X86InstId.kMovlps,
+    [X86InstId.kCvtss2sd, X86InstId.kCvtsd2ss],
+    [X86InstId.kCvtps2pd, X86InstId.kCvtpd2ps],
+  ),
+  // AVX/AVX-512
+  X86EmitHelperInstructionIds(
+    [X86InstId.kVmovd, X86InstId.kVmovss],
+    [X86InstId.kVmovq, X86InstId.kVmovsd],
+    [X86InstId.kVmovups, X86InstId.kVmovaps],
+    [X86InstId.kVmovupd, X86InstId.kVmovapd],
+    [X86InstId.kVmovdqu, X86InstId.kVmovdqa],
+    X86InstId.kVmovlps,
+    [X86InstId.kVcvtss2sd, X86InstId.kVcvtsd2ss],
+    [X86InstId.kVcvtps2pd, X86InstId.kVcvtpd2ps],
+  ),
+];
+
+/// The x86 register of [type] with [id] (`Reg(signature, id)`).
+BaseReg x86RegOf(RegType type, int id) => switch (type) {
+      RegType.gp8Lo => X86Gp.r8(id),
+      RegType.gp8Hi => X86Gp.r8h(id),
+      RegType.gp16 => X86Gp.r16(id),
+      RegType.gp32 => X86Gp.r32(id),
+      RegType.gp64 => X86Gp.r64(id),
+      RegType.vec128 => X86Xmm(id),
+      RegType.vec256 => X86Ymm(id),
+      RegType.vec512 => X86Zmm(id),
+      RegType.mask => X86KReg(id),
+      RegType.x86Mm => X86Mm(id),
+      RegType.x86St => X86St(id),
+      _ => throw AsmJitException(
+          AsmJitError.invalidRegType, 'no x86 register of type $type'),
+    };
+
+/// The register type of the x86 register [reg] (`reg_type()`).
+RegType x86RegTypeOf(BaseReg reg) => reg.type;
+
+/// Converts the neutral operands of the emit helpers to x86 operands.
+Operand x86OperandOf(Object op) {
+  if (op is RegOperand) return x86RegOf(op.regType, op.regId);
+  if (op is MemOperand) {
+    return X86Mem(
+      base:
+          op.baseType == RegType.none ? null : x86RegOf(op.baseType, op.baseId),
+      index: op.hasIndex ? x86RegOf(op.indexType, op.indexId) : null,
+      displacement: op.offset,
+      size: op.size,
+      regHome: op.regHome,
+    );
   }
+  if (op is int) return Imm(op);
+  if (op is Operand) return op;
+  throw ArgumentError.value(op, 'op', 'not an operand');
+}
 
-  X86Mem _memFrom(MemOperand mem) {
-    final baseReg = mem.baseReg;
-    if (baseReg == null) {
-      throw StateError('MemOperand requires a base register');
-    }
-    final base = _asGp(baseReg);
-    return X86Mem.baseDisp(base, mem.displacement, size: mem.memSize);
-  }
+/// [EmitHelperTarget] of an x86 emitter (`BaseEmitter`): an assembler, a
+/// builder or a compiler (at its cursor), through `emit()` of the typed
+/// instruction API ([X86EmitterExplicit]).
+class X86EmitterTarget implements EmitHelperTarget {
+  final X86EmitterExplicit emitter;
 
-  BaseReg _asReg(RegOperand reg) {
-    switch (reg.regType) {
-      case RegType.vec128:
-        return X86Xmm(reg.regId);
-      case RegType.vec256:
-        return X86Ymm(reg.regId);
-      case RegType.vec512:
-        return X86Zmm(reg.regId);
-      case RegType.mask:
-        return X86KReg(reg.regId);
-      default:
-        return _asGp(reg);
+  X86EmitterTarget(this.emitter);
+
+  @override
+  Arch get arch => emitter.environment.arch;
+
+  @override
+  Environment get environment => emitter.environment;
+
+  @override
+  RegType get gpRegType => arch.is64Bit ? RegType.gp64 : RegType.gp32;
+
+  @override
+  void setInlineComment(String? comment) {
+    final Object e = emitter;
+    if (e is BaseBuilder) {
+      e.setInlineComment(comment);
+    } else if (e is BaseEmitter) {
+      e.inlineComment = comment;
     }
   }
 
   @override
-  AsmJitError emitRegMove(EmitOperand dst, EmitOperand src, TypeId typeId) {
-    if (dst is MemOperand && src is RegOperand) {
-      return _moveRegToMem(dst, src);
-    }
-    return AsmJitError.invalidState;
-  }
-
-  @override
-  AsmJitError emitRegSwap(RegOperand a, RegOperand b) {
-    _e.xchg(_asGp(a), _asGp(b));
+  AsmJitError emit(int instId, List<Object> operands) {
+    emitter.emit(instId, [
+      for (final op in operands)
+        switch (x86OperandOf(op)) {
+          final Imm imm => imm.value,
+          final LabelOp l => l.label,
+          final o => o,
+        }
+    ]);
     return AsmJitError.ok;
   }
+}
+
+/// `kmovInstFromSize()`.
+int _kmovInstFromSize(int size) => switch (size) {
+      1 => X86InstId.kKmovb,
+      2 => X86InstId.kKmovw,
+      4 => X86InstId.kKmovd,
+      8 => X86InstId.kKmovq,
+      _ => _kIdNone,
+    };
+
+/// `reg_size_to_gp_signature_table`.
+RegType _regSizeToGpType(int size) => switch (size) {
+      1 => RegType.gp8Lo,
+      2 => RegType.gp16,
+      4 => RegType.gp32,
+      8 => RegType.gp64,
+      _ => RegType.none,
+    };
+
+/// `make_cast_op()`.
+int _makeCastOp(TypeId dst, TypeId src) => (dst.value << 8) | src.value;
+
+/// `RegUtils::signature_of_vec_by_size()`.
+RegType _vecTypeBySize(int size) => size <= 16
+    ? RegType.vec128
+    : size <= 32
+        ? RegType.vec256
+        : RegType.vec512;
+
+/// `x86::EmitHelper`.
+class X86EmitHelper extends BaseEmitHelper {
+  bool _avxEnabled = false;
+  bool _avx512Enabled = false;
+  X86EmitHelperInstructionIds _ids = x86EmitHelperInstructionIds[0];
+
+  /// An emit helper emitting with [emitter]: an [EmitHelperTarget] or an
+  /// x86 emitter ([X86EmitterExplicit]: assembler, builder or compiler).
+  X86EmitHelper(Object emitter,
+      {bool avxEnabled = false, bool avx512Enabled = false})
+      : super(_targetOf(emitter)) {
+    reset(this.emitter, avxEnabled, avx512Enabled);
+  }
+
+  static EmitHelperTarget _targetOf(Object emitter) =>
+      emitter is EmitHelperTarget
+          ? emitter
+          : X86EmitterTarget(emitter as X86EmitterExplicit);
+
+  bool get isAvxEnabled => _avxEnabled;
+  bool get isAvx512Enabled => _avx512Enabled;
+  X86EmitHelperInstructionIds get ids => _ids;
+
+  void reset(EmitHelperTarget emitter, bool avxEnabled, bool avx512Enabled) {
+    this.emitter = emitter;
+    _avxEnabled = avxEnabled || avx512Enabled;
+    _avx512Enabled = avx512Enabled;
+    _ids = x86EmitHelperInstructionIds[_avxEnabled ? 1 : 0];
+  }
+
+  bool get _is64Bit => emitter.arch.is64Bit;
+
+  X86Gp get _zsp => _is64Bit ? X86Gp.rsp : X86Gp.esp;
+  X86Gp get _zbp => _is64Bit ? X86Gp.rbp : X86Gp.ebp;
+  X86Gp _gpz(int id) => _is64Bit ? X86Gp.r64(id) : X86Gp.r32(id);
+
+  static int _sizeOfOperand(Object op) {
+    if (op is RegOperand) return op.regType.sizeInBytes;
+    if (op is MemOperand) return op.size;
+    return 0;
+  }
+
+  // Emit Reg Move
+  // -------------
+
+  @override
+  AsmJitError emitRegMove(Object dst_, Object src_, TypeId typeId,
+      [String? comment]) {
+    // Invalid or abstract TypeIds are not allowed.
+    assert(typeId.isValid && !typeId.isAbstract);
+
+    Object dst = dst_ is RegOperand
+        ? RegOperand.from(dst_)
+        : MemOperand.from(dst_ as MemOperand);
+    Object src = src_ is RegOperand
+        ? RegOperand.from(src_)
+        : MemOperand.from(src_ as MemOperand);
+
+    var instId = _kIdNone;
+    var memFlags = 0;
+    var overrideMemSize = 0;
+
+    const kDstMem = 0x1;
+    const kSrcMem = 0x2;
+
+    // Detect memory operands and patch them to have the same size as the
+    // register. BaseCompiler always sets memory size of allocs and spills, so
+    // it shouldn't be really necessary, however, after this function was
+    // separated from Compiler it's better to make sure that the size is
+    // always specified, as we can use 'movzx' and 'movsx' that rely on it.
+    if (dst is MemOperand) {
+      memFlags |= kDstMem;
+      dst.setSize(_sizeOfOperand(src));
+    }
+    if (src is MemOperand) {
+      memFlags |= kSrcMem;
+      src.setSize(_sizeOfOperand(dst));
+    }
+
+    switch (typeId) {
+      case TypeId.int8:
+      case TypeId.uint8:
+      case TypeId.int16:
+      case TypeId.uint16:
+        // Special case - 'movzx' load.
+        if ((memFlags & kSrcMem) != 0) {
+          instId = X86InstId.kMovzx;
+          (dst as RegOperand).setRegType(RegType.gp32);
+          break;
+        }
+
+        if (memFlags == 0) {
+          // Change both destination and source registers to GPD (safer, no
+          // dependencies).
+          (dst as RegOperand).setRegType(RegType.gp32);
+          (src as RegOperand).setRegType(RegType.gp32);
+        }
+        instId = X86InstId.kMov;
+        break;
+
+      case TypeId.int32:
+      case TypeId.uint32:
+      case TypeId.int64:
+      case TypeId.uint64:
+        instId = X86InstId.kMov;
+        break;
+
+      case TypeId.mmx32:
+        instId = X86InstId.kMovd;
+        if (memFlags != 0) break;
+        instId = X86InstId.kMovq;
+        break;
+
+      case TypeId.mmx64:
+        instId = X86InstId.kMovq;
+        break;
+      case TypeId.mask8:
+        instId = X86InstId.kKmovb;
+        break;
+      case TypeId.mask16:
+        instId = X86InstId.kKmovw;
+        break;
+      case TypeId.mask32:
+        instId = X86InstId.kKmovd;
+        break;
+      case TypeId.mask64:
+        instId = X86InstId.kKmovq;
+        break;
+
+      default:
+        final scalarTypeId = typeId.scalarType;
+        if (typeId.isVec32 && memFlags != 0) {
+          overrideMemSize = 4;
+          instId = _ids.movdOrMovss(scalarTypeId == TypeId.float32);
+          break;
+        }
+
+        if (typeId.isVec64 && memFlags != 0) {
+          overrideMemSize = 8;
+          instId = _ids.movqOrMovsd(scalarTypeId == TypeId.float64);
+          break;
+        }
+
+        if (scalarTypeId == TypeId.float32) {
+          instId = _ids.movaps;
+        } else if (scalarTypeId == TypeId.float64) {
+          instId = _ids.movapd;
+        } else if (!_avx512Enabled) {
+          instId = _ids.movdqa;
+        } else {
+          instId = X86InstId.kVmovdqa32;
+        }
+        break;
+    }
+
+    if (instId == _kIdNone) return AsmJitError.invalidState;
+
+    if (overrideMemSize != 0) {
+      if (dst is MemOperand) dst.setSize(overrideMemSize);
+      if (src is MemOperand) src.setSize(overrideMemSize);
+    }
+
+    emitter.setInlineComment(comment);
+    return emitter.emit(instId, [dst, src]);
+  }
+
+  // Emit Arg Move
+  // -------------
 
   @override
   AsmJitError emitArgMove(
-      RegOperand dst, TypeId dstTypeId, EmitOperand src, TypeId srcTypeId) {
-    final dstReg = _asReg(dst);
-    switch (RegUtils.groupOf(dst.regType)) {
-      case RegGroup.gp:
-        return dstReg is X86Gp
-            ? _moveToGp(dstReg, src)
-            : AsmJitError.invalidState;
-      case RegGroup.vec:
-        return _moveToVec(dstReg, src);
-      case RegGroup.mask:
-        return _moveToMask(dstReg, src);
-      default:
-        return AsmJitError.invalidState;
+      RegOperand dst_, TypeId dstTypeId, Object src_, TypeId srcTypeId,
+      [String? comment]) {
+    // Deduce optional `dst_type_id`, which may be `TypeId::kVoid` in some
+    // cases.
+    if (dstTypeId == TypeId.void_) {
+      dstTypeId = RegUtils.typeIdOf(dst_.regType);
     }
-  }
 
-  AsmJitError _moveRegToMem(MemOperand dst, RegOperand src) {
-    final mem = _memFrom(dst);
-    final srcReg = _asReg(src);
-    switch (srcReg) {
-      case X86Gp():
-        _e.mov(mem, srcReg);
-      case X86Xmm():
-        _e.movups(mem, srcReg);
-      case X86Ymm() || X86Zmm():
-        _e.vmovups(mem, srcReg);
-      default:
-        return AsmJitError.invalidState;
-    }
-    return AsmJitError.ok;
-  }
+    // Invalid or abstract TypeIds are not allowed.
+    assert(dstTypeId.isValid && !dstTypeId.isAbstract);
+    assert(srcTypeId.isValid && !srcTypeId.isAbstract);
 
-  AsmJitError _moveToGp(X86Gp dst, EmitOperand src) {
-    if (src is RegOperand) {
-      final reg = _asReg(src);
-      if (reg is X86Gp) {
-        _e.mov(dst, reg);
-        return AsmJitError.ok;
+    final dst = RegOperand.from(dst_);
+    final Object src = src_ is RegOperand
+        ? RegOperand.from(src_)
+        : MemOperand.from(src_ as MemOperand);
+
+    var dstSize = dstTypeId.sizeInBytes;
+    var srcSize = srcTypeId.sizeInBytes;
+
+    var instId = _kIdNone;
+
+    final srcIsReg = src is RegOperand;
+    final srcIsMem = src is MemOperand;
+    final srcGroup = srcIsReg ? src.group : null;
+
+    // Not a real loop, just 'break' is nicer than 'goto'.
+    found:
+    for (;;) {
+      if (dstTypeId.isInt) {
+        // Sign extend.
+        if (srcTypeId.isInt) {
+          final castOp = _makeCastOp(dstTypeId, srcTypeId);
+          if (castOp == _makeCastOp(TypeId.int16, TypeId.int8) ||
+              castOp == _makeCastOp(TypeId.int32, TypeId.int8) ||
+              castOp == _makeCastOp(TypeId.int64, TypeId.int8) ||
+              castOp == _makeCastOp(TypeId.int32, TypeId.int16) ||
+              castOp == _makeCastOp(TypeId.int64, TypeId.int16) ||
+              castOp == _makeCastOp(TypeId.int64, TypeId.int32)) {
+            // Sign extend by using 'movsx' or 'movsxd'.
+            instId = castOp == _makeCastOp(TypeId.int64, TypeId.int32)
+                ? X86InstId.kMovsxd
+                : X86InstId.kMovsx;
+
+            dst.setRegType(_regSizeToGpType(dstSize));
+            if (srcIsReg) src.setRegType(_regSizeToGpType(srcSize));
+            break found;
+          }
+        }
+
+        // Zero extend.
+        if (srcTypeId.isInt || src_ is MemOperand) {
+          final movSize = srcSize < dstSize ? srcSize : dstSize;
+          if (movSize <= 4) dstSize = 4;
+
+          // Zero extend by using 'movzx' or 'mov'.
+          instId = movSize < 4 ? X86InstId.kMovzx : X86InstId.kMov;
+          srcSize = srcSize < movSize ? srcSize : movSize;
+
+          dst.setRegType(_regSizeToGpType(dstSize));
+          if (srcIsReg) src.setRegType(_regSizeToGpType(srcSize));
+          break found;
+        }
+
+        // NOTE: The previous branch caught all memory sources, from here
+        // it's always register to register conversion, so catch the
+        // remaining cases.
+        srcSize = srcSize < dstSize ? srcSize : dstSize;
+
+        if (srcTypeId.isMmx) {
+          // 64-bit move.
+          instId = X86InstId.kMovq;
+          if (srcSize == 8) break found;
+
+          // 32-bit move.
+          instId = X86InstId.kMovd;
+          dst.setRegType(RegType.gp32);
+          break found;
+        }
+
+        if (srcTypeId.isMask) {
+          instId = _kmovInstFromSize(srcSize);
+          dst.setRegType(srcSize <= 4 ? RegType.gp32 : RegType.gp64);
+          break found;
+        }
+
+        if (srcTypeId.isVec) {
+          // 64-bit move.
+          instId = _ids.movq;
+          if (srcSize == 8) break found;
+
+          // 32-bit move.
+          instId = _ids.movd;
+          dst.setRegType(RegType.gp32);
+          break found;
+        }
       }
+
+      if (dstTypeId.isMmx) {
+        instId = X86InstId.kMovq;
+        srcSize = srcSize < dstSize ? srcSize : dstSize;
+
+        if (srcTypeId.isInt || srcIsMem) {
+          // 64-bit move.
+          if (srcSize == 8) break found;
+
+          // 32-bit move.
+          instId = X86InstId.kMovd;
+          if (srcIsReg) src.setRegType(RegType.gp32);
+          break found;
+        }
+
+        if (srcTypeId.isMmx) break found;
+
+        // This will hurt if AVX is enabled.
+        instId = X86InstId.kMovdq2q;
+        if (srcTypeId.isVec) break found;
+      }
+
+      if (dstTypeId.isMask) {
+        srcSize = srcSize < dstSize ? srcSize : dstSize;
+
+        if (srcTypeId.isInt || srcTypeId.isMask || srcIsMem) {
+          instId = _kmovInstFromSize(srcSize);
+          if (srcGroup == RegGroup.gp && srcSize <= 4) {
+            (src as RegOperand).setRegType(RegType.gp32);
+          }
+          break found;
+        }
+      }
+
+      if (dstTypeId.isVec) {
+        // By default set destination to XMM, will be set to YMM|ZMM if
+        // needed.
+        dst.setRegType(RegType.vec128);
+
+        // This will hurt if AVX is enabled.
+        if (srcIsReg && src.regType == RegType.x86Mm) {
+          // 64-bit move.
+          instId = X86InstId.kMovq2dq;
+          break found;
+        }
+
+        // Argument conversion.
+        final dstScalarId = dstTypeId.scalarType;
+        final srcScalarId = srcTypeId.scalarType;
+
+        if (dstScalarId == TypeId.float32 && srcScalarId == TypeId.float64) {
+          srcSize = dstSize * 2 < srcSize ? dstSize * 2 : srcSize;
+          dstSize = srcSize ~/ 2;
+
+          if (srcSize <= 8) {
+            instId = _ids.cvtss2sd;
+          } else {
+            instId = _ids.cvtps2pd;
+          }
+
+          if (dstSize == 32) dst.setRegType(RegType.vec256);
+          if (srcIsReg) src.setRegType(_vecTypeBySize(srcSize));
+          break found;
+        }
+
+        if (dstScalarId == TypeId.float64 && srcScalarId == TypeId.float32) {
+          srcSize = (dstSize < srcSize * 2 ? dstSize : srcSize * 2) ~/ 2;
+          dstSize = srcSize * 2;
+
+          if (srcSize <= 4) {
+            instId = _ids.cvtsd2ss;
+          } else {
+            instId = _ids.cvtpd2ps;
+          }
+
+          dst.setRegType(_vecTypeBySize(dstSize));
+          if (srcIsReg && srcSize >= 32) src.setRegType(RegType.vec256);
+          break found;
+        }
+
+        srcSize = srcSize < dstSize ? srcSize : dstSize;
+        if (srcGroup == RegGroup.gp || srcIsMem) {
+          // 32-bit move.
+          if (srcSize <= 4) {
+            instId = _ids.movd;
+            if (srcIsReg) src.setRegType(RegType.gp32);
+            break found;
+          }
+
+          // 64-bit move.
+          if (srcSize == 8) {
+            instId = _ids.movq;
+            break found;
+          }
+        }
+
+        if (srcGroup == RegGroup.vec || srcIsMem) {
+          instId = _ids.movupsOrMovaps(
+              !(srcIsMem && srcSize < emitter.environment.stackAlignment));
+          final type = _vecTypeBySize(srcSize);
+          dst.setRegType(type);
+          if (srcIsReg) src.setRegType(type);
+          break found;
+        }
+      }
+
+      return AsmJitError.invalidState;
     }
-    if (src is MemOperand) {
-      _e.mov(dst, _memFrom(src));
-      return AsmJitError.ok;
-    }
-    return AsmJitError.invalidState;
+
+    if (srcIsMem) src.setSize(srcSize);
+
+    emitter.setInlineComment(comment);
+    return emitter.emit(instId, [dst, src]);
   }
 
-  AsmJitError _moveToVec(BaseReg dstReg, EmitOperand src) {
-    final Operand from;
-    if (src is RegOperand) {
-      final reg = _asReg(src);
-      if (reg.runtimeType != dstReg.runtimeType)
-        return AsmJitError.invalidState;
-      from = reg;
-    } else if (src is MemOperand) {
-      from = _memFrom(src);
+  @override
+  AsmJitError emitRegSwap(RegOperand a, RegOperand b, [String? comment]) {
+    if (a.isGp && b.isGp) {
+      emitter.setInlineComment(comment);
+      return emitter.emit(X86InstId.kXchg, [a, b]);
     } else {
       return AsmJitError.invalidState;
     }
-    switch (dstReg) {
-      case X86Xmm():
-        _e.movups(dstReg, from);
-      case X86Ymm() || X86Zmm():
-        _e.vmovups(dstReg, from);
-      default:
-        return AsmJitError.invalidState;
-    }
-    return AsmJitError.ok;
   }
 
-  AsmJitError _moveToMask(BaseReg dstReg, EmitOperand src) {
-    if (dstReg is X86KReg && src is RegOperand) {
-      final reg = _asReg(src);
-      if (reg is X86Gp) {
-        _e.kmovq(dstReg, reg);
-        return AsmJitError.ok;
-      }
-    }
-    return AsmJitError.invalidState;
-  }
-
-  // ===========================================================================
-  // Prolog & Epilog (x86::EmitHelper::emit_prolog() / emit_epilog())
-  // ===========================================================================
+  // Emit Prolog & Epilog
+  // --------------------
 
   /// `get_xmm_mov_inst()`.
-  static int _xmmMovInst(FuncFrame frame) {
+  static int _getXmmMovInst(FuncFrame frame) {
     final avx = frame.isAvxEnabled();
-    return frame.hasAlignedVecSaveRestore
+    final aligned = frame.hasAlignedVecSaveRestore;
+    return aligned
         ? (avx ? X86InstId.kVmovaps : X86InstId.kMovaps)
         : (avx ? X86InstId.kVmovups : X86InstId.kMovups);
   }
 
-  /// `X86Internal_setup_save_restore_info()`: the register (by id), the
-  /// instruction and the slot size of the saved registers of [group].
-  static (BaseReg Function(int id), int, int) _saveRestoreInfo(
-          RegGroup group, FuncFrame frame) =>
-      switch (group) {
-        RegGroup.vec => (X86Xmm.new, _xmmMovInst(frame), 16),
-        RegGroup.mask => (X86KReg.new, X86InstId.kKmovq, 8),
-        RegGroup.x86Mm => (X86Mm.new, X86InstId.kMovq, 8),
+  /// `X86Internal_setup_save_restore_info()`: the register type,
+  /// instruction and size used to save/restore registers of [group].
+  static (RegType, int, int) _setupSaveRestoreInfo(
+      RegGroup group, FuncFrame frame) {
+    switch (group) {
+      case RegGroup.vec:
+        return (RegType.vec128, _getXmmMovInst(frame), 16);
+      case RegGroup.mask:
+        return (RegType.mask, X86InstId.kKmovq, 8);
+      case RegGroup.x86Mm:
+        return (RegType.x86Mm, X86InstId.kMovq, 8);
+      default:
         // This would be a bug in AsmJit if hit.
-        _ => throw AsmJitException(AsmJitError.invalidState,
-            'No save/restore of ${group.name} registers'),
-      };
-
-  /// The register groups saved by `movxxx` (`RegGroup(1)` ..
-  /// `RegGroup::kMaxVirt`).
-  static const _extraGroups = [RegGroup.vec, RegGroup.mask, RegGroup.x86Mm];
-
-  static Iterable<int> _bits(int mask) sync* {
-    for (var i = 0; i < 32; i++) {
-      if ((mask & (1 << i)) != 0) yield i;
+        throw AsmJitException(AsmJitError.invalidState, 'save/restore');
     }
   }
 
-  /// `EmitHelper::emit_prolog()`.
+  static const List<RegGroup> _extraGroups = [
+    RegGroup.vec,
+    RegGroup.mask,
+    RegGroup.x86Mm,
+  ];
+
+  static Iterable<int> _bits(int mask) sync* {
+    var m = mask & 0xFFFFFFFF;
+    while (m != 0) {
+      var bit = 0;
+      while ((m >> bit) & 1 == 0) {
+        bit++;
+      }
+      m &= m - 1;
+      yield bit;
+    }
+  }
+
+  /// `emit_prolog()`.
   AsmJitError emitProlog(FuncFrame frame) {
-    final e = _e;
     var gpSaved = frame.savedRegs(RegGroup.gp);
 
-    final zsp = e.zsp(); // ESP|RSP register.
-    final zbp = e.zbp(); // EBP|RBP register.
+    final zsp = _zsp; // ESP|RSP register.
+    final zbp = _zbp; // EBP|RBP register.
+    var saReg = zsp; // Stack-arguments base pointer.
 
     // Emit: 'endbr32' or 'endbr64' (indirect branch protection).
-    if (frame.hasAttribute(FuncAttributes.kIndirectBranchProtection)) {
-      e.emit(e.is32Bit ? X86InstId.kEndbr32 : X86InstId.kEndbr64, []);
+    if (frame.hasIndirectBranchProtection) {
+      final instId = _is64Bit ? X86InstId.kEndbr64 : X86InstId.kEndbr32;
+      emitter.emit(instId, const []);
     }
 
     // Emit: 'push zbp'
     //       'mov  zbp, zsp'.
     if (frame.hasPreservedFP) {
       gpSaved &= ~(1 << _kIdBp);
-      e.push(zbp);
-      e.mov(zbp, zsp);
+      emitter.emit(X86InstId.kPush, [zbp]);
+      emitter.emit(X86InstId.kMov, [zbp, zsp]);
     }
 
     // Emit: 'push gp' sequence.
     for (final id in _bits(gpSaved)) {
-      e.push(e.gpz(id));
+      emitter.emit(X86InstId.kPush, [_gpz(id)]);
     }
 
     // Emit: 'mov sa_reg, zsp'.
     final saRegId = frame.saRegId;
-    if (saRegId != Reg.kIdBad && saRegId != _kIdSp) {
-      final saReg = e.gpz(saRegId);
+    if (saRegId != 0xFF && saRegId != _kIdSp) {
+      saReg = _gpz(saRegId);
       if (frame.hasPreservedFP) {
-        if (saRegId != _kIdBp) e.mov(saReg, zbp);
+        if (saRegId != _kIdBp) {
+          emitter.emit(X86InstId.kMov, [saReg, zbp]);
+        }
       } else {
-        e.mov(saReg, zsp);
+        emitter.emit(X86InstId.kMov, [saReg, zsp]);
       }
     }
 
     // Emit: 'and zsp, StackAlignment'.
     if (frame.hasDynamicAlignment()) {
-      e.and_(zsp, -frame.finalStackAlignment);
+      emitter.emit(X86InstId.kAnd, [zsp, -frame.finalStackAlignment]);
     }
 
     // Emit: 'sub zsp, StackAdjustment'.
-    if (frame.stackAdjustment != 0) {
-      e.sub(zsp, frame.stackAdjustment);
+    if (frame.hasStackAdjustment) {
+      emitter.emit(X86InstId.kSub, [zsp, frame.stackAdjustment]);
     }
 
     // Emit: 'mov [zsp + DAOffset], sa_reg'.
     if (frame.hasDynamicAlignment() && frame.hasDaOffset()) {
-      e.mov(ptr(zsp, frame.daOffset), e.gpz(saRegId));
+      final saMem = X86Mem(base: zsp, displacement: frame.daOffset);
+      emitter.emit(X86InstId.kMov, [saMem, saReg]);
     }
 
     // Emit 'movxxx [zsp + X], {[x|y|z]mm, k}'.
-    var offset = frame.extraRegSaveOffset;
-    for (final group in _extraGroups) {
-      final saved = frame.savedRegs(group);
-      if (saved == 0) continue;
-      final (reg, instId, size) = _saveRestoreInfo(group, frame);
-      for (final id in _bits(saved)) {
-        e.emit(instId, [ptr(zsp, offset), reg(id)]);
-        offset += size;
+    {
+      var xOffset = frame.extraRegSaveOffset;
+      for (final group in _extraGroups) {
+        final regs = frame.savedRegs(group);
+        if (regs != 0) {
+          final (xType, xInstId, xSize) = _setupSaveRestoreInfo(group, frame);
+          for (final id in _bits(regs)) {
+            emitter.emit(xInstId, [
+              X86Mem(base: zsp, displacement: xOffset),
+              x86RegOf(xType, id)
+            ]);
+            xOffset += xSize;
+          }
+        }
       }
     }
+
     return AsmJitError.ok;
   }
 
-  /// `EmitHelper::emit_epilog()`.
+  /// `emit_epilog()`.
   AsmJitError emitEpilog(FuncFrame frame) {
-    final e = _e;
-    final registerSize = e.registerSize;
+    final registerSize = _is64Bit ? 8 : 4;
     var gpSaved = frame.savedRegs(RegGroup.gp);
 
-    final zsp = e.zsp(); // ESP|RSP register.
-    final zbp = e.zbp(); // EBP|RBP register.
+    final zsp = _zsp; // ESP|RSP register.
+    final zbp = _zbp; // EBP|RBP register.
 
     // Don't emit 'pop zbp' in the pop sequence, this case is handled
     // separately.
     if (frame.hasPreservedFP) gpSaved &= ~(1 << _kIdBp);
 
     // Emit 'movxxx {[x|y|z]mm, k}, [zsp + X]'.
-    var offset = frame.extraRegSaveOffset;
-    for (final group in _extraGroups) {
-      final saved = frame.savedRegs(group);
-      if (saved == 0) continue;
-      final (reg, instId, size) = _saveRestoreInfo(group, frame);
-      for (final id in _bits(saved)) {
-        e.emit(instId, [reg(id), ptr(zsp, offset)]);
-        offset += size;
+    {
+      var xOffset = frame.extraRegSaveOffset;
+      for (final group in _extraGroups) {
+        final regs = frame.savedRegs(group);
+        if (regs != 0) {
+          final (xType, xInstId, xSize) = _setupSaveRestoreInfo(group, frame);
+          for (final id in _bits(regs)) {
+            emitter.emit(xInstId, [
+              x86RegOf(xType, id),
+              X86Mem(base: zsp, displacement: xOffset)
+            ]);
+            xOffset += xSize;
+          }
+        }
       }
     }
 
-    final doMmxCleanup = frame.hasAttribute(FuncAttributes.kX86_MMXCleanup);
+    final doMmxCleanup = frame.hasMmxCleanup;
     var doAvxCleanup = frame.hasAvxCleanup;
 
     // Perform automatic AVX cleanup (VZEROUPPER) if there are dirty vector
@@ -300,45 +747,64 @@ class X86EmitHelper extends BaseEmitHelper {
     }
 
     // Emit 'EMMS' if MMX cleanup is enabled.
-    if (doMmxCleanup) e.emms();
+    if (doMmxCleanup) emitter.emit(X86InstId.kEmms, const []);
 
     // Emit 'VZEROUPPER' if AVX cleanup is enabled.
-    if (doAvxCleanup) e.vzeroupper();
+    if (doAvxCleanup) emitter.emit(X86InstId.kVzeroupper, const []);
 
     if (frame.hasPreservedFP) {
       // Emit 'mov zsp, zbp' or 'lea zsp, [zbp - x]'
       final count = frame.pushPopSaveSize - registerSize;
       if (count == 0) {
-        e.mov(zsp, zbp);
+        emitter.emit(X86InstId.kMov, [zsp, zbp]);
       } else {
-        e.lea(zsp, ptr(zbp, -count));
+        emitter.emit(
+            X86InstId.kLea, [zsp, X86Mem(base: zbp, displacement: -count)]);
       }
     } else {
       if (frame.hasDynamicAlignment() && frame.hasDaOffset()) {
         // Emit 'mov zsp, [zsp + DsaSlot]'.
-        e.mov(zsp, ptr(zsp, frame.daOffset));
-      } else if (frame.stackAdjustment != 0) {
+        final saMem = X86Mem(base: zsp, displacement: frame.daOffset);
+        emitter.emit(X86InstId.kMov, [zsp, saMem]);
+      } else if (frame.hasStackAdjustment) {
         // Emit 'add zsp, StackAdjustment'.
-        e.add(zsp, frame.stackAdjustment);
+        emitter.emit(X86InstId.kAdd, [zsp, frame.stackAdjustment]);
       }
     }
 
     // Emit 'pop gp' sequence.
-    for (var id = 15; id >= 0; id--) {
-      if ((gpSaved & (1 << id)) != 0) e.pop(e.gpz(id));
+    if (gpSaved != 0) {
+      var i = gpSaved;
+      var regId = 16;
+
+      do {
+        regId--;
+        if ((i & 0x8000) != 0) {
+          emitter.emit(X86InstId.kPop, [_gpz(regId)]);
+        }
+        i <<= 1;
+      } while (regId != 0);
     }
 
     // Emit 'pop zbp'.
-    if (frame.hasPreservedFP) e.pop(zbp);
+    if (frame.hasPreservedFP) emitter.emit(X86InstId.kPop, [zbp]);
 
     // Emit 'ret' or 'ret x'.
     if (frame.hasCalleeStackCleanup()) {
-      e.emit(X86InstId.kRet, [frame.calleeStackCleanup]);
+      emitter.emit(X86InstId.kRet, [frame.calleeStackCleanup]);
     } else {
-      e.emit(X86InstId.kRet, []);
+      emitter.emit(X86InstId.kRet, const []);
     }
+
     return AsmJitError.ok;
   }
-
-  static const _kIdSp = 4, _kIdBp = 5;
 }
+
+/// `Gp::kIdSp`.
+const int _kIdSp = 4;
+
+/// `Gp::kIdBp`.
+const int _kIdBp = 5;
+
+/// `Inst::kIdNone`.
+const int _kIdNone = 0;

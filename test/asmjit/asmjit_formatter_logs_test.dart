@@ -5,7 +5,6 @@
 // asmjit prints for the same sequences: test/data/asmjit_formatter_logs.txt
 // is the output of tool/upstream_formatter/emitter_logs.cpp (see build.sh
 // there).
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:asmjit/asmjit.dart';
@@ -145,28 +144,6 @@ String _a64Labels(int flags) {
   a.embedLabelDelta(l1, l0, 4);
   a.emit(A64InstId.kRet, [x30]);
   return logger.data();
-}
-
-/// [upstream] laid out as the port's Compiler builds the same function. The
-/// formatted nodes are the same, but the port's Compiler
-/// - has no `.section .text` node at the start (upstream `BaseBuilder`
-///   adds one when attached),
-/// - adds an entry block label right after the function node, and
-/// - allocates the labels in another order (upstream: exit label L0,
-///   function label L1, then the user's labels; the port: function label L0,
-///   entry block L1, exit label L2, then the user's labels),
-/// so the section line is dropped, the label ids of upstream are renamed by
-/// [labels] and the [entry] label line is inserted after the function line.
-String _portLayout(String upstream, Map<int, int> labels, String entry) {
-  final out = StringBuffer();
-  for (final line in const LineSplitter().convert(upstream)) {
-    if (line == '.section .text') continue;
-    final renamed = line.replaceAllMapped(
-        RegExp(r'\bL(\d+)\b'), (m) => 'L${labels[int.parse(m[1]!)]}');
-    out.writeln(renamed);
-    if (line.contains(' Func(')) out.writeln('$entry:');
-  }
-  return out.toString();
 }
 
 String _dump(BaseBuilder builder, [int flags = FormatFlags.kNone]) {
@@ -425,21 +402,21 @@ void main() {
     });
   });
 
+  // The port's Compiler builds the nodes as upstream: the `.text` section
+  // node first, then the function node (upstream registers the exit label
+  // first, so the function label is L1 and the exit label L0).
   group('compiler node dumps', () {
-    const labels = {1: 0, 0: 2, 2: 3};
     test('x86 function', () {
-      expect(_x86CompilerFunc(FormatFlags.kNone),
-          _portLayout(upstream['x86_compiler_func']!, labels, 'L1'));
+      expect(
+          _x86CompilerFunc(FormatFlags.kNone), upstream['x86_compiler_func']!);
       expect(_x86CompilerFunc(FormatFlags.kRegType),
-          _portLayout(upstream['x86_compiler_func_regtype']!, labels, 'L1'));
+          upstream['x86_compiler_func_regtype']!);
     });
     test('x86 void function', () {
-      expect(_x86CompilerVoid(),
-          _portLayout(upstream['x86_compiler_void']!, labels, 'L1'));
+      expect(_x86CompilerVoid(), upstream['x86_compiler_void']!);
     });
     test('a64 function', () {
-      expect(_a64CompilerFunc(),
-          _portLayout(upstream['a64_compiler_func']!, labels, 'L1'));
+      expect(_a64CompilerFunc(), upstream['a64_compiler_func']!);
     });
   });
 }

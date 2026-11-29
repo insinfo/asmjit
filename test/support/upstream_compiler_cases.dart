@@ -21,6 +21,13 @@ export 'upstream_compiler_x86_cases.dart'
 /// `memcpy`, `memcmp` and `token` (the string of FuncCallBase2).
 abstract class CaseFunctions {
   int address(String name);
+
+  /// Whether the code is built with `kValidateIntermediate` (the execution
+  /// tests): a few upstream test cases use operands that upstream's own
+  /// validation rejects, which the port replaces by valid ones then (see
+  /// ShlRor and FuncCallAVXClobber). Without validation (the comparison of
+  /// the logs) the operands are upstream's.
+  bool get validated;
 }
 
 /// [CaseFunctions] from a map of real addresses (for executing the code).
@@ -28,6 +35,9 @@ class CaseFunctionMap implements CaseFunctions {
   final Map<String, int> addresses;
 
   const CaseFunctionMap(this.addresses);
+
+  @override
+  bool get validated => true;
 
   @override
   int address(String name) =>
@@ -39,6 +49,9 @@ class CaseFunctionMap implements CaseFunctions {
 /// without executing it.
 class DummyCaseFunctions implements CaseFunctions {
   final Map<String, int> _addresses = {};
+
+  @override
+  bool get validated => false;
 
   @override
   int address(String name) => _addresses.putIfAbsent(

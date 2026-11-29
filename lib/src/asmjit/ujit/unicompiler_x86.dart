@@ -2426,7 +2426,8 @@ mixin UniCompilerX86 on UniCompilerBase {
                   displacement: src.displacement + 2,
                   size: 2,
                   segment: src.segment,
-                  label: src.label),
+                  label: src.label,
+                  regHome: src.regHome),
               Imm(idx * 2 + 1)
             ]);
           }
@@ -3903,13 +3904,9 @@ mixin UniCompilerX86 on UniCompilerBase {
     }
   }
 
-  static X86Mem _withIndexX86(X86Mem m, BaseReg index) => X86Mem(
-      base: m.base,
-      index: index,
-      scale: 1,
-      displacement: m.displacement,
-      size: m.size,
-      segment: m.segment);
+  /// `mem.clone_index(index)`: keeps the other attributes (a stack area is
+  /// a register home of its virtual register).
+  static X86Mem _withIndexX86(X86Mem m, BaseReg index) => m.withIndex(index);
 
   /// `shuf_imm4_from_swizzle(Swizzle4)`.
   static int _shufImm4FromSwizzle4(int s) =>
@@ -4725,7 +4722,8 @@ mixin UniCompilerX86 on UniCompilerBase {
           scale: m.scale,
           displacement: m.displacement,
           size: m.size,
-          segment: m.segment);
+          segment: m.segment,
+          regHome: m.regHome);
     }
     _emitX86(X86InstId.kLea, [dst, m]);
   }

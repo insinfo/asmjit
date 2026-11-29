@@ -1,304 +1,540 @@
-/// AArch64 emit helper
-///
-/// Port of `a64::EmitHelper` (asmjit/arm/a64emithelper.cpp): the moves of
-/// `emit_args_assignment()` and `emit_prolog()` / `emit_epilog()`, emitted
-/// through the typed instruction API, so they work with any AArch64 emitter
-/// (assembler, builder or compiler) as upstream.
-library;
+// Port of asmjit/arm/a64emithelper_p.h and a64emithelper.cpp: the AArch64
+// `EmitHelper` (register moves, argument moves, prolog and epilog).
 
+import '../core/arch.dart';
+import '../core/compiler.dart';
 import '../core/emit_helper.dart';
+import '../core/environment.dart';
 import '../core/error.dart';
 import '../core/func.dart';
-import '../core/operand.dart';
 import '../core/reg_type.dart';
 import '../core/reg_utils.dart';
 import '../core/type.dart';
 import 'a64.dart';
 import 'a64_emitter.dart';
-import 'a64_predicate.dart';
 import 'a64_inst_db.g.dart';
+import 'a64_predicate.dart';
 
-class A64EmitHelper extends BaseEmitHelper {
-  final A64EmitterExplicit _e;
+/// The AArch64 register of [type] with [id] (`Reg(signature, id)`).
+BaseReg a64RegOf(RegType type, int id) => switch (type) {
+      RegType.gp32 => A64Gp(id, 32),
+      RegType.gp64 => A64Gp(id, 64),
+      RegType.vec8 => A64Vec(id, 8),
+      RegType.vec16 => A64Vec(id, 16),
+      RegType.vec32 => A64Vec(id, 32),
+      RegType.vec64 => A64Vec(id, 64),
+      RegType.vec128 => A64Vec(id, 128),
+      _ => throw AsmJitException(
+          AsmJitError.invalidRegType, 'no AArch64 register of type $type'),
+    };
 
-  A64EmitHelper(A64EmitterExplicit emitter)
-      : _e = emitter,
-        super(emitter);
-
-  static A64Gp _gp(RegOperand r) =>
-      A64Gp(r.regId, r.regType == RegType.gp32 ? 32 : 64);
-
-  static A64Vec _vec(RegOperand r) => A64Vec(r.regId, 128);
-
-  static A64Mem _mem(MemOperand m) {
-    final base = m.baseReg;
-    if (base == null) throw StateError('MemOperand requires a base register');
-    return A64Mem.baseOffset(A64Gp(base.regId, 64), m.displacement);
+/// Converts the neutral operands of the emit helpers to AArch64 operands.
+Operand a64EmitHelperOperandOf(Object op) {
+  if (op is RegOperand) return a64RegOf(op.regType, op.regId);
+  if (op is MemOperand) {
+    return A64Mem.raw(
+      base: op.baseType == RegType.none ? null : A64Gp(op.baseId, 64),
+      index: op.hasIndex ? A64Gp(op.indexId, 64) : null,
+      displacement: op.offset,
+      size: op.size,
+      addrMode: switch (op.offsetMode) {
+        1 => A64AddrMode.preIndex,
+        2 => A64AddrMode.postIndex,
+        _ => A64AddrMode.offset,
+      },
+      regHome: op.regHome,
+    );
   }
-
-  /// `EmitHelper::emit_reg_move()`.
-  @override
-  AsmJitError emitRegMove(EmitOperand dst, EmitOperand src, TypeId typeId) {
-    final e = _e;
-    if (dst is RegOperand && src is MemOperand) {
-      final m = _mem(src);
-      switch (typeId) {
-        case TypeId.int8 || TypeId.uint8:
-          e.ldrb(_gp(dst), m);
-        case TypeId.int16 || TypeId.uint16:
-          e.ldrh(_gp(dst), m);
-        case TypeId.int32 || TypeId.uint32:
-          e.ldr(_gp(dst).w, m);
-        case TypeId.int64 || TypeId.uint64:
-          e.ldr(_gp(dst).x, m);
-        default:
-          if (typeId == TypeId.float32 || typeId.isVec32) {
-            e.ldr(_vec(dst).s, m);
-          } else if (typeId == TypeId.float64 || typeId.isVec64) {
-            e.ldr(_vec(dst).d, m);
-          } else if (typeId.isVec128) {
-            e.ldr(_vec(dst).q, m);
-          } else {
-            return AsmJitError.invalidState;
-          }
-      }
-      return AsmJitError.ok;
-    }
-
-    if (dst is MemOperand && src is RegOperand) {
-      final m = _mem(dst);
-      switch (typeId) {
-        case TypeId.int8 || TypeId.uint8:
-          e.strb(_gp(src), m);
-        case TypeId.int16 || TypeId.uint16:
-          e.strh(_gp(src), m);
-        case TypeId.int32 || TypeId.uint32:
-          e.str(_gp(src).w, m);
-        case TypeId.int64 || TypeId.uint64:
-          e.str(_gp(src).x, m);
-        default:
-          if (typeId == TypeId.float32 || typeId.isVec32) {
-            e.str(_vec(src).s, m);
-          } else if (typeId == TypeId.float64 || typeId.isVec64) {
-            e.str(_vec(src).d, m);
-          } else if (typeId.isVec128) {
-            e.str(_vec(src).q, m);
-          } else {
-            return AsmJitError.invalidState;
-          }
-      }
-      return AsmJitError.ok;
-    }
-
-    if (dst is RegOperand && src is RegOperand) {
-      if (typeId.isInt && typeId.sizeInBytes <= 8) {
-        e.mov(_gp(dst).x, _gp(src).x);
-      } else if (typeId == TypeId.float32 || typeId.isVec32) {
-        e.fmov(_vec(dst).s, _vec(src).s);
-      } else if (typeId == TypeId.float64 || typeId.isVec64) {
-        e.mov(_vec(dst).b8, _vec(src).b8);
-      } else if (typeId.isVec128) {
-        e.mov(_vec(dst).b16, _vec(src).b16);
-      } else {
-        return AsmJitError.invalidState;
-      }
-      return AsmJitError.ok;
-    }
-    return AsmJitError.invalidState;
-  }
-
-  /// `EmitHelper::emit_reg_swap()`: not supported by upstream either.
-  @override
-  AsmJitError emitRegSwap(RegOperand a, RegOperand b) =>
-      AsmJitError.invalidState;
-
-  /// `EmitHelper::emit_arg_move()` (unfinished upstream, ported as is).
-  @override
-  AsmJitError emitArgMove(
-      RegOperand dst, TypeId dstTypeId, EmitOperand src, TypeId srcTypeId) {
-    // Deduce optional `dst_type_id`, which may be `TypeId::kVoid` in some
-    // cases.
-    if (dstTypeId == TypeId.void_) {
-      dstTypeId = RegUtils.typeIdOf(dst.regType);
-    }
-    final dstSize = dstTypeId.sizeInBytes;
-    final srcSize = srcTypeId.sizeInBytes;
-
-    if (dstTypeId.isInt && srcTypeId.isInt) {
-      final x = dstSize == 8;
-      final d = A64Gp(dst.regId, x ? 64 : 32);
-      if (src is RegOperand) {
-        _e.emit(A64InstId.kMov, [d, A64Gp(src.regId, x ? 64 : 32)]);
-        return AsmJitError.ok;
-      }
-      if (src is MemOperand) {
-        final instId = switch (srcTypeId) {
-          TypeId.int8 => A64InstId.kLdrsb,
-          TypeId.uint8 => A64InstId.kLdrb,
-          TypeId.int16 => A64InstId.kLdrsh,
-          TypeId.uint16 => A64InstId.kLdrh,
-          TypeId.int32 => x ? A64InstId.kLdrsw : A64InstId.kLdr,
-          TypeId.uint32 || TypeId.int64 || TypeId.uint64 => A64InstId.kLdr,
-          _ => null,
-        };
-        if (instId == null) return AsmJitError.invalidState;
-        _e.emit(instId, [d, _mem(src)]);
-        return AsmJitError.ok;
-      }
-    }
-
-    if ((dstTypeId.isFloat || dstTypeId.isVec) &&
-        (srcTypeId.isFloat || srcTypeId.isVec)) {
-      if (srcSize != 2 && srcSize != 4 && srcSize != 8 && srcSize != 16) {
-        return AsmJitError.invalidState;
-      }
-      final d = A64Vec(dst.regId, srcSize * 8);
-      if (src is RegOperand) {
-        _e.emit(srcSize <= 4 ? A64InstId.kFmov : A64InstId.kMov,
-            [d, A64Vec(src.regId, srcSize * 8)]);
-        return AsmJitError.ok;
-      }
-      if (src is MemOperand) {
-        _e.emit(A64InstId.kLdr, [d, _mem(src)]);
-        return AsmJitError.ok;
-      }
-    }
-    return AsmJitError.invalidState;
-  }
-
-  // ===========================================================================
-  // Prolog & Epilog
-  // ===========================================================================
-
-  /// `EmitHelper::emit_prolog()`.
-  AsmJitError emitProlog(FuncFrame frame) {
-    final e = _e;
-    final pei = _PrologEpilogInfo(frame);
-
-    // Emit: 'bti {jc}' (indirect branch protection).
-    if (frame.hasAttribute(FuncAttributes.kIndirectBranchProtection)) {
-      e.bti(A64BTI.kJC);
-    }
-
-    final adjustInitialOffset = pei.sizeTotal;
-    for (final group in const [RegGroup.gp, RegGroup.vec]) {
-      final pairs = pei.groups[group.index];
-      final reg = _groupRegs[group.index];
-      // `Str`/`Stp` and `Str_v`/`Stp_v` (emit() picks the vector forms by
-      // the operands).
-      const single = A64InstId.kStr, pair = A64InstId.kStp;
-      for (var i = 0; i < pairs.length; i++) {
-        final (id0, id1, offset) = pairs[i];
-        final mem = offset == 0 && adjustInitialOffset != 0
-            ? A64Mem.preIndex(sp, -adjustInitialOffset)
-            : A64Mem.baseOffset(sp, offset);
-        if (id1 == Reg.kIdBad) {
-          e.emit(single, [reg(id0), mem]);
-        } else {
-          e.emit(pair, [reg(id0), reg(id1), mem]);
-        }
-        if (i == 0 && frame.hasPreservedFP) e.mov(x29, sp);
-      }
-    }
-
-    if (frame.stackAdjustment != 0) {
-      final adj = frame.stackAdjustment;
-      if (adj <= 0xFFF) {
-        e.sub(sp, sp, adj);
-      } else if (adj <= 0xFFFFFF) {
-        // TODO: [ARM] Prolog - we must touch the pages otherwise it's
-        // undefined (upstream).
-        e.sub(sp, sp, adj & 0x000FFF);
-        e.sub(sp, sp, adj & 0xFFF000);
-      } else {
-        return AsmJitError.invalidState;
-      }
-    }
-    return AsmJitError.ok;
-  }
-
-  /// `EmitHelper::emit_epilog()`.
-  AsmJitError emitEpilog(FuncFrame frame) {
-    final e = _e;
-    final pei = _PrologEpilogInfo(frame);
-    final adjustInitialOffset = pei.sizeTotal;
-
-    if (frame.stackAdjustment != 0) {
-      final adj = frame.stackAdjustment;
-      if (adj <= 0xFFF) {
-        e.add(sp, sp, adj);
-      } else if (adj <= 0xFFFFFF) {
-        e.add(sp, sp, adj & 0x000FFF);
-        e.add(sp, sp, adj & 0xFFF000);
-      } else {
-        return AsmJitError.invalidState;
-      }
-    }
-
-    for (final group in const [RegGroup.vec, RegGroup.gp]) {
-      final pairs = pei.groups[group.index];
-      final reg = _groupRegs[group.index];
-      for (var i = pairs.length - 1; i >= 0; i--) {
-        final (id0, id1, offset) = pairs[i];
-        final mem = offset == 0 && adjustInitialOffset != 0
-            ? A64Mem.postIndex(sp, adjustInitialOffset)
-            : A64Mem.baseOffset(sp, offset);
-        if (id1 == Reg.kIdBad) {
-          e.emit(A64InstId.kLdr, [reg(id0), mem]);
-        } else {
-          e.emit(A64InstId.kLdp, [reg(id0), reg(id1), mem]);
-        }
-      }
-    }
-
-    e.ret(x30);
-    return AsmJitError.ok;
-  }
-
-  /// `group_regs` (`x0`, `d0`) by register id.
-  static final _groupRegs = <BaseReg Function(int)>[
-    (id) => A64Gp(id, 64),
-    (id) => A64Vec(id, 64),
-  ];
+  if (op is int) return Imm(op);
+  if (op is Operand) return op;
+  throw ArgumentError.value(op, 'op', 'not an operand');
 }
 
-/// `PrologEpilogInfo`: the register pairs saved by the prolog, by group
-/// (GP, vector), with their offsets.
-class _PrologEpilogInfo {
-  final groups = <List<(int, int, int)>>[[], []];
-  var sizeTotal = 0;
+/// [EmitHelperTarget] of an AArch64 emitter (`BaseEmitter`): an assembler,
+/// a builder or a compiler (at its cursor), through `emit()` of the typed
+/// instruction API ([A64EmitterExplicit]).
+class A64EmitterTarget implements EmitHelperTarget {
+  final A64EmitterExplicit emitter;
 
-  _PrologEpilogInfo(FuncFrame frame) {
-    const kIdFp = 29, kIdLr = 30;
+  A64EmitterTarget(this.emitter);
+
+  @override
+  Arch get arch => emitter.environment.arch;
+
+  @override
+  Environment get environment => emitter.environment;
+
+  @override
+  RegType get gpRegType => RegType.gp64;
+
+  @override
+  void setInlineComment(String? comment) {
+    final Object e = emitter;
+    if (e is BaseBuilder) {
+      e.setInlineComment(comment);
+    } else if (e is BaseEmitter) {
+      e.inlineComment = comment;
+    }
+  }
+
+  @override
+  AsmJitError emit(int instId, List<Object> operands) {
+    emitter.emit(instId, [
+      for (final op in operands)
+        switch (a64EmitHelperOperandOf(op)) {
+          final Imm imm => imm.value,
+          final LabelOp l => l.label,
+          final o => o,
+        }
+    ]);
+    return AsmJitError.ok;
+  }
+}
+
+/// `PrologEpilogInfo::RegPair`.
+class _RegPair {
+  final List<int> ids = [0xFF, 0xFF];
+  int offset = 0;
+}
+
+/// `PrologEpilogInfo::GroupData`.
+class _GroupData {
+  final List<_RegPair> pairs = List.generate(16, (_) => _RegPair());
+  int pairCount = 0;
+}
+
+/// `PrologEpilogInfo`.
+class _PrologEpilogInfo {
+  final List<_GroupData> groups = [_GroupData(), _GroupData()];
+  int sizeTotal = 0;
+
+  AsmJitError init(FuncFrame frame) {
     var offset = 0;
+
     for (final group in const [RegGroup.gp, RegGroup.vec]) {
-      final pairs = groups[group.index];
+      final data = groups[group.index];
+
+      var n = 0;
+      var pairCount = 0;
+      final pairs = data.pairs;
+
       final slotSize = frame.saveRestoreRegSize(group);
       var savedRegs = frame.savedRegs(group);
 
       if (group == RegGroup.gp && frame.hasPreservedFP) {
         // Must be at the beginning of the push/pop sequence.
-        pairs.add((kIdFp, kIdLr, offset));
+        assert(pairCount == 0);
+
+        pairs[0].offset = offset;
+        pairs[0].ids[0] = _kIdFp;
+        pairs[0].ids[1] = _kIdLr;
+
         offset += slotSize * 2;
-        savedRegs &= ~((1 << kIdFp) | (1 << kIdLr));
+        pairCount++;
+
+        savedRegs &= ~((1 << _kIdFp) | (1 << _kIdLr));
       }
 
-      int? pending;
-      for (var id = 0; id < 32; id++) {
-        if ((savedRegs & (1 << id)) == 0) continue;
-        if (pending == null) {
-          pending = id;
-        } else {
-          pairs.add((pending, id, offset));
+      var bits = savedRegs & 0xFFFFFFFF;
+      while (bits != 0) {
+        var bit = 0;
+        while ((bits >> bit) & 1 == 0) {
+          bit++;
+        }
+        bits &= bits - 1;
+
+        pairs[pairCount].ids[n] = bit;
+
+        if (++n == 2) {
+          pairs[pairCount].offset = offset;
           offset += slotSize * 2;
-          pending = null;
+
+          n = 0;
+          pairCount++;
         }
       }
-      if (pending != null) {
-        pairs.add((pending, Reg.kIdBad, offset));
+
+      if (n == 1) {
+        pairs[pairCount].ids[1] = 0xFF;
+        pairs[pairCount].offset = offset;
         offset += slotSize * 2;
+        pairCount++;
       }
+
+      data.pairCount = pairCount;
     }
+
     sizeTotal = offset;
+    return AsmJitError.ok;
   }
 }
+
+/// `a64::EmitHelper`.
+class A64EmitHelper extends BaseEmitHelper {
+  /// An emit helper emitting with [emitter]: an [EmitHelperTarget] or an
+  /// AArch64 emitter ([A64EmitterExplicit]: assembler, builder or compiler).
+  A64EmitHelper(Object emitter)
+      : super(emitter is EmitHelperTarget
+            ? emitter
+            : A64EmitterTarget(emitter as A64EmitterExplicit));
+
+  void reset(EmitHelperTarget emitter) => this.emitter = emitter;
+
+  static const _sp = A64Gp(A64Gp.kIdSp, 64);
+  static const _x29 = A64Gp(29, 64);
+  static const _x30 = A64Gp(30, 64);
+
+  AsmJitError _emit(int instId, List<Object> ops) => emitter.emit(instId, ops);
+
+  @override
+  AsmJitError emitRegMove(Object dst_, Object src_, TypeId typeId,
+      [String? comment]) {
+    // Invalid or abstract TypeIds are not allowed.
+    assert(typeId.isValid && !typeId.isAbstract);
+
+    emitter.setInlineComment(comment);
+
+    if (dst_ is RegOperand && src_ is MemOperand) {
+      final id = dst_.regId;
+      final src = src_;
+
+      switch (typeId) {
+        case TypeId.int8:
+        case TypeId.uint8:
+          return _emit(A64InstId.kLdrb, [A64Gp(id, 32), src]);
+
+        case TypeId.int16:
+        case TypeId.uint16:
+          return _emit(A64InstId.kLdrh, [A64Gp(id, 32), src]);
+
+        case TypeId.int32:
+        case TypeId.uint32:
+          return _emit(A64InstId.kLdr, [A64Gp(id, 32), src]);
+
+        case TypeId.int64:
+        case TypeId.uint64:
+          return _emit(A64InstId.kLdr, [A64Gp(id, 64), src]);
+
+        default:
+          if (typeId == TypeId.float32 || typeId.isVec32) {
+            return _emit(A64InstId.kLdr, [A64Vec(id, 32), src]);
+          }
+          if (typeId == TypeId.float64 || typeId.isVec64) {
+            return _emit(A64InstId.kLdr, [A64Vec(id, 64), src]);
+          }
+          if (typeId.isVec128) {
+            return _emit(A64InstId.kLdr, [A64Vec(id, 128), src]);
+          }
+      }
+    }
+
+    if (dst_ is MemOperand && src_ is RegOperand) {
+      final dst = dst_;
+      final id = src_.regId;
+
+      switch (typeId) {
+        case TypeId.int8:
+        case TypeId.uint8:
+          return _emit(A64InstId.kStrb, [A64Gp(id, 32), dst]);
+
+        case TypeId.int16:
+        case TypeId.uint16:
+          return _emit(A64InstId.kStrh, [A64Gp(id, 32), dst]);
+
+        case TypeId.int32:
+        case TypeId.uint32:
+          return _emit(A64InstId.kStr, [A64Gp(id, 32), dst]);
+
+        case TypeId.int64:
+        case TypeId.uint64:
+          return _emit(A64InstId.kStr, [A64Gp(id, 64), dst]);
+
+        default:
+          if (typeId == TypeId.float32 || typeId.isVec32) {
+            return _emit(A64InstId.kStr, [A64Vec(id, 32), dst]);
+          }
+          if (typeId == TypeId.float64 || typeId.isVec64) {
+            return _emit(A64InstId.kStr, [A64Vec(id, 64), dst]);
+          }
+          if (typeId.isVec128) {
+            return _emit(A64InstId.kStr, [A64Vec(id, 128), dst]);
+          }
+      }
+    }
+
+    if (dst_ is RegOperand && src_ is RegOperand) {
+      final d = dst_.regId;
+      final s = src_.regId;
+
+      switch (typeId) {
+        case TypeId.int8:
+        case TypeId.uint8:
+        case TypeId.int16:
+        case TypeId.uint16:
+        case TypeId.int32:
+        case TypeId.uint32:
+        case TypeId.int64:
+        case TypeId.uint64:
+          return _emit(A64InstId.kMov, [A64Gp(d, 64), A64Gp(s, 64)]);
+
+        default:
+          if (typeId == TypeId.float32 || typeId.isVec32) {
+            return _emit(A64InstId.kFmov, [A64Vec(d, 32), A64Vec(s, 32)]);
+          }
+          if (typeId == TypeId.float64 || typeId.isVec64) {
+            return _emit(
+                A64InstId.kMov, [A64Vec(d, 128).b8, A64Vec(s, 128).b8]);
+          }
+          if (typeId.isVec128) {
+            return _emit(
+                A64InstId.kMov, [A64Vec(d, 128).b16, A64Vec(s, 128).b16]);
+          }
+      }
+    }
+
+    emitter.setInlineComment(null);
+    return AsmJitError.invalidState;
+  }
+
+  @override
+  AsmJitError emitRegSwap(RegOperand a, RegOperand b, [String? comment]) =>
+      AsmJitError.invalidState;
+
+  @override
+  AsmJitError emitArgMove(
+      RegOperand dst_, TypeId dstTypeId, Object src_, TypeId srcTypeId,
+      [String? comment]) {
+    // Deduce optional `dst_type_id`, which may be `TypeId::kVoid` in some
+    // cases.
+    if (dstTypeId == TypeId.void_) {
+      dstTypeId = RegUtils.typeIdOf(dst_.regType);
+    }
+
+    // Invalid or abstract TypeIds are not allowed.
+    assert(dstTypeId.isValid && !dstTypeId.isAbstract);
+    assert(srcTypeId.isValid && !srcTypeId.isAbstract);
+
+    final dst = RegOperand.from(dst_);
+    final Object src = src_ is RegOperand
+        ? RegOperand.from(src_)
+        : MemOperand.from(src_ as MemOperand);
+
+    final dstSize = dstTypeId.sizeInBytes;
+    final srcSize = srcTypeId.sizeInBytes;
+
+    if (dstTypeId.isInt) {
+      if (srcTypeId.isInt) {
+        final x = dstSize == 8;
+        dst.setRegType(x ? RegType.gp64 : RegType.gp32);
+        emitter.setInlineComment(comment);
+
+        if (src is RegOperand) {
+          src.setRegType(dst.regType);
+          return _emit(A64InstId.kMov, [dst, src]);
+        } else if (src is MemOperand) {
+          final int instId;
+          switch (srcTypeId) {
+            case TypeId.int8:
+              instId = A64InstId.kLdrsb;
+            case TypeId.uint8:
+              instId = A64InstId.kLdrb;
+            case TypeId.int16:
+              instId = A64InstId.kLdrsh;
+            case TypeId.uint16:
+              instId = A64InstId.kLdrh;
+            case TypeId.int32:
+              instId = x ? A64InstId.kLdrsw : A64InstId.kLdr;
+            case TypeId.uint32:
+              instId = A64InstId.kLdr;
+            case TypeId.int64:
+              instId = A64InstId.kLdr;
+            case TypeId.uint64:
+              instId = A64InstId.kLdr;
+            default:
+              return AsmJitError.invalidState;
+          }
+          return _emit(instId, [dst, src]);
+        }
+      }
+    }
+
+    if (dstTypeId.isFloat || dstTypeId.isVec) {
+      if (srcTypeId.isFloat || srcTypeId.isVec) {
+        switch (srcSize) {
+          case 2:
+            dst.setRegType(RegType.vec16);
+          case 4:
+            dst.setRegType(RegType.vec32);
+          case 8:
+            dst.setRegType(RegType.vec64);
+          case 16:
+            dst.setRegType(RegType.vec128);
+          default:
+            return AsmJitError.invalidState;
+        }
+
+        emitter.setInlineComment(comment);
+
+        if (src is RegOperand) {
+          src.setRegType(dst.regType);
+          if (srcSize <= 4) {
+            return _emit(A64InstId.kFmov, [dst, src]);
+          }
+          // `mov_v` of the registers of [dst] type (`mov v.16b`).
+          return _emit(A64InstId.kMov, [dst, src]);
+        } else if (src is MemOperand) {
+          return _emit(A64InstId.kLdr, [dst, src]);
+        }
+      }
+    }
+
+    return AsmJitError.invalidState;
+  }
+
+  // Emit Prolog & Epilog
+  // --------------------
+
+  /// `emit_prolog()`.
+  AsmJitError emitProlog(FuncFrame frame) {
+    final pei = _PrologEpilogInfo();
+    var err = pei.init(frame);
+    if (err != AsmJitError.ok) return err;
+
+    const groupRegs = [RegType.gp64, RegType.vec64];
+    const singleInsts = [A64InstId.kStr, A64InstId.kStr];
+    const pairInsts = [A64InstId.kStp, A64InstId.kStp];
+
+    // Emit: 'bti {jc}' (indirect branch protection).
+    if (frame.hasIndirectBranchProtection) {
+      err = _emit(A64InstId.kBti, [A64BTI.kJC]);
+      if (err != AsmJitError.ok) return err;
+    }
+
+    final adjustInitialOffset = pei.sizeTotal;
+
+    for (final group in const [RegGroup.gp, RegGroup.vec]) {
+      final data = pei.groups[group.index];
+      final pairCount = data.pairCount;
+
+      final regType = groupRegs[group.index];
+      final mem = MemOperand(RegType.gp64, A64Gp.kIdSp);
+
+      for (var i = 0; i < pairCount; i++) {
+        final pair = data.pairs[i];
+
+        mem.offset = pair.offset;
+        if (pair.offset == 0 && adjustInitialOffset != 0) {
+          mem.offset = -adjustInitialOffset;
+          mem.offsetMode = 1; // make_pre_index()
+        }
+
+        if (pair.ids[1] == 0xFF) {
+          err = _emit(singleInsts[group.index],
+              [RegOperand(regType, pair.ids[0]), MemOperand.from(mem)]);
+        } else {
+          err = _emit(pairInsts[group.index], [
+            RegOperand(regType, pair.ids[0]),
+            RegOperand(regType, pair.ids[1]),
+            MemOperand.from(mem)
+          ]);
+        }
+        if (err != AsmJitError.ok) return err;
+
+        mem.offsetMode = 0; // reset_offset_mode()
+
+        if (i == 0 && frame.hasPreservedFP) {
+          err = _emit(A64InstId.kMov, [_x29, _sp]);
+          if (err != AsmJitError.ok) return err;
+        }
+      }
+    }
+
+    if (frame.hasStackAdjustment) {
+      final adj = frame.stackAdjustment;
+      if (adj <= 0xFFF) {
+        err = _emit(A64InstId.kSub, [_sp, _sp, adj]);
+      } else if (adj <= 0xFFFFFF) {
+        // TODO: [ARM] Prolog - we must touch the pages otherwise it's
+        // undefined.
+        err = _emit(A64InstId.kSub, [_sp, _sp, adj & 0x000FFF]);
+        if (err == AsmJitError.ok) {
+          err = _emit(A64InstId.kSub, [_sp, _sp, adj & 0xFFF000]);
+        }
+      } else {
+        return AsmJitError.invalidState;
+      }
+      if (err != AsmJitError.ok) return err;
+    }
+
+    return AsmJitError.ok;
+  }
+
+  /// `emit_epilog()`.
+  AsmJitError emitEpilog(FuncFrame frame) {
+    final pei = _PrologEpilogInfo();
+    var err = pei.init(frame);
+    if (err != AsmJitError.ok) return err;
+
+    const groupRegs = [RegType.gp64, RegType.vec64];
+    const singleInsts = [A64InstId.kLdr, A64InstId.kLdr];
+    const pairInsts = [A64InstId.kLdp, A64InstId.kLdp];
+
+    final adjustInitialOffset = pei.sizeTotal;
+
+    if (frame.hasStackAdjustment) {
+      final adj = frame.stackAdjustment;
+      if (adj <= 0xFFF) {
+        err = _emit(A64InstId.kAdd, [_sp, _sp, adj]);
+      } else if (adj <= 0xFFFFFF) {
+        err = _emit(A64InstId.kAdd, [_sp, _sp, adj & 0x000FFF]);
+        if (err == AsmJitError.ok) {
+          err = _emit(A64InstId.kAdd, [_sp, _sp, adj & 0xFFF000]);
+        }
+      } else {
+        return AsmJitError.invalidState;
+      }
+      if (err != AsmJitError.ok) return err;
+    }
+
+    for (var g = 1; g >= 0; g--) {
+      final group = RegGroup.values[g];
+      final data = pei.groups[group.index];
+      final pairCount = data.pairCount;
+
+      final regType = groupRegs[group.index];
+      final mem = MemOperand(RegType.gp64, A64Gp.kIdSp);
+
+      for (var i = pairCount - 1; i >= 0; i--) {
+        final pair = data.pairs[i];
+
+        mem.offset = pair.offset;
+        if (pair.offset == 0 && adjustInitialOffset != 0) {
+          mem.offset = adjustInitialOffset;
+          mem.offsetMode = 2; // make_post_index()
+        }
+
+        if (pair.ids[1] == 0xFF) {
+          err = _emit(singleInsts[group.index],
+              [RegOperand(regType, pair.ids[0]), MemOperand.from(mem)]);
+        } else {
+          err = _emit(pairInsts[group.index], [
+            RegOperand(regType, pair.ids[0]),
+            RegOperand(regType, pair.ids[1]),
+            MemOperand.from(mem)
+          ]);
+        }
+        if (err != AsmJitError.ok) return err;
+
+        mem.offsetMode = 0; // reset_offset_mode()
+      }
+    }
+
+    return _emit(A64InstId.kRet, [_x30]);
+  }
+}
+
+/// `Gp::kIdFp`.
+const int _kIdFp = 29;
+
+/// `Gp::kIdLr`.
+const int _kIdLr = 30;

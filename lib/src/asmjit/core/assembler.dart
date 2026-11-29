@@ -12,6 +12,7 @@ import 'emitter_utils.dart';
 import 'error.dart';
 import 'fixup.dart';
 import 'formatter.dart';
+import 'builder.dart' show ConstPoolNode;
 import 'globals.dart';
 import 'labels.dart';
 import 'type.dart';
@@ -124,6 +125,48 @@ abstract class BaseAssembler extends BaseEmitter {
       final sb = StringBuffer();
       Formatter.formatData(
           sb, logger.flags, code.env.arch, TypeId.uint8, data, data.length, 1);
+      sb.write('\n');
+      logger.logBuffer(sb);
+    }
+  }
+
+  /// `embed_data_array()` of the bytes [data] of an `EmbedDataNode` (items
+  /// of [typeSize] bytes, little endian).
+  void embedDataBytes(List<int> data, int typeSize) {
+    final items = <int>[];
+    for (var i = 0; i + typeSize <= data.length; i += typeSize) {
+      var v = 0;
+      for (var b = typeSize - 1; b >= 0; b--) {
+        v = (v << 8) | (data[i + b] & 0xFF);
+      }
+      items.add(v);
+    }
+    embedDataArray(typeSize, items);
+  }
+
+  /// `embed_const_pool()`: the constants of [pool], aligned, at its label.
+  void embedConstPool(ConstPoolNode pool) {
+    align(AlignMode.data, pool.alignment);
+    bind(pool.label);
+
+    final size = pool.size;
+    if (size == 0) return;
+
+    final data = pool.data;
+    buffer.emitBytes(data);
+
+    final logger = this.logger;
+    if (logger != null) {
+      var dataSizeLog2 = 0;
+      while ((pool.minItemSize >> dataSizeLog2) & 1 == 0) {
+        dataSizeLog2++;
+      }
+      if (dataSizeLog2 > 3) dataSizeLog2 = 3;
+      final dataSize = 1 << dataSizeLog2;
+
+      final sb = StringBuffer();
+      Formatter.formatData(sb, logger.flags, code.env.arch,
+          _dataTypeIdBySize(dataSize), data, size >> dataSizeLog2);
       sb.write('\n');
       logger.logBuffer(sb);
     }

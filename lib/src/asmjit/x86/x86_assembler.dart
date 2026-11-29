@@ -135,17 +135,23 @@ class X86Assembler extends BaseAssembler
   /// Emits moves required to assign arguments if any remapping is needed
   /// (`emit_args_assignment()`).
   AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) {
-    final helper = X86EmitHelper(this);
+    final helper = X86EmitHelper(this,
+        avxEnabled: frame.isAvxEnabled(),
+        avx512Enabled: frame.isAvx512Enabled());
     return helper.emitArgsAssignment(frame, args);
   }
 
   /// Emits the function prolog described by [frame] (`emit_prolog()`).
-  AsmJitError emitProlog(FuncFrame frame) =>
-      X86EmitHelper(this).emitProlog(frame);
+  AsmJitError emitProlog(FuncFrame frame) => X86EmitHelper(this,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitProlog(frame);
 
   /// Emits the function epilog described by [frame] (`emit_epilog()`).
-  AsmJitError emitEpilog(FuncFrame frame) =>
-      X86EmitHelper(this).emitEpilog(frame);
+  AsmJitError emitEpilog(FuncFrame frame) => X86EmitHelper(this,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitEpilog(frame);
 
   /// Creates an x86 assembler with a new code holder.
   factory X86Assembler.create({Environment? env}) {

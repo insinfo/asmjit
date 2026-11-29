@@ -19,7 +19,8 @@ import 'support.dart' as support;
 import 'emitter.dart';
 import 'formatter.dart';
 import 'inst_api.dart';
-import 'raarch.dart';
+import '../runtime/cpuinfo.dart' show CpuFeatures;
+import 'reg_type.dart';
 
 export 'builder.dart';
 export 'emitter.dart';
@@ -60,18 +61,32 @@ class JumpNode extends InstNode {
       : super(instId, operands, options: options, type: NodeType.jump);
 }
 
-/// Virtual Register Data.
+/// `VirtRegFlags`.
+abstract final class VirtRegFlags {
+  static const int kNone = 0x00;
+
+  /// The virtual register is only used as an argument.
+  static const int kIsFixed = 0x01;
+
+  /// Virtual register is a stack area (`new_stack()`).
+  static const int kIsStackArea = 0x02;
+
+  /// Virtual register has a stack slot assigned by the register allocator.
+  static const int kHasStackSlot = 0x04;
+}
+
+/// Virtual register data (`VirtReg`).
 class VirtReg {
   /// Virtual ID.
   final int id;
 
-  /// Operand signature.
-  final OperandSignature signature;
+  /// Register type of the virtual register (`reg_type()`).
+  final RegType regType;
 
-  /// Virtual size (in bytes).
-  int size;
+  /// Virtual size (in bytes) (`virt_size()`).
+  int virtSize;
 
-  /// Alignment (in bytes).
+  /// Alignment (in bytes), a power of 2 (`alignment()`).
   int alignment;
 
   /// Type ID.
@@ -80,32 +95,97 @@ class VirtReg {
   /// Name (optional).
   String? name;
 
-  /// Internal flags.
-  int flags;
+  /// `VirtRegFlags` without the alignment.
+  int regFlags;
 
-  /// Back-reference to RAWorkReg (during RA).
+  /// Virtual register weight for alloc/spill decisions (`weight()`).
+  int weight = 0;
+
+  /// Home register hint (`home_id_hint()`), `Reg::kIdBad` if none.
+  int homeIdHint = 0xFF;
+
+  /// Stack offset assigned by the register allocator (`stack_offset()`).
+  int stackOffset = 0;
+
+  /// Reference to `RAWorkReg`, used during register allocation.
   Object? workReg;
 
-  // Helpers
-  bool get isStack => (flags & kIsStack) != 0;
+  VirtReg(this.id, this.regType, this.virtSize, this.alignment, this.typeId,
+      {this.name, this.regFlags = VirtRegFlags.kNone});
 
-  // Flags constants
-  static const int kIsStack = 0x1;
+  /// The operand signature (legacy accessor).
+  OperandSignature get signature =>
+      OperandSignature.fromRegTypeAndGroup(regType, RegUtils.groupOf(regType));
 
-  VirtReg(this.id, this.signature, this.size, this.alignment, this.typeId,
-      {this.name, this.flags = 0});
+  /// Virtual size (legacy accessor of [virtSize]).
+  int get size => virtSize;
+  set size(int v) => virtSize = v;
+
+  bool get isFixed => (regFlags & VirtRegFlags.kIsFixed) != 0;
+  bool get isStackArea => (regFlags & VirtRegFlags.kIsStackArea) != 0;
+  bool get hasStackSlot => (regFlags & VirtRegFlags.kHasStackSlot) != 0;
+
+  /// Whether this is a stack area (legacy accessor of [isStackArea]).
+  bool get isStack => isStackArea;
+
+  bool get hasHomeIdHint => homeIdHint != 0xFF;
+  void setHomeIdHint(int id) => homeIdHint = id & 0xFF;
+  void resetHomeIdHint() => homeIdHint = 0xFF;
+
+  void setWeight(int w) => weight = w & 0xFF;
+
+  /// `assign_stack_slot()`.
+  void assignStackSlot(int offset) {
+    regFlags |= VirtRegFlags.kHasStackSlot;
+    stackOffset = offset;
+  }
+
+  // Flags constants (legacy).
+  static const int kIsStack = VirtRegFlags.kIsStackArea;
+}
+
+/// A register of an argument pack of a [FuncNode] (`RegOnly`).
+class RegOnly {
+  RegType type = RegType.none;
+  int id = 0;
+
+  bool get isReg => type != RegType.none;
+
+  /// Alias of [id].
+  int get regId => id;
+
+  void init(RegType type, int id) {
+    this.type = type;
+    this.id = id;
+  }
+
+  void reset() {
+    type = RegType.none;
+    id = 0;
+  }
+}
+
+/// `FuncNode::ArgPack`: the virtual registers of one function argument.
+class FuncNodeArgPack {
+  final List<RegOnly> _values =
+      List.generate(Globals.kMaxValuePack, (_) => RegOnly());
+
+  RegOnly operator [](int valueIndex) => _values[valueIndex];
 }
 
 /// Function node represents a function used by [BaseCompiler].
 class FuncNode extends LabelNode {
   final FuncDetail funcDetail = FuncDetail();
   final FuncFrame funcFrame = FuncFrame();
+
+  /// Function exit label (`exit_node()`).
   LabelNode? exitNode;
+
+  /// Function end sentinel (`end_node()`).
   SentinelNode? end;
 
-  /// Arguments mapped to virtual registers.
-  /// Each argument index maps to a list of registers (ArgPack in C++).
-  List<FuncValuePack>? _argPacks;
+  /// Arguments mapped to virtual registers (`_args`).
+  List<FuncNodeArgPack>? _argPacks;
 
   FuncNode([int labelId = Globals.kInvalidId])
       : super(Label(labelId), type: NodeType.func);
@@ -127,30 +207,29 @@ class FuncNode extends LabelNode {
 
   int get argCount => funcDetail.argCount;
 
-  List<FuncValuePack>? get argPacks => _argPacks;
+  List<FuncNodeArgPack>? get argPacks => _argPacks;
 
   bool get hasRet => funcDetail.hasRet();
 
-  FuncValuePack argPack(int argIndex) {
+  /// `arg_pack(arg_index)`.
+  FuncNodeArgPack argPack(int argIndex) {
     if (_argPacks == null || argIndex >= _argPacks!.length) {
       throw RangeError.index(argIndex, _argPacks ?? [], "argPacks");
     }
     return _argPacks![argIndex];
   }
 
+  /// `set_arg(arg_index, value_index, reg)`.
   void setArg(int argIndex, int valueIndex, BaseReg virtReg) {
     if (_argPacks == null) return;
-    _argPacks![argIndex]
-        .assignReg(valueIndex, Reg(regType: virtReg.type, id: virtReg.id));
+    _argPacks![argIndex][valueIndex].init(virtReg.type, virtReg.id);
   }
-
-  // _initArgs removed as it was unused and implemented differently in C++ (via addFunc logic)
 }
 
 /// Function return, used by [BaseCompiler].
 class FuncRetNode extends InstNode {
   FuncRetNode(List<Operand> operands)
-      : super(0 /* kIdAbstract */, operands, type: NodeType.funcRet);
+      : super(kInstIdAbstract, operands, type: NodeType.funcRet);
 }
 
 /// Function invocation, used by [BaseCompiler] (`InvokeNode`).
@@ -210,64 +289,11 @@ class InvokeNode extends InstNode {
       _args[argIndex][valueIndex] = op;
 }
 
-/// Basic Block node (Dart specific for now, pending C++ parity research).
-/// Represents a block in the CFG.
-class BlockNode extends LabelNode {
-  final List<BlockNode> predecessors = [];
-  final List<BlockNode> successors = [];
-
-  // Liveness analysis sets
-  final Set<BaseReg> use = {};
-  final Set<BaseReg> def = {};
-  final Set<BaseReg> liveIn = {};
-  final Set<BaseReg> liveOut = {};
-
-  BlockNode(Label label) : super(label);
-
-  void addSuccessor(BlockNode block) {
-    if (!successors.contains(block)) {
-      successors.add(block);
-      if (!block.predecessors.contains(this)) {
-        block.predecessors.add(this);
-      }
-    }
-  }
-
-  void resetLiveness() {
-    use.clear();
-    def.clear();
-    liveIn.clear();
-    liveOut.clear();
-  }
-
-  @override
-  String toString() =>
-      'BlockNode(L${label.id}, preds:${predecessors.length}, succs:${successors.length})';
-
-  BaseNode? get lastNode {
-    BaseNode? node = this;
-    while (node?.next != null && node?.next is! BlockNode) {
-      node = node!.next;
-    }
-    return node;
-  }
-}
-
 /// Abstract Compiler Pass.
 abstract class CompilerPass {
   final BaseCompiler compiler;
   CompilerPass(this.compiler);
   void run(NodeList nodes);
-}
-
-/// Interface for instruction analysis.
-abstract class InstructionAnalyzer {
-  bool isJoin(InstNode node);
-  bool isJump(InstNode node);
-  bool isUnconditionalJump(InstNode node);
-  bool isReturn(InstNode node);
-  Label? getJumpTarget(InstNode node);
-  void analyze(BaseNode node, Set<BaseReg> def, Set<BaseReg> use);
 }
 
 /// BaseCompiler implementation.
@@ -281,11 +307,12 @@ class BaseCompiler extends BaseBuilder {
   /// Stores jump annotations.
   final List<JumpAnnotation> _jumpAnnotations = [];
 
-  /// Instruction analyzer of the architecture (set by [CFGBuilder]).
-  InstructionAnalyzer? instructionAnalyzer;
-
   /// Local and global constant pools.
   late final ConstPool? _constPools;
+
+  /// CPU features of the target (`code()->cpu_features()`); the register
+  /// allocator checks them before patching a register operand to memory.
+  CpuFeatures cpuFeatures = CpuFeatures();
 
   BaseCompiler({Environment? env, LabelManager? labelManager})
       : _env = env ?? Environment.host(),
@@ -296,11 +323,6 @@ class BaseCompiler extends BaseBuilder {
   /// Finalizes the compiler (runs passes).
   void finalize() {
     runPasses();
-  }
-
-  /// Architecture hooks used by the register allocator ([RAPass]).
-  RAArch createRAArch() {
-    throw UnimplementedError('createRAArch not implemented for $arch');
   }
 
   /// Serializes the builder's IR to an assembler.
@@ -332,8 +354,15 @@ class BaseCompiler extends BaseBuilder {
 
   FuncNode? get func => _func;
 
-  /// Get virtual registers.
-  List<VirtReg> get virtRegs => List.unmodifiable(_virtRegs);
+  /// Virtual registers (`virt_regs()`), indexed by `virt_id - kMinVirtId`.
+  List<VirtReg> get virtRegs => _virtRegs;
+
+  /// Whether [id] is the id of a virtual register of this compiler
+  /// (`is_virt_id_valid()`).
+  bool isVirtIdValid(int id) {
+    final index = id - Globals.kMinVirtId;
+    return index >= 0 && index < _virtRegs.length;
+  }
 
   /// The virtual register with the operand id [id] (`virt_reg_by_id()`), or
   /// null if [id] is not a virtual register of this compiler.
@@ -372,81 +401,128 @@ class BaseCompiler extends BaseBuilder {
     final pool = _constPoolNodes[ConstPoolScope.global.index];
     if (pool != null) {
       nodes.append(pool);
+      registerLabelNode(pool);
       _constPoolNodes[ConstPoolScope.global.index] = null;
     }
   }
 
-  /// internal
-  int _virtIdCounter = Globals.kMinVirtId;
-
-  int _newVirtId() {
-    // Create a simplified VirtReg for raw ID requests (legacy support)
-    // Ideally we shouldn't use this.
-    final id = _virtIdCounter++;
-    // We must push a placeholder to _virtRegs to keep indices in sync
-    _virtRegs.add(VirtReg(id, OperandSignature(0), 0, 0, TypeId.void_));
-    return id;
-  }
-
-  // Legacy alias for compatibility during porting
-  int newVirtId() => _newVirtId();
-
+  /// `new_virt_reg()`: a virtual register of [typeId]; the register type is
+  /// the one of [signature].
   VirtReg newVirtReg(TypeId typeId, OperandSignature signature,
       [String? name]) {
-    final id = _virtIdCounter++;
-    int size = typeId.sizeInBytes;
-    // Default alignment based on size
-    int alignment = size > 0 ? support.min(size, 64) : 1;
-    // Ensure power of 2
-    if (!support.isPowerOf2(alignment)) {
-      alignment = 1; // Fallback
-    }
+    final index = _virtRegs.length;
+    final regType = RegType.values[
+        (signature.value >> OperandSignature.kRegTypeShift) &
+            OperandSignature.kRegTypeMask];
 
-    final vReg = VirtReg(id, signature, size, alignment, typeId, name: name);
-    // Explicitly handle array growth? List does it automatically.
+    final size = typeId.sizeInBytes;
+    final alignmentLog2 = 31 - _clz32((size < 64 ? size : 64) | 1);
+
+    final vReg = VirtReg(
+        Globals.kMinVirtId + index, regType, size, 1 << alignmentLog2, typeId,
+        name: name);
     _virtRegs.add(vReg);
     return vReg;
   }
 
-  /// Allocates a new virtual stack slot.
-  ///
-  /// Returns the [VirtReg] representing the stack slot.
-  /// The caller should create the appropriate Memory Operand (e.g. X86Mem).
+  static int _clz32(int v) {
+    var n = 0;
+    for (var bit = 31; bit >= 0; bit--) {
+      if ((v >> bit) & 1 != 0) break;
+      n++;
+    }
+    return n;
+  }
+
+  /// `_new_stack()`: the virtual register of a new stack area of [size]
+  /// bytes; the architecture creates the memory operand (a register home of
+  /// the virtual register).
   VirtReg createStackVirtReg(int size, int alignment, [String? name]) {
-    if (size == 0) throw ArgumentError("Size must be > 0");
-    if (!support.isZeroOrPowerOf2(alignment))
-      throw ArgumentError("Alignment must be power of 2");
+    if (size == 0 || !support.isZeroOrPowerOf2(alignment)) {
+      throw AsmJitException(AsmJitError.invalidArgument, 'newStack');
+    }
 
     if (alignment == 0) alignment = 1;
     if (alignment > 64) alignment = 64;
 
-    // Create VirtReg for stack
-    // Stack slots have TypeId.void_ usually, or specific if known.
-    final vReg = newVirtReg(TypeId.void_, OperandSignature(0), name);
-    vReg.size = size;
+    final vReg = newVirtReg(TypeId.void_, const OperandSignature(0), name);
+    vReg.virtSize = size;
     vReg.alignment = alignment;
-    vReg.flags |= VirtReg.kIsStack;
+    vReg.regFlags |= VirtRegFlags.kIsStackArea;
 
     return vReg;
   }
 
+  /// A register home memory operand of a new stack area (`_new_stack()`),
+  /// created by the architecture compiler.
+  BaseMem newStackRegHome(int size, int alignment, [String? name]) =>
+      throw UnimplementedError('newStack is not implemented for $arch');
+
+  /// The base id of the memory operand [mem] (`base_id()`).
+  int memBaseId(BaseMem mem) => mem.base?.id ?? 0;
+
+  /// `set_stack_size()`.
+  AsmJitError setStackSize(int virtId, int newSize, int newAlignment) {
+    if (!isVirtIdValid(virtId)) return AsmJitError.invalidVirtId;
+    if (!support.isZeroOrPowerOf2(newAlignment)) {
+      return AsmJitError.invalidArgument;
+    }
+
+    final virtReg = virtRegById(virtId)!;
+    if (newSize != 0) virtReg.virtSize = newSize;
+    if (newAlignment != 0) {
+      virtReg.alignment = newAlignment < 64 ? newAlignment : 64;
+    }
+
+    // This is required if the RAPass is already running. There is a chance
+    // that a stack-slot has been already allocated and in that case it has
+    // to be updated as well, otherwise we would allocate wrong amount of
+    // memory.
+    final workReg = virtReg.workReg;
+    if (workReg != null) {
+      final slot = (workReg as dynamic).stackSlot;
+      if (slot != null) {
+        slot.size = virtReg.virtSize;
+        slot.alignment = virtReg.alignment;
+      }
+    }
+    return AsmJitError.ok;
+  }
+
+  /// `new_func_node()`: the function node with its exit label and end
+  /// sentinel (the exit label is created first, as upstream).
   FuncNode newFunc(FuncSignature signature) {
-    // As `new_func_node()`, which registers a label for the function node.
+    final exitNode = LabelNode(newLabel());
     final func = FuncNode(newLabel().id);
+    func.exitNode = exitNode;
+    func.end = SentinelNode(SentinelType.funcEnd);
+
     final err = func.funcDetail.init(signature, _env);
     if (err != AsmJitError.ok) {
       throw AsmJitException(err, "Failed to initialize function detail");
     }
 
-    // Initialize frame with details from function
+    // If the Target guarantees greater stack alignment than required by the
+    // calling convention then override it as we can prevent having to
+    // perform dynamic stack alignment
+    final environmentStackAlignment = _env.stackAlignment;
+    if (func.funcDetail.callConv.naturalStackAlignment <
+        environmentStackAlignment) {
+      func.funcDetail.callConv
+          .setNaturalStackAlignment(environmentStackAlignment);
+    }
+
+    // Initialize the function frame.
     final frameErr = func.frame.init(func.funcDetail);
     if (frameErr != AsmJitError.ok) {
       throw AsmJitException(frameErr, "Failed to initialize function frame");
     }
 
-    // Initialize arg packs
-    func._argPacks = List.generate(func.argCount, (_) => FuncValuePack());
+    // Allocate space for function arguments.
+    func._argPacks = List.generate(func.argCount, (_) => FuncNodeArgPack());
 
+    registerLabelNode(exitNode);
+    registerLabelNode(func);
     return func;
   }
 
@@ -455,32 +531,16 @@ class BaseCompiler extends BaseBuilder {
     return addFuncNode(func);
   }
 
-  /// Adds [func] (`add_func_node()`): the function node, its entry block,
-  /// its exit label and its end sentinel; the cursor is left after the entry
-  /// block, so the body goes between the entry and the exit label.
+  /// `add_func()`: adds [func], its exit label and its end sentinel; the
+  /// cursor is left after the function node.
   FuncNode addFuncNode(FuncNode func) {
     _func = func;
-    addNode(func);
-
-    // Create and add entry block
-    final entryBlock = BlockNode(newLabel());
-    addNode(entryBlock);
-
-    final exitNode = LabelNode(newLabel());
-    final endNode = SentinelNode(SentinelType.funcEnd);
-    func.exitNode = exitNode;
-    func.end = endNode;
-
-    final prev = cursor;
-    addNode(exitNode); // Function exit label.
-    addNode(endNode); // Function end sentinel.
+    addNode(func); // Function node.
+    final prev = cursor; // {CURSOR}.
+    addNode(func.exitNode!); // Function exit label.
+    addNode(func.end!); // Function end sentinel.
     setCursor(prev);
     return func;
-  }
-
-  @override
-  void bind(Label label) {
-    addNode(BlockNode(label));
   }
 
   final List<CompilerPass> _passes = [];
@@ -515,33 +575,27 @@ class BaseCompiler extends BaseBuilder {
     final func = _func;
     if (func == null) return AsmJitError.invalidState;
 
-    // Upstream emits the epilog once, at the exit label, so a function whose
-    // body can fall through its end returns there; the port emits the epilog
-    // at each return, so such a function gets an explicit return.
-    final exitNode = func.exitNode!;
-    final last = exitNode.prev;
-    final analyzer = instructionAnalyzer;
-    final fallsThrough = !(last is FuncRetNode ||
-        (last is InstNode &&
-            analyzer != null &&
-            (analyzer.isUnconditionalJump(last) || analyzer.isReturn(last))));
-    if (fallsThrough) nodes.insertBefore(FuncRetNode(const []), exitNode);
-
     // Add the local constant pool at the end of the function (if exists).
     final localPool = _constPoolNodes[ConstPoolScope.local.index];
     if (localPool != null) {
-      nodes.insertBefore(localPool, func.end!);
+      setCursor(func.end!.prev);
+      addNode(localPool);
+      registerLabelNode(localPool);
       _constPoolNodes[ConstPoolScope.local.index] = null;
     }
 
+    // Mark as finished.
     _func = null;
     setCursor(func.end);
     return AsmJitError.ok;
   }
 
-  /// Create new FuncRetNode.
+  /// Create new FuncRetNode (`new_func_ret_node()`).
   FuncRetNode newFuncRetNode(Operand o0, Operand o1) {
-    return FuncRetNode([o0, o1]);
+    return FuncRetNode([
+      if (!o0.isNone || !o1.isNone) o0,
+      if (!o1.isNone) o1,
+    ]);
   }
 
   /// Add FuncRetNode to instruction stream.
@@ -572,6 +626,8 @@ class BaseCompiler extends BaseBuilder {
   InvokeNode addInvokeNode(
       int instId, Operand target, FuncSignature signature) {
     final node = newInvokeNode(instId, target, signature);
+    node.options |= instOptions;
+    instOptions = 0;
     addNode(node);
     return node;
   }
@@ -581,249 +637,5 @@ class BaseCompiler extends BaseBuilder {
     final annotation = JumpAnnotation(this, _jumpAnnotations.length);
     _jumpAnnotations.add(annotation);
     return annotation;
-  }
-  // ===========================================================================
-  // RA Emission Interface
-  // ===========================================================================
-
-  void emitMove(Operand dst, Operand src) {
-    throw UnimplementedError('emitMove not implemented for this architecture');
-  }
-
-  void emitSwap(Operand a, Operand b) {
-    throw UnimplementedError('emitSwap not implemented for this architecture');
-  }
-
-  void emitLoad(Operand dst, Operand src) {
-    // Usually same as move, but semantic difference for RA
-    emitMove(dst, src);
-  }
-
-  void emitSave(Operand dst, Operand src) {
-    // Usually same as move
-    emitMove(dst, src);
-  }
-
-  BaseMem newStackSlot(int baseId, int offset, int size) {
-    throw UnimplementedError();
-  }
-}
-
-/// CFG Builder Pass.
-class CFGBuilder extends CompilerPass {
-  final InstructionAnalyzer analyzer;
-
-  CFGBuilder(BaseCompiler compiler, this.analyzer) : super(compiler) {
-    compiler.instructionAnalyzer = analyzer;
-  }
-
-  @override
-  void run(NodeList nodes) {
-    _resetGraph(nodes);
-    _buildBlocks(nodes);
-    _linkBlocks(nodes);
-  }
-
-  void _resetGraph(NodeList nodes) {
-    for (final node in nodes.nodes) {
-      if (node is BlockNode) {
-        node.predecessors.clear();
-        node.successors.clear();
-      }
-    }
-  }
-
-  /// Blocks start at [BlockNode]s (bound labels). As in upstream
-  /// `RACFGBuilderT`, a jump also ends its block: the code after a jump that
-  /// is not already a block gets a new [BlockNode], so the register
-  /// assignment at the jump is the exit assignment of its block (the state
-  /// both edges see).
-  void _buildBlocks(NodeList nodes) {
-    compiler.instructionAnalyzer = analyzer;
-    for (final node in nodes.nodes.toList()) {
-      if (node is! InstNode || node is FuncRetNode) continue;
-      // Jumps to a label and jumps through a register or memory operand
-      // (jump tables) end the block.
-      if (!analyzer.isJump(node) ||
-          (analyzer.getJumpTarget(node) == null &&
-              !analyzer.isUnconditionalJump(node))) {
-        continue;
-      }
-      final next = node.next;
-      // A BlockNode (or the function's exit label) already starts a block.
-      if (next == null || next is LabelNode || next is SentinelNode) continue;
-      nodes.insertAfter(BlockNode(compiler.newLabel()), node);
-    }
-  }
-
-  void _linkBlocks(NodeList nodes) {
-    final labelMap = <int, BlockNode>{};
-    for (final node in nodes.nodes) {
-      if (node is BlockNode) {
-        labelMap[node.label.id] = node;
-      }
-    }
-
-    BlockNode? currentBlock;
-    // Blocks of the current function and the blocks ending with a jump
-    // whose targets are unknown (`blocks_with_unknown_jumps`).
-    var funcBlocks = <BlockNode>[];
-    final unknownJumps = <(BlockNode, List<BlockNode>)>[];
-    for (final node in nodes.nodes) {
-      if (node is FuncNode) {
-        funcBlocks = [];
-      } else if (node is BlockNode) {
-        currentBlock = node;
-        funcBlocks.add(node);
-      } else if (node is InstNode && currentBlock != null) {
-        // An unfollowed jump (`kUnfollow`) has no successors.
-        if (analyzer.isJump(node) &&
-            (node.options & kInstOptionUnfollow) == 0) {
-          final target = analyzer.getJumpTarget(node);
-          if (target != null) {
-            final targetBlock = labelMap[target.id];
-            if (targetBlock != null) {
-              currentBlock.addSuccessor(targetBlock);
-            }
-          } else if (analyzer.isUnconditionalJump(node) &&
-              !analyzer.isReturn(node)) {
-            // A jump through a register or memory operand: its annotation
-            // lists the targets, otherwise it can reach any block.
-            final annotation = node is JumpNode ? node.annotation : null;
-            if (annotation != null) {
-              for (final id in annotation.labelIds) {
-                final targetBlock = labelMap[id];
-                if (targetBlock != null &&
-                    !currentBlock.successors.contains(targetBlock)) {
-                  currentBlock.addSuccessor(targetBlock);
-                }
-              }
-            } else {
-              unknownJumps.add((currentBlock, funcBlocks));
-            }
-          }
-        }
-        // A function return (`FuncRetNode`) ends the flow like `ret`.
-        if (!analyzer.isUnconditionalJump(node) &&
-            !analyzer.isReturn(node) &&
-            node is! FuncRetNode) {
-          _addFallthroughSuccessor(currentBlock, node, labelMap);
-        }
-      }
-    }
-
-    // `handle_block_with_unknown_jump()`: every block of the function except
-    // the entry block (it holds the prolog) and the consecutive block.
-    for (final (block, blocks) in unknownJumps) {
-      final consecutive = _nextBlockAfter(block);
-      for (final candidate in blocks.skip(1)) {
-        if (identical(candidate, consecutive) ||
-            block.successors.contains(candidate)) {
-          continue;
-        }
-        block.addSuccessor(candidate);
-      }
-    }
-  }
-
-  static BlockNode? _nextBlockAfter(BlockNode block) {
-    var next = block.next;
-    while (next != null && next is! BlockNode) {
-      if (next is SentinelNode) return null;
-      next = next.next;
-    }
-    return next as BlockNode?;
-  }
-
-  void _addFallthroughSuccessor(
-      BlockNode current, BaseNode node, Map<int, BlockNode> labelMap) {
-    var next = node.next;
-    while (next != null) {
-      if (next is BlockNode) {
-        current.addSuccessor(next);
-        break;
-      }
-      // The flow never falls through the end of a function.
-      if (next is SentinelNode && next.sentinelType == SentinelType.funcEnd) {
-        break;
-      }
-      next = next.next;
-    }
-  }
-}
-
-/// Liveness Analysis Pass.
-class LivenessAnalysis extends CompilerPass {
-  final CFGBuilder cfgBuilder;
-
-  LivenessAnalysis(BaseCompiler compiler, this.cfgBuilder) : super(compiler);
-
-  @override
-  void run(NodeList nodes) {
-    cfgBuilder.run(nodes);
-
-    final blocks = <BlockNode>[];
-    for (final node in nodes.nodes) {
-      if (node is BlockNode) {
-        node.resetLiveness();
-        blocks.add(node);
-      }
-    }
-
-    BlockNode? current;
-    for (final node in nodes.nodes) {
-      if (node is BlockNode) {
-        current = node;
-      } else if (node is InstNode && current != null) {
-        _accumulateDefUse(cfgBuilder.analyzer, current, node);
-      }
-    }
-
-    bool changed = true;
-    while (changed) {
-      changed = false;
-      for (final block in blocks.reversed) {
-        final liveOut = <BaseReg>{};
-        for (final succ in block.successors) {
-          liveOut.addAll(succ.liveIn);
-        }
-
-        final liveIn = <BaseReg>{}
-          ..addAll(block.use)
-          ..addAll(liveOut.where((r) => !block.def.contains(r)));
-
-        if (!_setEquals(block.liveOut, liveOut)) {
-          block.liveOut.clear();
-          block.liveOut.addAll(liveOut);
-          changed = true;
-        }
-        if (!_setEquals(block.liveIn, liveIn)) {
-          block.liveIn.clear();
-          block.liveIn.addAll(liveIn);
-          changed = true;
-        }
-      }
-    }
-  }
-
-  void _accumulateDefUse(
-      InstructionAnalyzer analyzer, BlockNode block, InstNode inst) {
-    final instDef = <BaseReg>{};
-    final instUse = <BaseReg>{};
-    analyzer.analyze(inst, instDef, instUse);
-
-    for (final u in instUse) {
-      if (!block.def.contains(u)) {
-        block.use.add(u);
-      }
-    }
-    for (final d in instDef) {
-      block.def.add(d);
-    }
-  }
-
-  bool _setEquals(Set<BaseReg> a, Set<BaseReg> b) {
-    if (a.length != b.length) return false;
-    return a.containsAll(b);
   }
 }

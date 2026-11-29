@@ -42,6 +42,11 @@ class X86Mem extends BaseMem {
   /// (`ptr_rel`).
   final int addrType;
 
+  /// `OperandSignature::kMemRegHomeFlag`: [base] is a virtual register whose
+  /// stack slot (home) is addressed, rewritten by the register allocator
+  /// (`new_stack()` areas and spill slots).
+  final bool regHome;
+
   const X86Mem({
     this.base,
     this.index,
@@ -52,6 +57,7 @@ class X86Mem extends BaseMem {
     this.label,
     this.broadcast = X86Broadcast.kNone,
     this.addrType = 0,
+    this.regHome = false,
   });
 
   /// `x86::ptr_abs()`: absolute address encoded as `[disp32]`.
@@ -130,6 +136,7 @@ class X86Mem extends BaseMem {
         label: label,
         addrType: addrType,
         broadcast: broadcast,
+        regHome: regHome,
       );
 
   /// Creates a copy with a different displacement.
@@ -143,6 +150,7 @@ class X86Mem extends BaseMem {
         label: label,
         addrType: addrType,
         broadcast: broadcast,
+        regHome: regHome,
       );
 
   /// Creates a copy with an embedded broadcast (`Mem::clone_broadcasted()`,
@@ -157,6 +165,22 @@ class X86Mem extends BaseMem {
         label: label,
         addrType: addrType,
         broadcast: bcst,
+        regHome: regHome,
+      );
+
+  /// Creates a copy with the index [newIndex] scaled by [newScale]
+  /// (`set_index()`), keeping every other attribute.
+  X86Mem withIndex(BaseReg? newIndex, [int newScale = 1]) => X86Mem(
+        base: base,
+        index: newIndex,
+        scale: newScale,
+        displacement: displacement,
+        size: size,
+        segment: segment,
+        label: label,
+        addrType: addrType,
+        broadcast: broadcast,
+        regHome: regHome,
       );
 
   /// Adds an offset to the displacement.
@@ -239,7 +263,8 @@ class X86Mem extends BaseMem {
           other.segment == segment &&
           other.label == label &&
           other.broadcast == broadcast &&
-          other.addrType == addrType;
+          other.addrType == addrType &&
+          other.regHome == regHome;
 
   @override
   int get hashCode => Object.hash(base, index, scale, displacement, size,

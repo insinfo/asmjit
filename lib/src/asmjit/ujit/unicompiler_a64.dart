@@ -1624,7 +1624,10 @@ mixin UniCompilerA64 on UniCompilerBase {
   /// `emit_j_if()`.
   void _emitJIfA64Impl(Label target, UniCondition condition) {
     final cond = _applyConditionA64(condition);
-    _a64(A64InstId.kB_cond, [LabelOp(target), A64CondOp(_a64Cond(cond))]);
+    // The condition goes first: the register allocator (as upstream, where
+    // the condition is part of the instruction id) takes the jump target
+    // from the last operand.
+    _a64(A64InstId.kB_cond, [A64CondOp(_a64Cond(cond)), LabelOp(target)]);
   }
 
   /// `emit_2i()`.

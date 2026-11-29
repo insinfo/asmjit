@@ -9,7 +9,8 @@
 # library, once for x86_64 and once for arm64). The x86 logs come from the
 # x86_64 build (asmjit_test_compiler_x86.cpp only defines AllocArgsVec and
 # FuncCallSIMD on x86 hosts; on Apple Silicon it runs under Rosetta), the
-# AArch64 logs from the arm64 build. The outputs are
+# AArch64 logs from the arm64 build; ujit_logs.cpp prints a few UniCompiler
+# functions the same way. The outputs are
 # <build-dir>/compiler_<config>.txt, which tool/gen_compiler_logs.dart copies
 # to test/data/asmjit_compiler_<config>.txt.
 set -e
@@ -25,6 +26,8 @@ build() {
   cmake --build "$OUT/lib-$1" -j 8 > "$OUT/build-$1.log"
   clang++ -arch "$1" -std=c++17 -O1 -DASMJIT_STATIC -I"$SRC" \
     "$HERE/compiler_logs.cpp" "$OUT/lib-$1/libasmjit.a" -o "$OUT/compiler_logs-$1"
+  clang++ -arch "$1" -std=c++17 -O1 -DASMJIT_STATIC -I"$SRC" \
+    "$HERE/ujit_logs.cpp" "$OUT/lib-$1/libasmjit.a" -o "$OUT/ujit_logs-$1"
 }
 
 build x86_64
@@ -34,3 +37,8 @@ arch -x86_64 "$OUT/compiler_logs-x86_64" x64-sysv > "$OUT/compiler_x64-sysv.txt"
 arch -x86_64 "$OUT/compiler_logs-x86_64" x64-win > "$OUT/compiler_x64-win.txt"
 arch -arm64 "$OUT/compiler_logs-arm64" a64-linux > "$OUT/compiler_a64-linux.txt"
 arch -arm64 "$OUT/compiler_logs-arm64" a64-apple > "$OUT/compiler_a64-apple.txt"
+
+# UniCompiler is built for the host architecture of the library only.
+arch -x86_64 "$OUT/ujit_logs-x86_64" x64-sse2 > "$OUT/compiler_ujit-x64-sse2.txt"
+arch -x86_64 "$OUT/ujit_logs-x86_64" x64-avx2 > "$OUT/compiler_ujit-x64-avx2.txt"
+arch -arm64 "$OUT/ujit_logs-arm64" a64 > "$OUT/compiler_ujit-a64.txt"

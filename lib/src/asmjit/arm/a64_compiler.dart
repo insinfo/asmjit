@@ -3,7 +3,6 @@ import 'a64_assembler.dart';
 import 'a64_emit_helper.dart';
 import 'a64_emitter.dart';
 import '../core/labels.dart';
-import '../core/rapass.dart';
 import '../core/environment.dart';
 import 'a64_inst_db.g.dart';
 import 'a64.dart';
@@ -15,116 +14,13 @@ import '../core/reg_utils.dart';
 import '../core/builder.dart' as ir;
 import 'a64_serializer.dart';
 import 'a64_rapass.dart';
-import '../core/raarch.dart';
-
-/// AArch64 Instruction Analyzer.
-class A64InstructionAnalyzer extends InstructionAnalyzer {
-  @override
-  bool isJoin(ir.InstNode node) {
-    return false; // Basic implementation
-  }
-
-  @override
-  bool isJump(ir.InstNode node) {
-    final id = node.instId;
-    return id == A64InstId.kB ||
-        id == A64InstId.kB_cond ||
-        id == A64InstId.kBl ||
-        id == A64InstId.kBr ||
-        id == A64InstId.kBlr ||
-        id == A64InstId.kRet ||
-        id == A64InstId.kCbz ||
-        id == A64InstId.kCbnz ||
-        id == A64InstId.kTbz ||
-        id == A64InstId.kTbnz;
-  }
-
-  @override
-  bool isUnconditionalJump(ir.InstNode node) {
-    final id = node.instId;
-    return id == A64InstId.kB || id == A64InstId.kBr || id == A64InstId.kRet;
-  }
-
-  @override
-  bool isReturn(ir.InstNode node) {
-    return node.instId == A64InstId.kRet;
-  }
-
-  @override
-  Label? getJumpTarget(ir.InstNode node) {
-    // Check operands for label
-    if (node.hasNoOperands) return null;
-    final op = node.operands[0];
-    if (op is ir.LabelOp) {
-      return op.label;
-    }
-    // For CBZ/CBNZ target is usually second operand
-    if (node.operands.length > 1 && node.operands.last is ir.LabelOp) {
-      return (node.operands.last as ir.LabelOp).label;
-    }
-    return null;
-  }
-
-  @override
-  void analyze(ir.BaseNode node, Set<BaseReg> def, Set<BaseReg> use) {
-    if (node is! ir.InstNode) return;
-
-    // Very basic analysis for MVP register allocation.
-    // 1. Destination is usually operand 0 (Def).
-    // 2. Sources are usually operands 1..N (Use).
-    // EXCEPTIONS:
-    // - STR (Store): Op0 is source (Use), Op1 is address (Use).
-    // - CMP (Observe): All operands are Use.
-
-    final id = node.instId;
-    final ops = node.operands;
-
-    if (ops.isEmpty) return;
-
-    bool isStore =
-        id == A64InstId.kStr || id == A64InstId.kStp || id == A64InstId.kSt1;
-    bool isCmp =
-        id == A64InstId.kCmp || id == A64InstId.kCmn || id == A64InstId.kTst;
-
-    if (isStore || isCmp) {
-      for (final op in ops) {
-        if (op is BaseReg) use.add(op);
-        if (op is A64Mem) {
-          if (op.base != null) use.add(op.base!);
-          if (op.index != null) use.add(op.index!);
-        }
-      }
-      return;
-    }
-
-    // Default Case: Op0 is Def, rest are Use.
-    final op0 = ops[0];
-    if (op0 is BaseReg) {
-      def.add(op0);
-    }
-
-    for (var i = 1; i < ops.length; i++) {
-      final op = ops[i];
-      if (op is BaseReg) use.add(op);
-      if (op is A64Mem) {
-        if (op.base != null) use.add(op.base!);
-        if (op.index != null) use.add(op.index!);
-      }
-    }
-  }
-}
 
 /// AArch64 Compiler.
 class A64Compiler extends BaseCompiler with A64EmitterExplicit<A64Compiler> {
-  @override
-  BaseMem newStackSlot(int baseId, int offset, int size) {
-    return A64Mem.baseOffset(sp, offset);
-  }
-
   A64Compiler({Environment? env, LabelManager? labelManager})
       : super(env: env, labelManager: labelManager) {
-    addPass(CFGBuilder(this, A64InstructionAnalyzer()));
-    addPass(RAPass(this));
+    // `a64::Compiler::on_attach()`.
+    addPass(A64RAPass(this));
   }
 
   A64Gp newGp(RegType type, [String? name]) {
@@ -156,9 +52,24 @@ class A64Compiler extends BaseCompiler with A64EmitterExplicit<A64Compiler> {
   // Aliases for typed vectors
   A64Vec newVecB([String? name]) => newVec(8, name);
   A64Vec newVecH([String? name]) => newVec(16, name);
-  A64Vec newVecS([String? name]) => newVec(32, name);
-  A64Vec newVecD([String? name]) => newVec(64, name);
-  A64Vec newVecQ([String? name]) => newVec(128, name);
+
+  /// `new_vec_s()`: a 32-bit register (`TypeId::kFloat32`, `kVec32`).
+  A64Vec newVecS([String? name]) =>
+      _newTypedVec(TypeId.float32, RegType.vec32, 32, name);
+
+  /// `new_vec_d()`: a 64-bit register (`TypeId::kFloat64`, `kVec64`).
+  A64Vec newVecD([String? name]) =>
+      _newTypedVec(TypeId.float64, RegType.vec64, 64, name);
+
+  /// `new_vec_q()`: a 128-bit register (`TypeId::kInt32x4`, `kVec128`).
+  A64Vec newVecQ([String? name]) =>
+      _newTypedVec(TypeId.int32x4, RegType.vec128, 128, name);
+
+  A64Vec _newTypedVec(TypeId typeId, RegType type, int bits, String? name) {
+    final vreg = newVirtReg(
+        typeId, OperandSignature.fromRegTypeAndGroup(type, RegGroup.vec), name);
+    return A64Vec(vreg.id, bits);
+  }
 
   /// Calls [target] (a register, memory, label or [Imm] address) with
   /// [signature] (`invoke()`, always emitted as BLR as upstream); the
@@ -198,8 +109,16 @@ class A64Compiler extends BaseCompiler with A64EmitterExplicit<A64Compiler> {
     runPasses();
   }
 
+  /// `new_stack()`: a memory operand of a new stack area of [size] bytes
+  /// (a register home of its virtual register, as upstream).
+  A64Mem newStack(int size, [int alignment = 1, String? name]) =>
+      newStackRegHome(size, alignment, name);
+
   @override
-  RAArch createRAArch() => A64RAArch();
+  A64Mem newStackRegHome(int size, int alignment, [String? name]) {
+    final vReg = createStackVirtReg(size, alignment, name);
+    return A64Mem.raw(base: A64Gp(vReg.id, 64), regHome: true);
+  }
 
   /// Emits the function prolog described by [frame] (`emit_prolog()`).
   @override
@@ -229,23 +148,5 @@ class A64Compiler extends BaseCompiler with A64EmitterExplicit<A64Compiler> {
     assembler.errorHandler ??= errorHandler;
     final serializer = A64Serializer(assembler);
     ir.serializeNodes(nodes, serializer);
-  }
-
-  @override
-  void emitMove(Operand dst, Operand src) {
-    // AArch64 uses MOV for GP (alias of ORR/ADD) and FMOV/ORR for FP/SIMD.
-    // The Assembler's kMov should handle aliasing if implemented, or we map to kMov.
-    // Assuming A64InstId.kMov handles basic moves.
-    inst(A64InstId.kMov, [dst, src]);
-  }
-
-  @override
-  void emitSwap(Operand a, Operand b) {
-    // AArch64 has no single instruction SWAP.
-    // Must be handled by RA using temporary registers (3 moves).
-    // If called here, it implies we need to emit swap instructions.
-    // Without a scratch register, we can't easily swap two registers without XOR trick or stack.
-    throw UnimplementedError(
-        'emitSwap not implemented for AArch64 (requires scratch reg)');
   }
 }

@@ -1,81 +1,18 @@
-/// Register Assignment
-///
-/// Holds the current register assignment used by the local register allocator.
-/// Ported faithfully from the C++ AsmJit implementation.
+// Port of asmjit/core/raassignment_p.h: `RAAssignment` and
+// `RASharedAssignment`.
 
-import 'globals.dart';
-import 'operand.dart' show RegGroup;
+import 'dart:typed_data';
+
+import 'operand.dart';
 import 'radefs.dart';
-import 'support.dart' as support;
+import 'rareg.dart';
 
-/// Physical register to work register mapping.
-class PhysToWorkMap {
-  /// Assigned registers (each bit represents one physical reg).
-  final RARegMask assigned = RARegMask();
-
-  /// Dirty registers (spill slot out of sync or no spill slot).
-  final RARegMask dirty = RARegMask();
-
-  /// PhysReg to WorkReg mapping.
-  final List<RAWorkId> workIds;
-
-  PhysToWorkMap(int physTotal) : workIds = List.filled(physTotal, kBadWorkId);
-
-  void reset() {
-    assigned.reset();
-    dirty.reset();
-    workIds.fillRange(0, workIds.length, kBadWorkId);
-  }
-
-  void copyFrom(PhysToWorkMap other) {
-    assigned.init(other.assigned);
-    dirty.init(other.dirty);
-    for (int i = 0; i < workIds.length && i < other.workIds.length; i++) {
-      workIds[i] = other.workIds[i];
-    }
-  }
-
-  void unassign(RegGroup group, int physId, int indexInWorkIds) {
-    assigned.clear(group, support.bitMask(physId));
-    dirty.clear(group, support.bitMask(physId));
-    workIds[indexInWorkIds] = kBadWorkId;
-  }
-}
-
-/// Work register to physical register mapping.
-class WorkToPhysMap {
-  /// WorkReg to PhysReg mapping.
-  final List<int> physIds;
-
-  WorkToPhysMap(int workCount)
-      : physIds = List.filled(workCount, RAAssignment.kPhysNone);
-
-  void reset() {
-    physIds.fillRange(0, physIds.length, RAAssignment.kPhysNone);
-  }
-
-  void copyFrom(WorkToPhysMap other) {
-    for (int i = 0; i < physIds.length && i < other.physIds.length; i++) {
-      physIds[i] = other.physIds[i];
-    }
-  }
-}
-
-/// Layout information for register assignment.
+/// `RAAssignment::Layout`.
 class RAAssignmentLayout {
-  /// Index of architecture registers per group.
   final RARegIndex physIndex = RARegIndex();
-
-  /// Count of architecture registers per group.
   final RARegCount physCount = RARegCount();
-
-  /// Count of physical registers of all groups.
   int physTotal = 0;
-
-  /// Count of work registers.
   int workCount = 0;
-
-  /// WorkRegs data (vector).
   List<RAWorkReg>? workRegs;
 
   void reset() {
@@ -87,130 +24,146 @@ class RAAssignmentLayout {
   }
 }
 
-/// Holds the current register assignment.
-///
-/// Has two purposes:
-///   1. Holds register assignment of a local register allocator.
-///   2. Holds register assignment of the entry of basic blocks.
-class RAAssignmentState {
-  /// Physical registers layout.
-  final RAAssignmentLayout _layout = RAAssignmentLayout();
+/// `RAAssignment::PhysToWorkMap`.
+class PhysToWorkMap {
+  final RARegMask assigned = RARegMask();
+  final RARegMask dirty = RARegMask();
+  final Uint32List workIds;
 
-  /// WorkReg to PhysReg mapping.
+  PhysToWorkMap(int count) : workIds = Uint32List(count);
+
+  /// `clone_phys_to_work_map()`.
+  PhysToWorkMap.clone(PhysToWorkMap other)
+      : workIds = Uint32List.fromList(other.workIds) {
+    assigned.init(other.assigned);
+    dirty.init(other.dirty);
+  }
+
+  void reset(int count) {
+    assigned.reset();
+    dirty.reset();
+    for (var i = 0; i < count; i++) {
+      workIds[i] = kBadWorkId;
+    }
+  }
+
+  void copyFrom(PhysToWorkMap other) {
+    assigned.init(other.assigned);
+    dirty.init(other.dirty);
+    workIds.setAll(0, other.workIds);
+  }
+
+  void unassign(RegGroup group, int physId, int indexInWorkIds) {
+    assigned.clear(group, 1 << physId);
+    dirty.clear(group, 1 << physId);
+    workIds[indexInWorkIds] = kBadWorkId;
+  }
+}
+
+/// `RAAssignment::WorkToPhysMap`.
+class WorkToPhysMap {
+  final Uint8List physIds;
+
+  WorkToPhysMap(int count) : physIds = Uint8List(count);
+
+  void reset(int count) {
+    for (var i = 0; i < count; i++) {
+      physIds[i] = RAAssignment.kPhysNone;
+    }
+  }
+
+  void copyFrom(WorkToPhysMap other) => physIds.setAll(0, other.physIds);
+}
+
+/// `RAAssignment`: assignment of work registers to physical registers.
+class RAAssignment {
+  static const int kPhysNone = 0xFF;
+
+  static const bool kClean = false;
+  static const bool kDirty = true;
+
+  final RAAssignmentLayout layout = RAAssignmentLayout();
   WorkToPhysMap? _workToPhysMap;
-
-  /// PhysReg to WorkReg mapping and assigned/dirty bits.
   PhysToWorkMap? _physToWorkMap;
 
-  /// Optimization to translate PhysRegs to WorkRegs faster.
-  final List<List<RAWorkId>> _physToWorkIds =
-      List.generate(Globals.numVirtGroups, (_) => []);
+  /// Index of the first physical register of each group in
+  /// `PhysToWorkMap.workIds` (`_phys_to_work_ids[group]`).
+  final List<int> _physToWorkBase = List<int>.filled(kNumVirtGroups, 0);
 
-  RAAssignmentState() {
-    _layout.reset();
+  RAAssignment() {
+    layout.reset();
     resetMaps();
   }
 
   void initLayout(RARegCount physCount, List<RAWorkReg> workRegs) {
+    // Layout must be initialized before data.
     assert(_physToWorkMap == null);
     assert(_workToPhysMap == null);
 
-    _layout.physIndex.buildIndexes(physCount);
-    // Copy values from physCount to layout.physCount
-    for (final group in enumerateRegGroupsMax()) {
-      _layout.physCount.set(group, physCount.get(group));
-    }
-    _layout.physTotal =
-        _layout.physIndex.get(RegGroup.values[RegGroup.kMaxVirt]) +
-            _layout.physCount.get(RegGroup.values[RegGroup.kMaxVirt]);
-    _layout.workCount = workRegs.length;
-    _layout.workRegs = workRegs;
+    layout.physIndex.buildIndexes(physCount);
+    layout.physCount.copyFrom(physCount);
+    layout.physTotal = layout.physIndex.getMaxVirt() +
+        layout.physCount.get(RegGroup.values[kMaxVirtGroup]);
+    layout.workCount = workRegs.length;
+    layout.workRegs = workRegs;
   }
 
   void initMaps(PhysToWorkMap physToWorkMap, WorkToPhysMap workToPhysMap) {
     _physToWorkMap = physToWorkMap;
     _workToPhysMap = workToPhysMap;
-
-    for (final group in enumerateRegGroupsMax()) {
-      final baseIndex = _layout.physIndex.get(group);
-      final count = _layout.physCount.get(group);
-      _physToWorkIds[group.index] = List.generate(
-        count,
-        (i) => physToWorkMap.workIds[baseIndex + i],
-      );
+    for (final group in raVirtGroups) {
+      _physToWorkBase[group.index] = layout.physIndex.get(group);
     }
   }
 
   void resetMaps() {
     _physToWorkMap = null;
     _workToPhysMap = null;
-    for (int i = 0; i < _physToWorkIds.length; i++) {
-      _physToWorkIds[i] = [];
-    }
+    _physToWorkBase.fillRange(0, kNumVirtGroups, 0);
   }
 
-  PhysToWorkMap? get physToWorkMap => _physToWorkMap;
-  WorkToPhysMap? get workToPhysMap => _workToPhysMap;
+  PhysToWorkMap get physToWorkMap => _physToWorkMap!;
+  WorkToPhysMap get workToPhysMap => _workToPhysMap!;
 
-  RARegMask get assigned => _physToWorkMap!.assigned;
-  int assignedGroup(RegGroup group) => _physToWorkMap!.assigned[group];
+  RARegMask get assignedMask => _physToWorkMap!.assigned;
+  RARegMask get dirtyMask => _physToWorkMap!.dirty;
 
-  RARegMask get dirty => _physToWorkMap!.dirty;
-  int dirtyGroup(RegGroup group) => _physToWorkMap!.dirty[group];
+  int assigned(RegGroup group) => _physToWorkMap!.assigned[group];
+  int dirty(RegGroup group) => _physToWorkMap!.dirty[group];
 
   int workToPhysId(RegGroup group, RAWorkId workId) {
     assert(workId != kBadWorkId);
-    assert(workId < _layout.workCount);
+    assert(workId < layout.workCount);
     return _workToPhysMap!.physIds[workId];
   }
 
-  RAWorkId physToWorkId(RegGroup group, int physId) {
-    assert(physId < Globals.kMaxPhysRegs);
-    // Fonte-da-verdade: o mapa linearizado `_physToWorkMap.workIds`.
-    // O cache `_physToWorkIds` é apenas otimização e pode ficar desatualizado
-    // após copy/swap - isso quebraria invariantes (ex.: unassign asserts).
-    final baseIndex = _layout.physIndex.get(group);
-    final count = _layout.physCount.get(group);
-    if (physId >= count) {
-      return kBadWorkId;
-    }
-    return _physToWorkMap!.workIds[baseIndex + physId];
-  }
+  RAWorkId physToWorkId(RegGroup group, int physId) =>
+      _physToWorkMap!.workIds[_physToWorkBase[group.index] + physId];
 
-  bool isPhysAssigned(RegGroup group, int physId) {
-    assert(physId < Globals.kMaxPhysRegs);
-    return support.bitTest(_physToWorkMap!.assigned[group], physId);
-  }
+  void _setPhysToWorkId(RegGroup group, int physId, RAWorkId workId) =>
+      _physToWorkMap!.workIds[_physToWorkBase[group.index] + physId] = workId;
 
-  bool isPhysDirty(RegGroup group, int physId) {
-    assert(physId < Globals.kMaxPhysRegs);
-    return support.bitTest(_physToWorkMap!.dirty[group], physId);
-  }
+  bool isPhysAssigned(RegGroup group, int physId) =>
+      (_physToWorkMap!.assigned[group] >> physId) & 1 != 0;
 
-  /// Assign [VirtReg/WorkReg] to a physical register.
+  bool isPhysDirty(RegGroup group, int physId) =>
+      (_physToWorkMap!.dirty[group] >> physId) & 1 != 0;
+
   void assign(RegGroup group, RAWorkId workId, int physId, bool dirty) {
-    assert(workToPhysId(group, workId) == RAAssignment.kPhysNone);
+    assert(workToPhysId(group, workId) == kPhysNone);
     assert(physToWorkId(group, physId) == kBadWorkId);
     assert(!isPhysAssigned(group, physId));
     assert(!isPhysDirty(group, physId));
 
     _workToPhysMap!.physIds[workId] = physId;
+    _setPhysToWorkId(group, physId, workId);
 
-    // Update the phys to work mapping
-    final baseIndex = _layout.physIndex.get(group);
-    _physToWorkMap!.workIds[baseIndex + physId] = workId;
-    if (physId < _physToWorkIds[group.index].length) {
-      _physToWorkIds[group.index][physId] = workId;
-    }
-
-    final regMask = support.bitMask(physId);
-    _physToWorkMap!.assigned[group] |= regMask;
-    if (dirty) {
-      _physToWorkMap!.dirty[group] |= regMask;
-    }
+    final regMask = 1 << physId;
+    final map = _physToWorkMap!;
+    map.assigned[group] = map.assigned[group] | regMask;
+    if (dirty) map.dirty[group] = map.dirty[group] | regMask;
   }
 
-  /// Reassign [VirtReg/WorkReg] to `dstPhysId` from `srcPhysId`.
   void reassign(RegGroup group, RAWorkId workId, int dstPhysId, int srcPhysId) {
     assert(dstPhysId != srcPhysId);
     assert(workToPhysId(group, workId) == srcPhysId);
@@ -219,185 +172,162 @@ class RAAssignmentState {
     assert(!isPhysAssigned(group, dstPhysId));
 
     _workToPhysMap!.physIds[workId] = dstPhysId;
+    _setPhysToWorkId(group, srcPhysId, kBadWorkId);
+    _setPhysToWorkId(group, dstPhysId, workId);
 
-    final baseIndex = _layout.physIndex.get(group);
-    _physToWorkMap!.workIds[baseIndex + srcPhysId] = kBadWorkId;
-    _physToWorkMap!.workIds[baseIndex + dstPhysId] = workId;
+    final srcMask = 1 << srcPhysId;
+    final dstMask = 1 << dstPhysId;
 
-    if (srcPhysId < _physToWorkIds[group.index].length) {
-      _physToWorkIds[group.index][srcPhysId] = kBadWorkId;
-    }
-    if (dstPhysId < _physToWorkIds[group.index].length) {
-      _physToWorkIds[group.index][dstPhysId] = workId;
-    }
-
-    final srcMask = support.bitMask(srcPhysId);
-    final dstMask = support.bitMask(dstPhysId);
-    final wasDirty = (_physToWorkMap!.dirty[group] & srcMask) != 0;
+    final map = _physToWorkMap!;
+    final dirty = (map.dirty[group] & srcMask) != 0;
     final regMask = dstMask | srcMask;
 
-    _physToWorkMap!.assigned[group] ^= regMask;
-    if (wasDirty) {
-      _physToWorkMap!.dirty[group] ^= regMask;
-    }
+    map.assigned[group] = map.assigned[group] ^ regMask;
+    if (dirty) map.dirty[group] = map.dirty[group] ^ regMask;
   }
 
-  /// Swap two work registers between their physical registers.
   void swap(RegGroup group, RAWorkId aWorkId, int aPhysId, RAWorkId bWorkId,
       int bPhysId) {
     assert(aPhysId != bPhysId);
     assert(workToPhysId(group, aWorkId) == aPhysId);
     assert(workToPhysId(group, bWorkId) == bPhysId);
-    assert(physToWorkId(group, aPhysId) == aWorkId);
-    assert(physToWorkId(group, bPhysId) == bWorkId);
-    assert(isPhysAssigned(group, aPhysId));
-    assert(isPhysAssigned(group, bPhysId));
 
     _workToPhysMap!.physIds[aWorkId] = bPhysId;
     _workToPhysMap!.physIds[bWorkId] = aPhysId;
 
-    final baseIndex = _layout.physIndex.get(group);
-    _physToWorkMap!.workIds[baseIndex + aPhysId] = bWorkId;
-    _physToWorkMap!.workIds[baseIndex + bPhysId] = aWorkId;
+    _setPhysToWorkId(group, aPhysId, bWorkId);
+    _setPhysToWorkId(group, bPhysId, aWorkId);
 
-    if (aPhysId < _physToWorkIds[group.index].length) {
-      _physToWorkIds[group.index][aPhysId] = bWorkId;
-    }
-    if (bPhysId < _physToWorkIds[group.index].length) {
-      _physToWorkIds[group.index][bPhysId] = aWorkId;
-    }
+    final aMask = 1 << aPhysId;
+    final bMask = 1 << bPhysId;
 
-    final aMask = support.bitMask(aPhysId);
-    final bMask = support.bitMask(bPhysId);
-    final aDirty = (_physToWorkMap!.dirty[group] & aMask) != 0;
-    final bDirty = (_physToWorkMap!.dirty[group] & bMask) != 0;
-
-    if (aDirty != bDirty) {
-      final regMask = aMask | bMask;
-      _physToWorkMap!.dirty[group] ^= regMask;
-    }
+    final map = _physToWorkMap!;
+    final flip =
+        ((map.dirty[group] & aMask) != 0) ^ ((map.dirty[group] & bMask) != 0);
+    if (flip) map.dirty[group] = map.dirty[group] ^ (aMask | bMask);
   }
 
-  /// Unassign [VirtReg/WorkReg] from a physical register.
   void unassign(RegGroup group, RAWorkId workId, int physId) {
-    assert(physId < Globals.kMaxPhysRegs);
     assert(workToPhysId(group, workId) == physId);
     assert(physToWorkId(group, physId) == workId);
     assert(isPhysAssigned(group, physId));
 
-    _workToPhysMap!.physIds[workId] = RAAssignment.kPhysNone;
+    _workToPhysMap!.physIds[workId] = kPhysNone;
+    _setPhysToWorkId(group, physId, kBadWorkId);
 
-    final baseIndex = _layout.physIndex.get(group);
-    _physToWorkMap!.workIds[baseIndex + physId] = kBadWorkId;
-
-    if (physId < _physToWorkIds[group.index].length) {
-      _physToWorkIds[group.index][physId] = kBadWorkId;
-    }
-
-    final regMask = support.bitMask(physId);
-    _physToWorkMap!.assigned[group] &= ~regMask;
-    _physToWorkMap!.dirty[group] &= ~regMask;
+    final regMask = 1 << physId;
+    final map = _physToWorkMap!;
+    map.assigned[group] = map.assigned[group] & ~regMask;
+    map.dirty[group] = map.dirty[group] & ~regMask;
   }
 
   void makeClean(RegGroup group, RAWorkId workId, int physId) {
-    final regMask = support.bitMask(physId);
-    _physToWorkMap!.dirty[group] &= ~regMask;
+    final map = _physToWorkMap!;
+    map.dirty[group] = map.dirty[group] & ~(1 << physId);
   }
 
   void makeDirty(RegGroup group, RAWorkId workId, int physId) {
-    final regMask = support.bitMask(physId);
-    _physToWorkMap!.dirty[group] |= regMask;
+    final map = _physToWorkMap!;
+    map.dirty[group] = map.dirty[group] | (1 << physId);
   }
 
-  void swapWith(RAAssignmentState other) {
-    final tempWork = _workToPhysMap;
-    final tempPhys = _physToWorkMap;
+  /// `swap(RAAssignment&)`: exchanges the maps.
+  void swapWith(RAAssignment other) {
+    final w = _workToPhysMap;
     _workToPhysMap = other._workToPhysMap;
-    _physToWorkMap = other._physToWorkMap;
-    other._workToPhysMap = tempWork;
-    other._physToWorkMap = tempPhys;
+    other._workToPhysMap = w;
 
-    for (int i = 0; i < _physToWorkIds.length; i++) {
-      final temp = _physToWorkIds[i];
-      _physToWorkIds[i] = other._physToWorkIds[i];
-      other._physToWorkIds[i] = temp;
+    final p = _physToWorkMap;
+    _physToWorkMap = other._physToWorkMap;
+    other._physToWorkMap = p;
+
+    for (var i = 0; i < kNumVirtGroups; i++) {
+      final t = _physToWorkBase[i];
+      _physToWorkBase[i] = other._physToWorkBase[i];
+      other._physToWorkBase[i] = t;
     }
   }
 
   void assignWorkIdsFromPhysIds() {
-    _workToPhysMap!.reset();
-
-    for (final group in enumerateRegGroupsMax()) {
-      final physBaseIndex = _layout.physIndex.get(group);
-      int mask = _physToWorkMap!.assigned[group];
-
-      while (mask != 0) {
-        final physId = support.ctz(mask);
-        mask &= mask - 1;
-
-        final workId = _physToWorkMap!.workIds[physBaseIndex + physId];
+    final w2p = _workToPhysMap!;
+    for (var i = 0; i < layout.workCount; i++) {
+      w2p.physIds[i] = kRegIdBad;
+    }
+    final map = _physToWorkMap!;
+    for (final group in raVirtGroups) {
+      final physBaseIndex = layout.physIndex.get(group);
+      var bits = map.assigned[group];
+      while (bits != 0) {
+        final physId = _ctz(bits);
+        bits &= bits - 1;
+        final workId = map.workIds[physBaseIndex + physId];
         assert(workId != kBadWorkId);
-        _workToPhysMap!.physIds[workId] = physId;
+        w2p.physIds[workId] = physId;
       }
     }
   }
 
+  /// `copy_from(const PhysToWorkMap*)`.
   void copyFromPhysToWork(PhysToWorkMap physToWorkMap) {
     _physToWorkMap!.copyFrom(physToWorkMap);
     assignWorkIdsFromPhysIds();
   }
 
-  void copyFrom(RAAssignmentState other) {
-    _physToWorkMap!.copyFrom(other._physToWorkMap!);
-    _workToPhysMap!.copyFrom(other._workToPhysMap!);
+  /// `copy_from(const PhysToWorkMap*, const WorkToPhysMap*)`.
+  void copyFromMaps(PhysToWorkMap physToWorkMap, WorkToPhysMap workToPhysMap) {
+    _physToWorkMap!.copyFrom(physToWorkMap);
+    _workToPhysMap!.copyFrom(workToPhysMap);
   }
 
-  bool equals(RAAssignmentState other) {
-    if (_layout.physTotal != other._layout.physTotal ||
-        _layout.workCount != other._layout.workCount) {
+  /// `copy_from(const RAAssignment&)`.
+  void copyFrom(RAAssignment other) =>
+      copyFromMaps(other.physToWorkMap, other.workToPhysMap);
+
+  /// `equals()` (not really useful outside of debugging).
+  bool equals(RAAssignment other) {
+    if (layout.physIndex != other.layout.physIndex ||
+        layout.physCount != other.layout.physCount ||
+        layout.physTotal != other.layout.physTotal ||
+        layout.workCount != other.layout.workCount ||
+        !identical(layout.workRegs, other.layout.workRegs)) {
       return false;
     }
-
-    for (int i = 0; i < _layout.physTotal; i++) {
-      if (_physToWorkMap!.workIds[i] != other._physToWorkMap!.workIds[i]) {
+    for (var physId = 0; physId < layout.physTotal; physId++) {
+      if (_physToWorkMap!.workIds[physId] !=
+          other._physToWorkMap!.workIds[physId]) {
         return false;
       }
     }
-
-    for (int i = 0; i < _layout.workCount; i++) {
-      if (_workToPhysMap!.physIds[i] != other._workToPhysMap!.physIds[i]) {
+    for (var workId = 0; workId < layout.workCount; workId++) {
+      if (_workToPhysMap!.physIds[workId] !=
+          other._workToPhysMap!.physIds[workId]) {
         return false;
       }
     }
+    return _physToWorkMap!.assigned == other._physToWorkMap!.assigned &&
+        _physToWorkMap!.dirty == other._physToWorkMap!.dirty;
+  }
 
-    if (_physToWorkMap!.assigned != other._physToWorkMap!.assigned ||
-        _physToWorkMap!.dirty != other._physToWorkMap!.dirty) {
-      return false;
+  static int _ctz(int v) {
+    var n = 0;
+    while ((v & 1) == 0) {
+      v >>= 1;
+      n++;
     }
-
-    return true;
+    return n;
   }
 }
 
-/// Intersection of multiple register assignments.
+/// `RASharedAssignment`: the entry assignment shared by the targets of a
+/// jump table.
 class RASharedAssignment {
-  /// Bit-mask of registers that cannot be used upon a block entry.
-  int _entryScratchGpRegs = 0;
+  int entryScratchGpRegs = 0;
+  Uint32List liveIn = Uint32List(0);
+  PhysToWorkMap? physToWorkMap;
 
-  /// Union of all live-in registers (as bit set).
-  List<int> _liveIn = [];
+  bool get isEmpty => physToWorkMap == null;
 
-  /// Register assignment (PhysToWork).
-  PhysToWorkMap? _physToWorkMap;
+  void addEntryScratchGpRegs(int mask) => entryScratchGpRegs |= mask;
 
-  bool get isEmpty => _physToWorkMap == null;
-
-  int get entryScratchGpRegs => _entryScratchGpRegs;
-  void addEntryScratchGpRegs(int mask) => _entryScratchGpRegs |= mask;
-
-  List<int> get liveIn => _liveIn;
-  set liveIn(List<int> value) => _liveIn = value;
-
-  PhysToWorkMap? get physToWorkMap => _physToWorkMap;
-  set physToWorkMap(PhysToWorkMap? value) => _physToWorkMap = value;
+  void assignPhysToWorkMap(PhysToWorkMap map) => physToWorkMap = map;
 }

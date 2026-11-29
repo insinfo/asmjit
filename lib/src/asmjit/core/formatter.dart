@@ -565,7 +565,7 @@ abstract final class Formatter {
   /// `format_func_value_pack()`; [virtRegs] are the virtual registers of an
   /// argument pack of a function node.
   static void _formatFuncValuePack(StringBuffer sb, int formatFlags,
-      BaseCompiler cc, FuncValuePack pack, FuncValuePack? virtRegs) {
+      BaseCompiler cc, FuncValuePack pack, FuncNodeArgPack? virtRegs) {
     final count = pack.count();
     if (count == 0) {
       sb.write('void');
@@ -610,7 +610,7 @@ abstract final class Formatter {
 
   /// `format_func_args()`.
   static void _formatFuncArgs(StringBuffer sb, int formatFlags, BaseCompiler cc,
-      FuncDetail fd, List<FuncValuePack>? argPacks) {
+      FuncDetail fd, List<FuncNodeArgPack>? argPacks) {
     final argCount = fd.argCount;
     if (argCount == 0) {
       sb.write('void');
@@ -650,7 +650,7 @@ abstract final class Formatter {
 
       case NodeType.section:
         final sectionNode = node as SectionNode;
-        sb.write('.section ${sectionNode.section.name}');
+        sb.write('.section ${sectionNode.name}');
 
       case NodeType.label:
         final labelNode = node as LabelNode;

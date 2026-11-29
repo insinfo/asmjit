@@ -13,8 +13,8 @@ void main() {
 
       // Manually create virtual registers since helper methods might be missing in simplified X86Compiler
       // We use id >= kMinVirtId (64)
-      final v0 = X86Gp.r64(compiler.newVirtId());
-      final v1 = X86Gp.r64(compiler.newVirtId());
+      final v0 = compiler.newGp64();
+      final v1 = compiler.newGp64();
 
       // Expected physical regs (assuming simplistic allocation starting at 0/rax)
       // Actually allocator picks available regs.

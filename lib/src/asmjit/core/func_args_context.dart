@@ -13,32 +13,29 @@ import 'type.dart';
 const int _kVarIdNone = 0xFF;
 const int _kMaxVarCount = kMaxFuncArgs * kMaxValuePack + 1;
 
-/// Determines a suitable register group for a mem→mem move.
-OperandSignature getSuitableRegForMemToMemMove(
-    Arch arch, TypeId dstType, TypeId srcType) {
-  final dstSize = dstType.sizeInBytes;
-  final srcSize = srcType.sizeInBytes;
+/// `get_suitable_reg_for_mem_to_mem_move()`: the register type used to move
+/// a value from memory to memory, or null if there is none.
+RegType? getSuitableRegForMemToMemMove(
+    Arch arch, TypeId dstTypeId, TypeId srcTypeId) {
+  final archTraits = ArchTraits.forArch(arch);
+
+  final dstSize = dstTypeId.sizeInBytes;
+  final srcSize = srcTypeId.sizeInBytes;
   final maxSize = dstSize > srcSize ? dstSize : srcSize;
   final regSize = Environment.regSizeOfArch(arch);
-  final bothInt = dstType.isInt && srcType.isInt;
 
-  if (maxSize <= regSize || bothInt) {
-    return const OperandSignature(OperandSignature.kGroupGp);
+  if (maxSize <= regSize || (dstTypeId.isInt && srcTypeId.isInt)) {
+    return maxSize <= 4 ? RegType.gp32 : RegType.gp64;
+  } else if (maxSize <= 8 && archTraits.hasRegType(RegType.vec64)) {
+    return RegType.vec64;
+  } else if (maxSize <= 16 && archTraits.hasRegType(RegType.vec128)) {
+    return RegType.vec128;
+  } else if (maxSize <= 32 && archTraits.hasRegType(RegType.vec256)) {
+    return RegType.vec256;
+  } else if (maxSize <= 64 && archTraits.hasRegType(RegType.vec512)) {
+    return RegType.vec512;
   }
-
-  if (maxSize <= 16) {
-    return const OperandSignature(OperandSignature.kGroupVec);
-  }
-
-  if (maxSize <= 32) {
-    return const OperandSignature(OperandSignature.kGroupVec);
-  }
-
-  if (maxSize <= 64) {
-    return const OperandSignature(OperandSignature.kGroupVec);
-  }
-
-  return OperandSignature.invalid;
+  return null;
 }
 
 // =============================================================================
@@ -219,7 +216,7 @@ class FuncArgsContext {
             return AsmJitError.invalidRegType;
           }
 
-          if (!dst.isInitialized) {
+          if (!dst.hasTypeId) {
             dst.setTypeId(RegUtils.typeIdOf(dst.fullRegType));
           }
 
@@ -242,15 +239,15 @@ class FuncArgsContext {
           dstWd.dstShuf |= bitMask(dstId);
           dstWd.usedRegs |= bitMask(dstId);
         } else {
-          if (!dst.isInitialized) {
+          if (!dst.hasTypeId) {
             dst.setTypeId(src.typeId);
           }
-          final signature =
+          final regType =
               getSuitableRegForMemToMemMove(_arch, dst.typeId, src.typeId);
-          if (!signature.isValid) {
+          if (regType == null) {
             return AsmJitError.invalidState;
           }
-          _stackDstMask |= bitMask(signature.regGroup);
+          _stackDstMask |= bitMask(RegUtils.groupOf(regType).index);
         }
 
         if (src.isReg) {
@@ -337,7 +334,7 @@ class FuncArgsContext {
             availableRegs = gpRegs.archRegs & ~gpRegs.workRegs;
           }
           if (availableRegs == 0) {
-            return AsmJitError.invalidState;
+            return AsmJitError.noMorePhysRegs;
           }
           saCurRegId = ctz(availableRegs);
         }

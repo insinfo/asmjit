@@ -5,6 +5,10 @@
 /// The configurations of tool/upstream_compiler/compiler_logs.cpp.
 const compilerLogConfigs = ['x64-sysv', 'x64-win', 'a64-linux', 'a64-apple'];
 
+/// The configurations of tool/upstream_compiler/ujit_logs.cpp (UniCompiler
+/// functions; x86-64 SysV and AArch64 Apple).
+const ujitLogConfigs = ['ujit-x64-sse2', 'ujit-x64-avx2', 'ujit-a64'];
+
 /// Splits a log file into `{test name: log}` (each case starts with
 /// `=== <name>`); `#` lines before the first case are comments.
 Map<String, String> parseCompilerLogs(String text) {

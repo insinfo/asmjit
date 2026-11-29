@@ -30,7 +30,12 @@ void main() {
       var foundTbl = false;
       var simd = 0;
       while (node != null) {
-        if (node is InstNode && node.operands.any((o) => o is A64Vec)) {
+        // The sources are never written, so the register allocator loads
+        // them from their stack slots (as upstream); the loads are not part
+        // of the shuffle.
+        if (node is InstNode &&
+            node.operands.any((o) => o is A64Vec) &&
+            !node.operands.any((o) => o is A64Mem)) {
           if (node.instId == A64InstId.kTbl) foundTbl = true;
           simd++;
         }

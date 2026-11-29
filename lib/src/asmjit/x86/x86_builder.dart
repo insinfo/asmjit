@@ -45,17 +45,24 @@ class X86Builder extends BaseBuilder
           options: options, extraReg: extraReg);
 
   /// Emits the function prolog described by [frame] (`emit_prolog()`).
-  AsmJitError emitProlog(FuncFrame frame) =>
-      X86EmitHelper(this).emitProlog(frame);
+  AsmJitError emitProlog(FuncFrame frame) => X86EmitHelper(this,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitProlog(frame);
 
   /// Emits the function epilog described by [frame] (`emit_epilog()`).
-  AsmJitError emitEpilog(FuncFrame frame) =>
-      X86EmitHelper(this).emitEpilog(frame);
+  AsmJitError emitEpilog(FuncFrame frame) => X86EmitHelper(this,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitEpilog(frame);
 
   /// Emits the moves that assign the function arguments [args]
   /// (`emit_args_assignment()`).
   AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) =>
-      X86EmitHelper(this).emitArgsAssignment(frame, args);
+      X86EmitHelper(this,
+              avxEnabled: frame.isAvxEnabled(),
+              avx512Enabled: frame.isAvx512Enabled())
+          .emitArgsAssignment(frame, args);
 
   /// Serializes the nodes to a new [X86Assembler] attached to [code]
   /// (`Builder::finalize()`), which gets the builder's diagnostic options.

@@ -395,13 +395,20 @@ class ArchTraits {
   /// Returns whether the architecture has a link register.
   bool get hasLinkReg => linkRegId != -1;
 
-  /// Returns whether the architecture has push/pop instructions for the given group.
-  /// Only GP registers support push/pop on x86/x64.
+  /// `has_inst_push_pop()`: whether the architecture has push/pop
+  /// instructions for [group] (`InstHints::kPushPop`): GP registers on x86,
+  /// GP and vector registers (STP/LDP) on AArch64.
   bool hasInstPushPop([RegGroup? group]) {
-    if (arch != Arch.x86 && arch != Arch.x64) return false;
-    // Only GP registers support push/pop
-    if (group != null && group != RegGroup.gp) return false;
-    return true;
+    final g = group ?? RegGroup.gp;
+    switch (arch) {
+      case Arch.x86:
+      case Arch.x64:
+        return g == RegGroup.gp;
+      case Arch.aarch64:
+        return g == RegGroup.gp || g == RegGroup.vec;
+      default:
+        return false;
+    }
   }
 
   /// Traits for x86 architecture.
@@ -453,9 +460,15 @@ class ArchTraits {
     spRegId: 31,
     linkRegId: 30,
     movId: 96, // A64InstId.kMov
+    // `a64_arch_traits`: GP32/GP64, VEC8..VEC128 and MASK.
     supportedRegTypes: {
       ..._archGpRegTypes,
+      RegType.vec8,
+      RegType.vec16,
+      RegType.vec32,
+      RegType.vec64,
       RegType.vec128,
+      RegType.mask,
     },
   );
 

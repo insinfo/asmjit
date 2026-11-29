@@ -133,6 +133,16 @@ class BaseNode {
   /// Check if node is active.
   bool get isActive => flags & NodeFlags.isActive != 0;
 
+  /// `is_informative()`.
+  bool get isInformative => flags & NodeFlags.isInformative != 0;
+
+  /// `has_no_effect()`.
+  bool get hasNoEffect => flags & NodeFlags.hasNoEffect != 0;
+
+  /// Data of the pass currently processing the node (`pass_data()`); the
+  /// register allocator stores `RABlock`/`RAInst` here.
+  Object? passData;
+
   /// Set inline comment.
   void setComment(String text) {
     comment = text;
@@ -142,6 +152,12 @@ class BaseNode {
 /// `InstOptions::kUnfollow` (asmjit/core/inst.h): the register allocator
 /// does not follow the jump.
 const int kInstOptionUnfollow = 0x00000002;
+
+/// `BaseInst::kIdAbstract`: the id of abstract instructions (`FuncRetNode`).
+const int kInstIdAbstract = 0x80000000;
+
+/// `InstOptions::kShortForm`: use a short form of the instruction (x86 jumps).
+const int kInstOptionShortForm = 0x00000010;
 
 /// Instruction node.
 class InstNode extends BaseNode {
@@ -162,7 +178,8 @@ class InstNode extends BaseNode {
 
   InstNode(this.instId, this.operands,
       {this.options = 0, this.extraReg, NodeType type = NodeType.inst})
-      : super(type, NodeFlags.isCode | NodeFlags.actsAsInst);
+      : super(type,
+            NodeFlags.isCode | NodeFlags.isRemovable | NodeFlags.actsAsInst);
 
   /// Number of operands.
   int get opCount => operands.length;
@@ -174,49 +191,181 @@ class InstNode extends BaseNode {
   String toString() => 'InstNode($instId, $operands)';
 }
 
-/// Constant pool (`ConstPoolNode`): its label is bound at the aligned
-/// start of the constants, which are referenced as `[label + offset]`.
-///
-/// Each constant is aligned to its size (up to 64 bytes) and identical
-/// constants are shared, which is what upstream `ConstPool` guarantees;
-/// the exact placement of the constants inside the pool may differ.
+/// Constant pool (`ConstPoolNode` and its `ConstPool`): its label is bound
+/// at the aligned start of the constants, which are referenced as `[label +
+/// offset]`. The layout is the one of upstream `ConstPool::add()`.
 class ConstPoolNode extends LabelNode {
-  final List<int> _data = [];
-  int _alignment = 1;
+  static const int _kIndexCount = 7;
 
-  ConstPoolNode(Label label) : super(label, type: NodeType.constPool);
+  /// `_tree[]`: the constants of each size (1..64 bytes), by content.
+  final List<Map<String, int>> _tree =
+      List.generate(_kIndexCount, (_) => <String, int>{});
 
-  /// The bytes of the pool.
-  List<int> get data => _data;
+  /// The constants that are not shared (`Node::_shared == false`) as
+  /// `(offset, bytes)`, which `fill()` copies.
+  final List<(int, List<int>)> _items = [];
 
-  /// The alignment of the pool (the largest alignment of its constants).
+  /// `_gaps[]`: free ranges of each size class, as a stack of
+  /// `(offset, size)`.
+  final List<List<(int, int)>> _gaps =
+      List.generate(_kIndexCount, (_) => <(int, int)>[]);
+
+  int _size = 0;
+  int _alignment = 0;
+  int _minItemSize = 0;
+
+  ConstPoolNode(Label label) : super(label, type: NodeType.constPool) {
+    // `ConstPoolNode()`: data, acts as a label.
+    flags = (flags | NodeFlags.isData) &
+        ~(NodeFlags.isCode | NodeFlags.hasNoEffect);
+  }
+
+  /// The bytes of the pool (`fill()`; gaps are zeros).
+  List<int> get data {
+    final out = List<int>.filled(_size, 0);
+    for (final (offset, bytes) in _items) {
+      out.setRange(offset, offset + bytes.length, bytes);
+    }
+    return out;
+  }
+
+  /// The alignment of the pool (`alignment()`).
   int get alignment => _alignment;
 
-  int get size => _data.length;
-  bool get isEmpty => _data.isEmpty;
+  /// `min_item_size()`.
+  int get minItemSize => _minItemSize;
+
+  int get size => _size;
+  bool get isEmpty => _size == 0;
+
+  static String _key(List<int> bytes, int start, int n) =>
+      String.fromCharCodes(bytes, start, start + n);
+
+  /// `ConstPool_addGap()`.
+  void _addGap(int offset, int size) {
+    assert(size > 0);
+
+    while (size > 0) {
+      int gapIndex;
+      int gapSize;
+
+      if (size >= 32 && offset % 32 == 0) {
+        gapIndex = 5;
+        gapSize = 32;
+      } else if (size >= 16 && offset % 16 == 0) {
+        gapIndex = 4;
+        gapSize = 16;
+      } else if (size >= 8 && offset % 8 == 0) {
+        gapIndex = 3;
+        gapSize = 8;
+      } else if (size >= 4 && offset % 4 == 0) {
+        gapIndex = 2;
+        gapSize = 4;
+      } else if (size >= 2 && offset % 2 == 0) {
+        gapIndex = 1;
+        gapSize = 2;
+      } else {
+        gapIndex = 0;
+        gapSize = 1;
+      }
+
+      _gaps[gapIndex].add((offset, gapSize));
+
+      offset += gapSize;
+      size -= gapSize;
+    }
+  }
 
   /// Adds [bytes] (`ConstPool::add()`) and returns their offset.
   int add(List<int> bytes) {
-    final n = bytes.length;
-    var align = 1;
-    while (align < n && align < 64) {
-      align <<= 1;
+    const kMaxSize = 1 << (_kIndexCount - 1);
+    final size = bytes.length;
+
+    // Avoid sizes outside of the supported range.
+    if (size == 0 || size > kMaxSize) {
+      throw AsmJitException(AsmJitError.invalidArgument, 'const size $size');
     }
-    // Share an identical, equally aligned constant.
-    for (var off = 0; off + n <= _data.length; off += align) {
-      var same = true;
-      for (var i = 0; i < n && same; i++) {
-        same = _data[off + i] == bytes[i];
+
+    var treeIndex = 0;
+    while ((1 << treeIndex) < size) {
+      treeIndex++;
+    }
+
+    // Avoid sizes, which are not aligned to power of 2.
+    if ((1 << treeIndex) != size) {
+      throw AsmJitException(AsmJitError.invalidArgument, 'const size $size');
+    }
+
+    final existing = _tree[treeIndex][_key(bytes, 0, size)];
+    if (existing != null) return existing;
+
+    // Before incrementing the current offset try if there is a gap that can
+    // be used for the requested data.
+    var offset = -1;
+    var gapIndex = treeIndex;
+
+    while (gapIndex != _kIndexCount - 1) {
+      // NOTE: upstream looks at `_gaps[tree_index]` in every iteration.
+      final gaps = _gaps[treeIndex];
+
+      // Check if there is a gap.
+      if (gaps.isNotEmpty) {
+        final (gapOffset, gapSize0) = gaps.removeLast();
+        var gapSize = gapSize0;
+
+        offset = gapOffset;
+        assert(offset % size == 0);
+
+        gapSize -= size;
+        if (gapSize > 0) _addGap(gapOffset, gapSize);
       }
-      if (same) return off;
+
+      gapIndex++;
     }
-    while (_data.length % align != 0) {
-      _data.add(0);
+
+    if (offset == -1) {
+      // Get how many bytes have to be skipped so the address is aligned
+      // accordingly to the 'size'.
+      final diff = (size - _size % size) % size;
+
+      if (diff != 0) {
+        _addGap(_size, diff);
+        _size += diff;
+      }
+
+      offset = _size;
+      _size += size;
     }
-    final off = _data.length;
-    _data.addAll(bytes);
-    if (align > _alignment) _alignment = align;
-    return off;
+
+    // Add the initial node to the right index.
+    _tree[treeIndex][_key(bytes, 0, size)] = offset;
+    _items.add((offset, List<int>.of(bytes)));
+
+    if (size > _alignment) _alignment = size;
+
+    // Now create a bunch of shared constants that are based on the data
+    // pattern. We stop at size 4, it probably doesn't make sense to split
+    // constants down to 1 byte.
+    var pCount = 1;
+    var smallerSize = size;
+
+    while (smallerSize > 4) {
+      pCount <<= 1;
+      smallerSize >>= 1;
+
+      assert(treeIndex != 0);
+      treeIndex--;
+
+      for (var i = 0; i < pCount; i++) {
+        final key = _key(bytes, i * smallerSize, smallerSize);
+        if (_tree[treeIndex].containsKey(key)) continue;
+        _tree[treeIndex][key] = offset + i * smallerSize;
+      }
+    }
+
+    _minItemSize =
+        _minItemSize == 0 ? size : (size < _minItemSize ? size : _minItemSize);
+    return offset;
   }
 }
 
@@ -267,13 +416,36 @@ class EmbedDataNode extends BaseNode {
 
 /// Section node (`SectionNode`): the following nodes go to [section].
 class SectionNode extends BaseNode {
-  /// The section to switch to.
-  final Section section;
+  final Section? _section;
 
-  SectionNode(this.section) : super(NodeType.section, NodeFlags.hasNoEffect);
+  /// The id of the section (`section_id()`).
+  final int sectionId;
+
+  /// The name of the section.
+  final String name;
+
+  SectionNode(Section section)
+      : _section = section,
+        sectionId = section.id,
+        name = section.name,
+        super(NodeType.section, NodeFlags.hasNoEffect);
+
+  /// The `.text` section node a builder starts with (`on_attach()`); the
+  /// serializer switches to the text section of the code it emits to.
+  SectionNode.text()
+      : _section = null,
+        sectionId = 0,
+        name = '.text',
+        super(NodeType.section, NodeFlags.hasNoEffect);
+
+  /// The section, or null for the initial text section ([SectionNode.text]).
+  Section? get sectionOrNull => _section;
+
+  /// The section (only for nodes created with a [Section]).
+  Section get section => _section!;
 
   @override
-  String toString() => 'SectionNode(${section.name})';
+  String toString() => 'SectionNode($name)';
 }
 
 /// Embedded label node (`EmbedLabelNode`): the absolute address of [label].
@@ -316,7 +488,10 @@ class CommentNode extends BaseNode {
 
   CommentNode(this.text)
       : super(
-            NodeType.comment, NodeFlags.isInformative | NodeFlags.isRemovable);
+            NodeType.comment,
+            NodeFlags.isInformative |
+                NodeFlags.hasNoEffect |
+                NodeFlags.isRemovable);
 
   @override
   String toString() => 'CommentNode("$text")';
@@ -328,7 +503,8 @@ class SentinelNode extends BaseNode {
   final SentinelType sentinelType;
 
   SentinelNode([this.sentinelType = SentinelType.unknown])
-      : super(NodeType.sentinel, NodeFlags.isInformative);
+      : super(
+            NodeType.sentinel, NodeFlags.isInformative | NodeFlags.hasNoEffect);
 
   @override
   String toString() => 'SentinelNode($sentinelType)';
@@ -525,7 +701,28 @@ class BaseBuilder {
   BaseReg? extraReg;
 
   BaseBuilder({this.labelManager}) {
-    // If not null, cursor implied at end? No, implied null at start.
+    // `BaseBuilder::on_attach()`: the node list starts with the section node
+    // of the text section and the cursor points to it.
+    final initialSection = SectionNode.text();
+    nodes.append(initialSection);
+    _cursor = initialSection;
+  }
+
+  /// Label nodes by label id (`_label_nodes`).
+  final Map<int, LabelNode> _labelNodes = {};
+
+  /// `register_label_node()`.
+  void registerLabelNode(LabelNode node) => _labelNodes[node.labelId] = node;
+
+  /// `label_node_of()`: the node of the label [labelId], or null if the
+  /// label is not bound in this builder.
+  LabelNode? labelNodeOf(int labelId) => _labelNodes[labelId];
+
+  /// `remove_node()`: removes [node] (the cursor moves to its previous node
+  /// if it was the cursor).
+  void removeNode(BaseNode node) {
+    if (identical(_cursor, node)) _cursor = node.prev;
+    nodes.remove(node);
   }
 
   /// Adds a node to the builder at the current cursor position.
@@ -669,6 +866,7 @@ class BaseBuilder {
   LabelNode label(Label label) {
     final node = LabelNode(label);
     addNode(node);
+    registerLabelNode(node);
     return node;
   }
 
@@ -813,6 +1011,17 @@ abstract class SerializerContext {
   void onSection(Section section) =>
       throw UnsupportedError('$runtimeType does not support sections');
 
+  /// Called for the initial `.text` section node of a builder
+  /// ([SectionNode.text]).
+  void onTextSection() {}
+
+  /// Called for a constant pool (`embed_const_pool()`).
+  void onConstPool(ConstPoolNode pool) {
+    onAlign(AlignMode.data, pool.alignment);
+    onLabel(pool.label);
+    onEmbedData(pool.data, 1);
+  }
+
   /// Called when an embedded label is encountered.
   void onEmbedLabel(Label label, int dataSize) =>
       throw UnsupportedError('$runtimeType does not support embedded labels');
@@ -870,7 +1079,13 @@ void serializeNodes(NodeList nodes, SerializerContext ctx) {
         ctx.onSentinel((node as SentinelNode).sentinelType);
         break;
       case NodeType.section:
-        ctx.onSection((node as SectionNode).section);
+        final sectionNode = node as SectionNode;
+        final section = sectionNode.sectionOrNull;
+        if (section != null) {
+          ctx.onSection(section);
+        } else {
+          ctx.onTextSection();
+        }
         break;
       case NodeType.embedLabel:
         final e = node as EmbedLabelNode;
@@ -888,10 +1103,7 @@ void serializeNodes(NodeList nodes, SerializerContext ctx) {
         break;
       case NodeType.constPool:
         // `embed_const_pool()`: aligned data, the label, the constants.
-        final pool = node as ConstPoolNode;
-        ctx.onAlign(AlignMode.data, pool.alignment);
-        ctx.onLabel(pool.label);
-        ctx.onEmbedData(pool.data, 1);
+        ctx.onConstPool(node as ConstPoolNode);
         break;
       case NodeType.funcRet:
         // These nodes are either handled by higher-level passes or ignored.

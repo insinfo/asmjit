@@ -229,9 +229,14 @@ void main() {
   });
 
   group('BaseBuilder', () {
-    test('creates builder with empty nodes', () {
+    test('starts with the text section node', () {
+      // As upstream `BaseBuilder::on_attach()`: the node list starts with
+      // the section node of `.text` and the cursor points to it.
       final builder = BaseBuilder();
-      expect(builder.nodeCount, 0);
+      expect(builder.nodeCount, 1);
+      expect(builder.nodes.first, isA<SectionNode>());
+      expect((builder.nodes.first as SectionNode).name, '.text');
+      expect(builder.cursor, same(builder.nodes.first));
       expect(builder.instCount, 0);
     });
 
@@ -251,7 +256,7 @@ void main() {
       builder.inst(0x10, [asmjit.rax, Imm(42)]);
       builder.inst(0x20, []);
 
-      expect(builder.nodeCount, 2);
+      expect(builder.nodeCount, 3);
       expect(builder.instCount, 2);
       expect(builder.usedInstIds, {0x10, 0x20});
     });
@@ -269,17 +274,17 @@ void main() {
       final builder = BaseBuilder();
       builder.comment('Hello world');
 
-      expect(builder.nodeCount, 1);
-      expect(builder.nodes.first is CommentNode, isTrue);
-      expect((builder.nodes.first as CommentNode).text, 'Hello world');
+      expect(builder.nodeCount, 2);
+      expect(builder.nodes.last is CommentNode, isTrue);
+      expect((builder.nodes.last as CommentNode).text, 'Hello world');
     });
 
     test('embedData adds data node', () {
       final builder = BaseBuilder();
       builder.embedData([1, 2, 3, 4]);
 
-      expect(builder.nodeCount, 1);
-      expect(builder.nodes.first is EmbedDataNode, isTrue);
+      expect(builder.nodeCount, 2);
+      expect(builder.nodes.last is EmbedDataNode, isTrue);
     });
 
     test('clear resets builder', () {
@@ -314,8 +319,11 @@ void main() {
 
       serializeNodes(
           builder.nodes, asmjit.X86Serializer(asmjit.X86Assembler(code)));
-      expect(logger.data(),
-          'body\n${'xor eax, eax'.padRight(44)}; zero eax\nret\n');
+      expect(
+          logger.data(),
+          // The builder starts with the .text section node (`on_attach()`),
+          // serialized as `section()`.
+          '.section .text {#0}\nbody\n${'xor eax, eax'.padRight(44)}; zero eax\nret\n');
     });
 
     test('serializeNodes calls context methods in order', () {

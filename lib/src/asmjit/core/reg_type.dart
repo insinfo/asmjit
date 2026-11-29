@@ -45,6 +45,18 @@ enum RegType {
         return 4;
       case RegType.gp64:
         return 8;
+      case RegType.vec8:
+        return 1;
+      case RegType.vec16:
+        return 2;
+      case RegType.vec32:
+        return 4;
+      case RegType.vec64:
+      case RegType.mask:
+      case RegType.x86Mm:
+        return 8;
+      case RegType.x86St:
+        return 10;
       case RegType.vec128:
         return 16;
       case RegType.vec256:

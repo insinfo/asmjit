@@ -450,6 +450,9 @@ class FuncValue {
   }
 
   bool get isInitialized => _data != 0;
+
+  /// `has_type_id()`.
+  bool get hasTypeId => (_data & FuncValueBits.kTypeIdMask) != 0;
   bool get isReg => (_data & FuncValueBits.kFlagIsReg) != 0;
   bool get isStack => (_data & FuncValueBits.kFlagIsStack) != 0;
   bool get isAssigned =>
@@ -946,6 +949,16 @@ class FuncFrame {
   void setAvx512Enabled() => addAttributes(FuncAttributes.kX86_AVX512Enabled);
   void resetAvx512Enabled() =>
       clearAttributes(FuncAttributes.kX86_AVX512Enabled);
+
+  /// `has_indirect_branch_protection()`.
+  bool get hasIndirectBranchProtection =>
+      hasAttribute(FuncAttributes.kIndirectBranchProtection);
+
+  /// `has_mmx_cleanup()`.
+  bool get hasMmxCleanup => hasAttribute(FuncAttributes.kX86_MMXCleanup);
+
+  /// `has_stack_adjustment()`.
+  bool get hasStackAdjustment => _stackAdjustment != 0;
 
   bool get hasCallStack => _callStackSize != 0;
   bool get hasLocalStack => _localStackSize != 0;

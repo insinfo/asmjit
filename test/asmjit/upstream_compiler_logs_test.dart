@@ -7,6 +7,10 @@
 // an assembler with a StringLogger (FormatFlags.none) and compared line by
 // line.
 //
+// A few UniCompiler functions (tool/upstream_compiler/ujit_logs.cpp, built as
+// `create_func_vvv()` of asmjit_test_unicompiler.cpp builds them) are
+// compared the same way (`ujit-<config>`).
+//
 // Cases whose output still differs are listed in
 // test/data/asmjit_compiler_logs.unsupported (`<config>\t<name>`). The list
 // is a ratchet: every other case must be identical, and a listed case that
@@ -45,6 +49,105 @@ final _environments = <String, Environment>{
       platformABI: PlatformABI.darwin,
       objectFormat: ObjectFormat.jit),
 };
+
+/// The CPU features of the UniCompiler configurations of ujit_logs.cpp.
+final _ujitFeatures = <String, CpuFeatures>{
+  'ujit-x64-sse2': CpuFeatures()
+    ..add(X86Feature.kSSE)
+    ..add(X86Feature.kSSE2),
+  'ujit-x64-avx2': CpuFeatures()
+    ..add(X86Feature.kSSE)
+    ..add(X86Feature.kSSE2)
+    ..add(X86Feature.kSSE3)
+    ..add(X86Feature.kSSSE3)
+    ..add(X86Feature.kSSE4_1)
+    ..add(X86Feature.kSSE4_2)
+    ..add(X86Feature.kAVX)
+    ..add(X86Feature.kAVX2),
+  'ujit-a64': CpuFeatures()..add(ArmFeature.kASIMD),
+};
+
+final _ujitEnvironments = <String, Environment>{
+  'ujit-x64-sse2': _environments['x64-sysv']!,
+  'ujit-x64-avx2': _environments['x64-sysv']!,
+  'ujit-a64': _environments['a64-apple']!,
+};
+
+/// The `emit_3v()` operations of ujit_logs.cpp (`=== vvv <op> v<n>`).
+const _ujitVVVOps = <String, UniOpVVV>{
+  'addU32': UniOpVVV.addU32,
+  'mulU16': UniOpVVV.mulU16,
+  'minU8': UniOpVVV.minU8,
+  'cmpEqU8': UniOpVVV.cmpEqU8,
+  'addF32': UniOpVVV.addF32,
+  'andU32': UniOpVVV.andU32,
+};
+
+/// The port's final assembly of the UniCompiler function [name] of
+/// ujit_logs.cpp for [config].
+String compileUjitCase(String config, String name) {
+  final env = _ujitEnvironments[config]!;
+  final logger = StringLogger();
+  final code = CodeHolder(env: env)..setLogger(logger);
+  final isA64 = env.arch == Arch.aarch64;
+  final BaseCompiler cc = isA64
+      ? A64Compiler(env: code.env, labelManager: code.labelManager)
+      : X86Compiler(env: code.env, labelManager: code.labelManager);
+  final uc = UniCompiler(cc, features: _ujitFeatures[config]);
+  uc.initVecWidth(VecWidth.k128);
+
+  final parts = name.split(' ');
+  final op = _ujitVVVOps[parts[1]]!;
+  final variation = int.parse(parts[2].substring(1));
+
+  uc.addFunc(FuncSignature.build(
+      [TypeId.uintPtr, TypeId.uintPtr, TypeId.uintPtr], TypeId.void_));
+  final dstPtr = uc.newGpz('dst_ptr');
+  final src1Ptr = uc.newGpz('src1_ptr');
+  final src2Ptr = uc.newGpz('src2_ptr');
+  uc.setArg(0, dstPtr);
+  uc.setArg(1, src1Ptr);
+  uc.setArg(2, src2Ptr);
+
+  BaseMem memPtr(BaseReg ptr) =>
+      ptr is A64Gp ? A64Mem.baseOffset(ptr, 0) : X86Mem.baseDisp(ptr, 0);
+  void loaduvec(BaseReg dst, BaseMem src) =>
+      uc.emitVM(UniOpVM.loadNU32, dst, src, alignment: Alignment.byte1);
+  void storeuvec(BaseMem dst, BaseReg src) =>
+      uc.emitMV(UniOpMV.storeNU32, dst, src, alignment: Alignment.byte1);
+
+  final src1Vec = uc.newVecWithWidth(VecWidth.k128, 'src1_vec');
+  final src2Vec = uc.newVecWithWidth(VecWidth.k128, 'src2_vec');
+
+  if (variation == 0) {
+    final dstVec = uc.newVecWithWidth(VecWidth.k128, 'dst_vec');
+    uc.emit3v(UniOpVVV.xorU32, dstVec, dstVec, dstVec); // v_zero_i()
+
+    loaduvec(src1Vec, memPtr(src1Ptr));
+    loaduvec(src2Vec, memPtr(src2Ptr));
+    uc.emit3v(op, dstVec, src1Vec, src2Vec);
+    storeuvec(memPtr(dstPtr), dstVec);
+  } else {
+    loaduvec(src1Vec, memPtr(src1Ptr));
+    loaduvec(src2Vec, memPtr(src2Ptr));
+    uc.emit3v(op, src1Vec, src1Vec, src2Vec);
+    storeuvec(memPtr(dstPtr), src1Vec);
+  }
+
+  uc.endFunc();
+  String? error;
+  try {
+    cc.finalize();
+    if (cc is A64Compiler) {
+      cc.serializeToAssembler(A64Assembler(code));
+    } else if (cc is X86Compiler) {
+      cc.serializeToAssembler(X86Assembler(code));
+    }
+  } on AsmJitException catch (e) {
+    error = 'ERROR ${e.code.name.toLowerCase()}\n';
+  }
+  return normalizeCompilerLog(logger.data()) + (error ?? '');
+}
 
 /// Upstream prints `ERROR <code>: <message>` when `finalize()` fails; the
 /// port's error is compared by name.
@@ -86,8 +189,9 @@ void main() {
         }
       : <String>{};
 
-  // The upstream cases of every configuration, with the port's cases.
-  final configs = <String, List<(UpstreamCompilerCase, String)>>{};
+  // The upstream cases of every configuration: the name, the port's log
+  // and the upstream log.
+  final configs = <String, List<(String, String Function(), String)>>{};
   for (final config in compilerLogConfigs) {
     final logs = parseCompilerLogs(
         File('test/data/asmjit_compiler_$config.txt').readAsStringSync());
@@ -95,7 +199,20 @@ void main() {
         config.startsWith('a64') ? a64CompilerCases : x86CompilerCases;
     configs[config] = [
       for (final MapEntry(:key, :value) in logs.entries)
-        (compilerCaseNamed(cases, key), _expected(value)),
+        (
+          key,
+          () => compileCase(
+              compilerCaseNamed(cases, key), _environments[config]!),
+          _expected(value)
+        ),
+    ];
+  }
+  for (final config in ujitLogConfigs) {
+    final logs = parseCompilerLogs(
+        File('test/data/asmjit_compiler_$config.txt').readAsStringSync());
+    configs[config] = [
+      for (final MapEntry(:key, :value) in logs.entries)
+        (key, () => compileUjitCase(config, key), _expected(value)),
     ];
   }
 
@@ -107,15 +224,15 @@ void main() {
       configs.forEach((config, cases) {
         final report = StringBuffer();
         var same = 0;
-        for (final (c, want) in cases) {
-          final got = compileCase(c, _environments[config]!);
+        for (final (name, compile, want) in cases) {
+          final got = compile();
           if (got == want) {
             same++;
             continue;
           }
-          failing.add('$config\t${c.name}');
+          failing.add('$config\t$name');
           report
-            ..writeln('=== ${c.name}')
+            ..writeln('=== $name')
             ..write(got);
         }
         summary.add('$config: $same/${cases.length}');
@@ -139,13 +256,13 @@ void main() {
 
   configs.forEach((config, cases) {
     group(config, () {
-      for (final (c, want) in cases) {
-        final listed = unsupported.contains('$config\t${c.name}');
-        test(c.name, () {
-          final got = compileCase(c, _environments[config]!);
+      for (final (name, compile, want) in cases) {
+        final listed = unsupported.contains('$config\t$name');
+        test(name, () {
+          final got = compile();
           if (listed) {
             expect(got, isNot(want),
-                reason: 'identical now; remove "$config\t${c.name}" from '
+                reason: 'identical now; remove "$config\t$name" from '
                     '$_unsupportedFile');
           } else {
             expect(got.split('\n'), want.split('\n'));

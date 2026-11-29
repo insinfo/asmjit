@@ -1,204 +1,212 @@
-/// Register Allocator Definitions
-///
-/// This file contains all the core data structures used by the register allocator,
-/// ported faithfully from the C++ AsmJit implementation.
+// Port of asmjit/core/radefs_p.h: the basic types of the register allocator.
+
+import 'dart:typed_data';
 
 import 'globals.dart';
+import 'inst_api.dart';
 import 'operand.dart';
-import 'support.dart' as support;
+import 'rareg.dart';
 
-/// Work register identifier (RA).
-///
-/// Work register is an actual virtual register that is used by the function
-/// and subject to register allocation.
+/// `RAWorkId`: index of a [RAWorkReg] in `BaseRAPass.workRegs`.
 typedef RAWorkId = int;
 
-/// Basic block identifier (RA).
+/// `RABlockId`: index of a block in `BaseRAPass.blocks`.
 typedef RABlockId = int;
 
-/// Invalid work register ID.
+/// `NodePosition` of a node (two per instruction).
+typedef NodePosition = int;
+
+/// `kBadWorkId`.
 const RAWorkId kBadWorkId = Globals.kInvalidId;
 
-/// Invalid block ID.
+/// `kBadBlockId`.
 const RABlockId kBadBlockId = Globals.kInvalidId;
 
-/// Maximum number of consecutive registers aggregated from all backends.
+/// `kMaxConsecutiveRegs`.
 const int kMaxConsecutiveRegs = 4;
 
-/// Register allocation strategy type.
-enum RAStrategyType {
-  simple(0),
-  complex(1);
+/// `Reg::kIdBad`.
+const int kRegIdBad = 0xFF;
 
-  final int value;
-  const RAStrategyType(this.value);
+/// The register groups the allocator handles (`RegGroup::kMaxVirt` + 1 =
+/// `Globals::kNumVirtGroups`): GP, vector, mask and x86 MMX / `kExtra`.
+const int kNumVirtGroups = 4;
+
+/// `RegGroup::kMaxVirt` as an index.
+const int kMaxVirtGroup = kNumVirtGroups - 1;
+
+/// `Support::enumerate(RegGroup::kMaxVirt)`.
+const List<RegGroup> raVirtGroups = [
+  RegGroup.gp,
+  RegGroup.vec,
+  RegGroup.mask,
+  RegGroup.x86Mm,
+];
+
+/// Rounds [v] to an IEEE single precision value: upstream computes the
+/// liveness frequencies and priorities with `float`.
+double f32(double v) {
+  _f32[0] = v;
+  return _f32[0];
 }
 
-/// Register allocation strategy flags.
-class RAStrategyFlags {
+final Float32List _f32 = Float32List(1);
+
+/// `uint32_t(int32_t(x))` of a float [x] (truncation toward zero).
+int f32ToU32(double x) => x.truncate().toSigned(32) & 0xFFFFFFFF;
+
+// RAStrategy
+// ==========
+
+/// `RAStrategyType`.
+abstract final class RAStrategyType {
+  static const int kSimple = 0;
+  static const int kComplex = 1;
+}
+
+/// `RAStrategyFlags`.
+abstract final class RAStrategyFlags {
   static const int kNone = 0;
 }
 
-/// Register allocation strategy.
-///
-/// The idea is to select the best register allocation strategy for each
-/// virtual register group based on the complexity of the code.
+/// `RAStrategy`: register allocation strategy of a register group.
 class RAStrategy {
-  RAStrategyType _type = RAStrategyType.simple;
-  int _flags = RAStrategyFlags.kNone;
+  int type = RAStrategyType.kSimple;
+  int flags = RAStrategyFlags.kNone;
 
   void reset() {
-    _type = RAStrategyType.simple;
-    _flags = RAStrategyFlags.kNone;
+    type = RAStrategyType.kSimple;
+    flags = RAStrategyFlags.kNone;
   }
 
-  RAStrategyType get type => _type;
-  set type(RAStrategyType value) => _type = value;
-
-  bool get isSimple => _type == RAStrategyType.simple;
-  bool get isComplex => _type.value >= RAStrategyType.complex.value;
-
-  int get flags => _flags;
-  bool hasFlag(int flag) => (_flags & flag) != 0;
-  void addFlags(int flags) => _flags |= flags;
+  void setType(int t) => type = t;
+  bool get isSimple => type == RAStrategyType.kSimple;
+  bool get isComplex => type >= RAStrategyType.kComplex;
+  bool hasFlag(int flag) => (flags & flag) != 0;
+  void addFlags(int f) => flags |= f;
 }
 
-/// Count of virtual or physical registers per group.
-///
-/// Uses 8-bit integers to represent counters. Only used in places where this
-/// is sufficient, for example total count of physical registers, count of
-/// virtual registers per instruction, etc.
+// RARegCount / RARegIndex
+// =======================
+
+/// `RARegCount`: count of registers of each group, packed 8 bits each.
 class RARegCount {
-  int _counters = 0;
+  int counters = 0;
 
-  void reset() => _counters = 0;
+  RARegCount();
 
-  bool operator ==(Object other) {
-    if (other is RARegCount) {
-      return _counters == other._counters;
-    }
-    return false;
-  }
+  RARegCount.copy(RARegCount other) : counters = other.counters;
+
+  void reset() => counters = 0;
 
   @override
-  int get hashCode => _counters.hashCode;
+  bool operator ==(Object other) =>
+      other is RARegCount && other.counters == counters;
 
-  /// Returns the count of registers by the given register `group`.
-  int get(RegGroup group) {
-    assert(group.index <= RegGroup.kMaxVirt);
-    final shift = group.index * 8;
-    return (_counters >> shift) & 0xFF;
-  }
+  @override
+  int get hashCode => counters.hashCode;
 
-  /// Sets the register count by a register `group`.
+  int get(RegGroup group) => (counters >>> (group.index * 8)) & 0xFF;
+
   void set(RegGroup group, int n) {
-    assert(group.index <= RegGroup.kMaxVirt);
-    assert(n <= 0xFF);
     final shift = group.index * 8;
-    _counters = (_counters & ~(0xFF << shift)) + (n << shift);
+    counters = ((counters & ~(0xFF << shift)) + (n << shift)) & 0xFFFFFFFF;
   }
 
-  /// Adds n to the register count for the given register `group`.
   void add(RegGroup group, [int n = 1]) {
-    assert(group.index <= RegGroup.kMaxVirt);
-    assert(get(group) + n <= 0xFF);
-    final shift = group.index * 8;
-    _counters += n << shift;
+    counters = (counters + (n << (group.index * 8))) & 0xFFFFFFFF;
   }
+
+  void copyFrom(RARegCount other) => counters = other.counters;
 }
 
-/// Provides mapping that can be used to fast index architecture register groups.
+/// `RARegIndex`: index of the first register of each group.
 class RARegIndex extends RARegCount {
-  /// Build register indexes based on the given `count` of registers.
-  void buildIndexes(RARegCount count) {
-    assert(
-        count.get(RegGroup.values[0]) + count.get(RegGroup.values[1]) <= 0xFF);
-    assert(count.get(RegGroup.values[0]) +
-            count.get(RegGroup.values[1]) +
-            count.get(RegGroup.values[2]) <=
-        0xFF);
+  RARegIndex();
 
-    final i = count._counters;
-    _counters = (i + (i << 8) + (i << 16)) << 8;
+  /// `build_indexes()`.
+  void buildIndexes(RARegCount count) {
+    final i = count.counters;
+    counters = ((i + (i << 8) + (i << 16)) << 8) & 0xFFFFFFFF;
   }
+
+  /// `get()` with `RegGroup::kMaxVirt`.
+  int getMaxVirt() => (counters >>> (kMaxVirtGroup * 8)) & 0xFF;
 }
 
-/// Register masks for all virtual register groups.
+// RARegMask
+// =========
+
+/// `RARegMask`: a register mask of each group.
 class RARegMask {
-  final List<int> _masks = List.filled(Globals.numVirtGroups, 0);
+  final Uint32List masks = Uint32List(kNumVirtGroups);
 
-  /// Initializes from other `RARegMask`.
-  void init(RARegMask other) {
-    for (int i = 0; i < _masks.length; i++) {
-      _masks[i] = other._masks[i];
+  RARegMask();
+
+  RARegMask.copy(RARegMask other) {
+    masks.setAll(0, other.masks);
+  }
+
+  void init(RARegMask other) => masks.setAll(0, other.masks);
+
+  void initMasks(List<int> other) {
+    for (var i = 0; i < kNumVirtGroups; i++) {
+      masks[i] = other[i];
     }
   }
 
-  /// Initializes from an array of masks.
-  void initFromList(List<int> masks) {
-    for (int i = 0; i < _masks.length && i < masks.length; i++) {
-      _masks[i] = masks[i];
-    }
-  }
+  void reset() => masks.fillRange(0, kNumVirtGroups, 0);
 
-  /// Resets all register masks to zero.
-  void reset() => _masks.fillRange(0, _masks.length, 0);
-
+  @override
   bool operator ==(Object other) {
-    if (other is RARegMask) {
-      for (int i = 0; i < _masks.length; i++) {
-        if (_masks[i] != other._masks[i]) return false;
-      }
-      return true;
+    if (other is! RARegMask) return false;
+    for (var i = 0; i < kNumVirtGroups; i++) {
+      if (masks[i] != other.masks[i]) return false;
     }
-    return false;
+    return true;
   }
 
   @override
-  int get hashCode =>
-      _masks.fold(0, (prev, element) => prev ^ element.hashCode);
+  int get hashCode => Object.hashAll(masks);
 
-  int operator [](RegGroup group) => _masks[group.index];
-  void operator []=(RegGroup group, int value) => _masks[group.index] = value;
+  int operator [](RegGroup group) => masks[group.index];
 
-  /// Tests whether all register masks are zero (empty).
-  bool get isEmpty {
-    int agg = 0;
-    for (final mask in _masks) {
-      agg |= mask;
-    }
-    return agg == 0;
-  }
+  void operator []=(RegGroup group, int value) =>
+      masks[group.index] = value & 0xFFFFFFFF;
 
-  bool has(RegGroup group, [int mask = 0xFFFFFFFF]) {
-    return (_masks[group.index] & mask) != 0;
-  }
+  bool get isEmpty => (masks[0] | masks[1] | masks[2] | masks[3]) == 0;
 
-  void clear(RegGroup group, int mask) {
-    _masks[group.index] &= ~mask;
-  }
+  bool has(RegGroup group, [int mask = 0xFFFFFFFF]) =>
+      (masks[group.index] & mask) != 0;
 
-  void opOr(RARegMask other) {
-    for (int i = 0; i < _masks.length; i++) {
-      _masks[i] |= other._masks[i];
+  /// `op<Support::Or>(other)`.
+  void or(RARegMask other) {
+    for (var i = 0; i < kNumVirtGroups; i++) {
+      masks[i] |= other.masks[i];
     }
   }
 
-  void opAnd(RARegMask other) {
-    for (int i = 0; i < _masks.length; i++) {
-      _masks[i] &= other._masks[i];
+  /// `op<Support::And>(other)`.
+  void and(RARegMask other) {
+    for (var i = 0; i < kNumVirtGroups; i++) {
+      masks[i] &= other.masks[i];
     }
   }
 
-  void opAndNot(RARegMask other) {
-    for (int i = 0; i < _masks.length; i++) {
-      _masks[i] &= ~other._masks[i];
+  void clear(RegGroup group, int mask) => masks[group.index] &= ~mask;
+
+  /// `clear(const RegMasks&)`.
+  void clearMasks(RARegMask other) {
+    for (var i = 0; i < kNumVirtGroups; i++) {
+      masks[i] &= ~other.masks[i];
     }
   }
 }
 
-/// Information associated with each instruction, propagated to blocks, loops,
-/// and the whole function.
+// RARegsStats
+// ===========
+
+/// `RARegsStats`: which register groups are used, fixed and clobbered.
 class RARegsStats {
   static const int kIndexUsed = 0;
   static const int kIndexFixed = 8;
@@ -208,71 +216,67 @@ class RARegsStats {
   static const int kMaskFixed = 0xFF << kIndexFixed;
   static const int kMaskClobbered = 0xFF << kIndexClobbered;
 
-  int _packed = 0;
+  int packed = 0;
 
-  void reset() => _packed = 0;
+  void reset() => packed = 0;
+  void combineWith(RARegsStats other) => packed |= other.packed;
 
-  void combineWith(RARegsStats other) => _packed |= other._packed;
+  bool get hasUsed => (packed & kMaskUsed) != 0;
+  bool hasUsedGroup(RegGroup g) => (packed >> (kIndexUsed + g.index)) & 1 != 0;
+  void makeUsed(RegGroup g) => packed |= 1 << (kIndexUsed + g.index);
 
-  bool get hasUsed => (_packed & kMaskUsed) != 0;
-  bool hasUsedGroup(RegGroup group) =>
-      support.bitTest(_packed, kIndexUsed + group.index);
-  void makeUsed(RegGroup group) =>
-      _packed |= support.bitMask(kIndexUsed + group.index);
+  bool get hasFixed => (packed & kMaskFixed) != 0;
+  bool hasFixedGroup(RegGroup g) =>
+      (packed >> (kIndexFixed + g.index)) & 1 != 0;
+  void makeFixed(RegGroup g) => packed |= 1 << (kIndexFixed + g.index);
 
-  bool get hasFixed => (_packed & kMaskFixed) != 0;
-  bool hasFixedGroup(RegGroup group) =>
-      support.bitTest(_packed, kIndexFixed + group.index);
-  void makeFixed(RegGroup group) =>
-      _packed |= support.bitMask(kIndexFixed + group.index);
-
-  bool get hasClobbered => (_packed & kMaskClobbered) != 0;
-  bool hasClobberedGroup(RegGroup group) =>
-      support.bitTest(_packed, kIndexClobbered + group.index);
-  void makeClobbered(RegGroup group) =>
-      _packed |= support.bitMask(kIndexClobbered + group.index);
+  bool get hasClobbered => (packed & kMaskClobbered) != 0;
+  bool hasClobberedGroup(RegGroup g) =>
+      (packed >> (kIndexClobbered + g.index)) & 1 != 0;
+  void makeClobbered(RegGroup g) => packed |= 1 << (kIndexClobbered + g.index);
 }
 
-/// Count of live registers, per group.
+// RALiveCount
+// ===========
+
+/// `RALiveCount`: count of live registers of each group.
 class RALiveCount {
-  final List<int> n = List.filled(Globals.numVirtGroups, 0);
+  final List<int> n = List<int>.filled(kNumVirtGroups, 0);
 
   RALiveCount();
-  RALiveCount.from(RALiveCount other) {
-    for (int i = 0; i < n.length; i++) {
-      n[i] = other.n[i];
-    }
+
+  RALiveCount.copy(RALiveCount other) {
+    n.setAll(0, other.n);
   }
 
-  void init(RALiveCount other) {
-    for (int i = 0; i < n.length; i++) {
-      n[i] = other.n[i];
-    }
-  }
-
-  void reset() => n.fillRange(0, n.length, 0);
+  void init(RALiveCount other) => n.setAll(0, other.n);
+  void reset() => n.fillRange(0, kNumVirtGroups, 0);
 
   int operator [](RegGroup group) => n[group.index];
   void operator []=(RegGroup group, int value) => n[group.index] = value;
+
+  /// `op<Support::Max>(other)`.
+  void max(RALiveCount other) {
+    for (var i = 0; i < kNumVirtGroups; i++) {
+      if (other.n[i] > n[i]) n[i] = other.n[i];
+    }
+  }
 }
 
-/// Node position in the instruction stream.
-typedef NodePosition = int;
+// RALiveSpan / RALiveSpans
+// ========================
 
-/// Constants for NodePosition.
-class NodePositionConst {
+/// `RALiveSpan`: `[a, b)` of node positions.
+class RALiveSpan {
   static const NodePosition kNaN = 0;
   static const NodePosition kInf = 0xFFFFFFFF;
-}
 
-/// Span that contains start (a) and end (b).
-class RALiveSpan {
-  NodePosition a = 0;
-  NodePosition b = 0;
+  NodePosition a;
+  NodePosition b;
 
   RALiveSpan([this.a = 0, this.b = 0]);
 
-  RALiveSpan.from(RALiveSpan other)
+  RALiveSpan.copy(RALiveSpan other)
       : a = other.a,
         b = other.b;
 
@@ -288,149 +292,141 @@ class RALiveSpan {
   int get width => b - a;
 }
 
-/// Vector of `RALiveSpan` with additional convenience API.
+/// `RALiveSpans`: a sorted list of non-overlapping live spans.
 class RALiveSpans {
-  final List<RALiveSpan> _data = [];
+  List<RALiveSpan> data = [];
 
-  void reset() => _data.clear();
+  void reset() => data = [];
+  void release() => data = [];
 
-  bool get isEmpty => _data.isEmpty;
-  int get length => _data.length;
+  bool get isEmpty => data.isEmpty;
+  int get size => data.length;
 
-  List<RALiveSpan> get data => _data;
-
-  bool get isOpen {
-    return _data.isNotEmpty && _data.last.b == NodePositionConst.kInf;
-  }
+  bool get isOpen => data.isNotEmpty && data.last.b == RALiveSpan.kInf;
 
   void swap(RALiveSpans other) {
-    final temp = List<RALiveSpan>.from(_data);
-    _data.clear();
-    _data.addAll(other._data);
-    other._data.clear();
-    other._data.addAll(temp);
+    final tmp = data;
+    data = other.data;
+    other.data = tmp;
   }
 
-  /// Open the current live span.
-  void openAt(NodePosition start, NodePosition end) {
-    if (_data.isNotEmpty) {
-      final last = _data.last;
+  /// `open_at()`; returns `was_open`.
+  bool openAt(NodePosition start, NodePosition end) {
+    if (data.isNotEmpty) {
+      final last = data.last;
       if (last.b >= start) {
+        final wasOpen = last.b > start;
         last.b = end;
-        return;
+        return wasOpen;
       }
     }
-    _data.add(RALiveSpan(start, end));
-  }
-
-  void addFrom(RALiveSpans other) {
-    for (final span in other._data) {
-      openAt(span.a, span.b);
-    }
+    data.add(RALiveSpan(start, end));
+    return false;
   }
 
   void closeAt(NodePosition end) {
-    assert(_data.isNotEmpty);
-    _data.last.b = end;
+    assert(!isEmpty);
+    data.last.b = end;
   }
 
-  /// Returns the sum of width of all spans.
-  int get totalWidth {
-    int width = 0;
-    for (final span in _data) {
-      width += span.width;
+  int get width {
+    var w = 0;
+    for (final span in data) {
+      w += span.width;
     }
-    return width;
+    return w;
   }
 
-  RALiveSpan operator [](int index) => _data[index];
+  RALiveSpan operator [](int index) => data[index];
 
-  bool intersects(RALiveSpans other) {
-    return _intersects(this, other);
+  bool intersects(RALiveSpans other) => intersectsSpans(this, other);
+
+  /// `non_overlapping_union_of()`: false (`Error::kByPass`) when [x] and [y]
+  /// overlap.
+  bool nonOverlappingUnionOf(RALiveSpans x, RALiveSpans y) {
+    final dst = <RALiveSpan>[];
+    final xs = x.data, ys = y.data;
+    var xi = 0, yi = 0;
+    final xEnd = xs.length, yEnd = ys.length;
+
+    if (xi != xEnd && yi != yEnd) {
+      var xa = xs[xi].a;
+      outer:
+      for (;;) {
+        while (ys[yi].b <= xa) {
+          dst.add(RALiveSpan.copy(ys[yi]));
+          if (++yi == yEnd) break outer;
+        }
+        final ya = ys[yi].a;
+        while (xs[xi].b <= ya) {
+          dst.add(RALiveSpan.copy(xs[xi]));
+          if (++xi == xEnd) break outer;
+        }
+        // We know that `x_span->b > y_span->a`, so check if
+        // `y_span->b > x_span->a`.
+        xa = xs[xi].a;
+        if (ys[yi].b > xa) return false;
+      }
+    }
+
+    while (xi != xEnd) {
+      dst.add(RALiveSpan.copy(xs[xi++]));
+    }
+    while (yi != yEnd) {
+      dst.add(RALiveSpan.copy(ys[yi++]));
+    }
+    data = dst;
+    return true;
   }
 
-  static bool _intersects(RALiveSpans x, RALiveSpans y) {
-    if (x.isEmpty || y.isEmpty) return false;
+  static bool intersectsSpans(RALiveSpans x, RALiveSpans y) {
+    final xs = x.data, ys = y.data;
+    var xi = 0, yi = 0;
+    final xEnd = xs.length, yEnd = ys.length;
 
-    int xi = 0;
-    int yi = 0;
+    if (xi == xEnd || yi == yEnd) return false;
 
-    NodePosition xa = x._data[xi].a;
-
-    while (true) {
-      while (y._data[yi].b <= xa) {
-        if (++yi >= y.length) return false;
+    var xa = xs[xi].a;
+    for (;;) {
+      while (ys[yi].b <= xa) {
+        if (++yi == yEnd) return false;
       }
-
-      final ya = y._data[yi].a;
-      while (x._data[xi].b <= ya) {
-        if (++xi >= x.length) return false;
+      final ya = ys[yi].a;
+      while (xs[xi].b <= ya) {
+        if (++xi == xEnd) return false;
       }
-
-      xa = x._data[xi].a;
-      if (y._data[yi].b > xa) {
-        return true;
-      }
+      // We know that `x_span->b > y_span->a`, so check if
+      // `y_span->b > x_span->a`.
+      xa = xs[xi].a;
+      if (ys[yi].b > xa) return true;
     }
   }
 }
 
-/// Live bundle (RA).
-///
-/// A live bundle is a group of live spans that should be assigned to the same
-/// physical register.
-class RALiveBundle {
-  int physId = RAAssignment.kPhysNone;
-  double priority = 0.0;
-  int spillCost = 0;
-
-  final List<RAWorkId> workIds = [];
-
-  void reset() {
-    physId = RAAssignment.kPhysNone;
-    priority = 0.0;
-    spillCost = 0;
-    workIds.clear();
-  }
-
-  void addWorkId(RAWorkId id) {
-    if (!workIds.contains(id)) {
-      workIds.add(id);
-    }
-  }
-}
-
-/// Statistics about a register liveness.
+/// `RALiveStats`: statistics of a work register (floats as upstream).
 class RALiveStats {
-  int _width = 0;
-  double _freq = 0.0;
-  double _priority = 0.0;
-
-  int get width => _width;
-  set width(int v) => _width = v;
-
-  double get freq => _freq;
-  set freq(double v) => _freq = v;
-
-  double get priority => _priority;
-  set priority(double v) => _priority = v;
+  int width = 0;
+  double freq = 0.0;
+  double priority = 0.0;
 }
 
-/// Flags used by RATiedReg.
-class RATiedFlags {
+// RATiedFlags / RATiedReg
+// =======================
+
+/// `RATiedFlags`.
+abstract final class RATiedFlags {
   static const int kNone = 0;
 
   // Access Flags
-  static const int kRead = 0x00000001;
-  static const int kWrite = 0x00000002;
-  static const int kRW = 0x00000003;
+  static const int kRead = OpRWFlags.kRead;
+  static const int kWrite = OpRWFlags.kWrite;
+  static const int kRW = OpRWFlags.kRW;
 
   // Use / Out Flags
   static const int kUse = 0x00000004;
   static const int kOut = 0x00000008;
   static const int kUseRM = 0x00000010;
   static const int kOutRM = 0x00000020;
-
   static const int kUseFixed = 0x00000040;
   static const int kOutFixed = 0x00000080;
   static const int kUseDone = 0x00000100;
@@ -452,122 +448,105 @@ class RATiedFlags {
   static const int kKill = 0x00080000;
 
   // X86 Specific Flags
-  static const int kX86Gpb = 0x01000000;
+  static const int kX86_Gpb = 0x01000000;
 
   // Instruction Flags (Never used by RATiedReg)
-  static const int kInstRegToMemPatched = 0x40000000;
-  static const int kInstIsTransformable = 0x80000000;
+  static const int kInst_RegToMemPatched = 0x40000000;
+  static const int kInst_IsTransformable = 0x80000000;
 }
 
-/// Tied register merges one or more register operand into a single entity.
-///
-/// It contains information about its access (Read|Write) and allocation slots
-/// (Use|Out) that are used by the register allocator and liveness analysis.
+/// `RATiedReg`: a work register tied to an instruction.
 class RATiedReg {
   RAWorkReg? _workReg;
-  RAWorkReg? _consecutiveParent;
+  RAWorkReg? consecutiveParent;
+  int flags = 0;
+  int refCount = 0;
+  int rmSize = 0;
+  int useId = kRegIdBad;
+  int outId = kRegIdBad;
+  int useRegMask = 0;
+  int outRegMask = 0;
+  int useRewriteMask = 0;
+  int outRewriteMask = 0;
 
-  int _flags = 0;
-  int _refCount = 0;
-  int _rmSize = 0;
-  int _useId = RAAssignment.kPhysNone;
-  int _outId = RAAssignment.kPhysNone;
+  static const int _kOffsetShift = 13; // ctz(kConsecutiveData)
 
-  int _useRegMask = 0;
-  int _outRegMask = 0;
-  int _useRewriteMask = 0;
-  int _outRewriteMask = 0;
+  static int consecutiveDataToFlags(int offset) {
+    assert(offset < 4);
+    return offset << _kOffsetShift;
+  }
 
-  void init(
-    RAWorkReg workReg,
-    int flags,
-    int useRegMask,
-    int useId,
-    int useRewriteMask,
-    int outRegMask,
-    int outId,
-    int outRewriteMask, {
-    int rmSize = 0,
-    RAWorkReg? consecutiveParent,
-  }) {
+  static int consecutiveDataFromFlags(int flags) =>
+      (flags & RATiedFlags.kConsecutiveData) >> _kOffsetShift;
+
+  void init(RAWorkReg workReg, int flags, int useRegMask, int useId,
+      int useRewriteMask, int outRegMask, int outId, int outRewriteMask,
+      [int rmSize = 0, RAWorkReg? consecutiveParent]) {
     _workReg = workReg;
-    _consecutiveParent = consecutiveParent;
-    _flags = flags;
-    _refCount = 1;
-    _rmSize = rmSize;
-    _useId = useId;
-    _outId = outId;
-    _useRegMask = useRegMask;
-    _outRegMask = outRegMask;
-    _useRewriteMask = useRewriteMask;
-    _outRewriteMask = outRewriteMask;
+    this.consecutiveParent = consecutiveParent;
+    this.flags = flags;
+    refCount = 1;
+    this.rmSize = rmSize & 0xFF;
+    this.useId = useId & 0xFF;
+    this.outId = outId & 0xFF;
+    this.useRegMask = useRegMask & 0xFFFFFFFF;
+    this.outRegMask = outRegMask & 0xFFFFFFFF;
+    this.useRewriteMask = useRewriteMask;
+    this.outRewriteMask = outRewriteMask;
+  }
+
+  /// `dst = *src` (RATiedReg is copied by value).
+  void copyFrom(RATiedReg other) {
+    _workReg = other._workReg;
+    consecutiveParent = other.consecutiveParent;
+    flags = other.flags;
+    refCount = other.refCount;
+    rmSize = other.rmSize;
+    useId = other.useId;
+    outId = other.outId;
+    useRegMask = other.useRegMask;
+    outRegMask = other.outRegMask;
+    useRewriteMask = other.useRewriteMask;
+    outRewriteMask = other.outRewriteMask;
   }
 
   RAWorkReg get workReg => _workReg!;
 
-  bool get hasConsecutiveParent => _consecutiveParent != null;
-  RAWorkReg? get consecutiveParent => _consecutiveParent;
+  bool get hasConsecutiveParent => consecutiveParent != null;
+  int get consecutiveData => consecutiveDataFromFlags(flags);
 
-  int get consecutiveData {
-    const kOffsetShift = 13; // ctz(kConsecutiveData)
-    return (_flags & RATiedFlags.kConsecutiveData) >> kOffsetShift;
-  }
-
-  static int consecutiveDataToFlags(int offset) {
-    assert(offset < 4);
-    const kOffsetShift = 13;
-    return offset << kOffsetShift;
-  }
-
-  int get flags => _flags;
-  bool hasFlag(int flag) => (_flags & flag) != 0;
-  void addFlags(int flags) => _flags |= flags;
-
-  /// Merges another reference to the same work register within one
-  /// instruction (`RAInstBuilder::add()` when the register is already tied):
-  /// flags are combined, register masks intersected and fixed ids kept.
-  void merge(int flags, int useRegMask, int useId, int outRegMask, int outId) {
-    _flags |= flags;
-    _refCount++;
-    _useRegMask &= useRegMask;
-    _outRegMask &= outRegMask;
-    if (useId != RAAssignment.kPhysNone) _useId = useId;
-    if (outId != RAAssignment.kPhysNone) _outId = outId;
-  }
+  bool hasFlag(int flag) => (flags & flag) != 0;
+  void addFlags(int f) => flags |= f;
 
   bool get isRead => hasFlag(RATiedFlags.kRead);
   bool get isWrite => hasFlag(RATiedFlags.kWrite);
-  bool get isReadOnly => (_flags & RATiedFlags.kRW) == RATiedFlags.kRead;
-  bool get isWriteOnly => (_flags & RATiedFlags.kRW) == RATiedFlags.kWrite;
-  bool get isReadWrite => (_flags & RATiedFlags.kRW) == RATiedFlags.kRW;
-
+  bool get isReadOnly => (flags & RATiedFlags.kRW) == RATiedFlags.kRead;
+  bool get isWriteOnly => (flags & RATiedFlags.kRW) == RATiedFlags.kWrite;
+  bool get isReadWrite => (flags & RATiedFlags.kRW) == RATiedFlags.kRW;
   bool get isUse => hasFlag(RATiedFlags.kUse);
   bool get isOut => hasFlag(RATiedFlags.kOut);
   bool get isLeadConsecutive => hasFlag(RATiedFlags.kLeadConsecutive);
   bool get isUseConsecutive => hasFlag(RATiedFlags.kUseConsecutive);
   bool get isOutConsecutive => hasFlag(RATiedFlags.kOutConsecutive);
   bool get isUnique => hasFlag(RATiedFlags.kUnique);
-
   bool get hasAnyConsecutiveFlag => hasFlag(RATiedFlags.kLeadConsecutive |
       RATiedFlags.kUseConsecutive |
       RATiedFlags.kOutConsecutive);
-
   bool get hasUseRM => hasFlag(RATiedFlags.kUseRM);
   bool get hasOutRM => hasFlag(RATiedFlags.kOutRM);
-  int get rmSize => _rmSize;
 
   void makeReadOnly() {
-    _flags =
-        (_flags & ~(RATiedFlags.kOut | RATiedFlags.kWrite)) | RATiedFlags.kUse;
-    _useRewriteMask |= _outRewriteMask;
-    _outRewriteMask = 0;
+    flags =
+        (flags & ~(RATiedFlags.kOut | RATiedFlags.kWrite)) | RATiedFlags.kUse;
+    useRewriteMask |= outRewriteMask;
+    outRewriteMask = 0;
   }
 
   void makeWriteOnly() {
-    _flags =
-        (_flags & ~(RATiedFlags.kUse | RATiedFlags.kRead)) | RATiedFlags.kOut;
-    _outRewriteMask |= _useRewriteMask;
-    _useRewriteMask = 0;
+    flags =
+        (flags & ~(RATiedFlags.kUse | RATiedFlags.kRead)) | RATiedFlags.kOut;
+    outRewriteMask |= useRewriteMask;
+    useRewriteMask = 0;
   }
 
   bool get isDuplicate => hasFlag(RATiedFlags.kDuplicate);
@@ -576,135 +555,90 @@ class RATiedReg {
   bool get isKill => hasFlag(RATiedFlags.kKill);
   bool get isOutOrKill => hasFlag(RATiedFlags.kOut | RATiedFlags.kKill);
 
-  int get useRegMask => _useRegMask;
-  int get outRegMask => _outRegMask;
+  void addRefCount([int n = 1]) => refCount = (refCount + n) & 0xFF;
 
-  int get refCount => _refCount;
-  void addRefCount([int n = 1]) => _refCount += n;
+  bool get hasUseId => useId != kRegIdBad;
+  bool get hasOutId => outId != kRegIdBad;
 
-  bool get hasUseId => _useId != RAAssignment.kPhysNone;
-  bool get hasOutId => _outId != RAAssignment.kPhysNone;
-
-  int get useId => _useId;
-  int get outId => _outId;
-
-  int get useRewriteMask => _useRewriteMask;
-  int get outRewriteMask => _outRewriteMask;
-
-  set useId(int value) => _useId = value;
-  set outId(int value) => _outId = value;
-  set useRegMask(int value) => _useRegMask = value;
-  set outRegMask(int value) => _outRegMask = value;
+  void setUseId(int index) => useId = index & 0xFF;
+  void setOutId(int index) => outId = index & 0xFF;
 
   bool get isUseDone => hasFlag(RATiedFlags.kUseDone);
   bool get isOutDone => hasFlag(RATiedFlags.kOutDone);
-
   void markUseDone() => addFlags(RATiedFlags.kUseDone);
   void markOutDone() => addFlags(RATiedFlags.kOutDone);
 }
 
-/// Forward declaration - implemented in raworkreg.dart
-class RAWorkReg {
-  final RAWorkId _workId;
-  final RegGroup _group;
-  final BaseReg virtReg;
+// Support::sort
+// =============
 
-  int _homeRegId = RAAssignment.kPhysNone;
-  int _allocatedMask = 0;
-  int _clobberSurvivalMask = 0;
-  int _flags = 0;
+/// `Support::insertion_sort()` of `list[base, end)`.
+void _insertionSort<T>(
+    List<T> list, int base, int end, num Function(T, T) cmp) {
+  for (var pm = base + 1; pm < end; pm++) {
+    for (var pl = pm; pl > base && cmp(list[pl - 1], list[pl]) > 0; pl--) {
+      final t = list[pl - 1];
+      list[pl - 1] = list[pl];
+      list[pl] = t;
+    }
+  }
+}
 
-  final RALiveSpans _liveSpans = RALiveSpans();
-  final RALiveStats _liveStats = RALiveStats();
-
-  RAWorkReg(this._workId, this._group, this.virtReg);
-
-  RAWorkId get workId => _workId;
-  RegGroup get group => _group;
-
-  int get homeRegId => _homeRegId;
-  set homeRegId(int v) => _homeRegId = v;
-  bool get hasHomeRegId => _homeRegId != RAAssignment.kPhysNone;
-
-  int get allocatedMask => _allocatedMask;
-  set allocatedMask(int v) => _allocatedMask = v;
-
-  int get clobberSurvivalMask => _clobberSurvivalMask;
-  set clobberSurvivalMask(int v) => _clobberSurvivalMask = v;
-
-  int get flags => _flags;
-  void addFlags(int flags) => _flags |= flags;
-  bool hasFlag(int flag) => (_flags & flag) != 0;
-
-  RALiveSpans get liveSpans => _liveSpans;
-  RALiveStats get liveStats => _liveStats;
-
-  bool get isWithinSingleBasicBlock =>
-      hasFlag(RAWorkRegFlags.kWithinSingleBlock);
-
-  int stackOffset = 0;
-
-  int _bundleId = Globals.kInvalidId;
-  int get bundleId => _bundleId;
-  set bundleId(int v) => _bundleId = v;
-  bool get hasBundle => _bundleId != Globals.kInvalidId;
-
-  int _preferredMask = 0xFFFFFFFF;
-  int get preferredMask => _preferredMask;
-  void restrictPreferredMask(int mask) => _preferredMask &= mask;
-
-  int _consecutiveMask = 0xFFFFFFFF;
-  int get consecutiveMask => _consecutiveMask;
-  void restrictConsecutiveMask(int mask) => _consecutiveMask &= mask;
-
-  RAWorkReg? _consecutiveParent;
-  RAWorkReg? get consecutiveParent => _consecutiveParent;
-
-  bool _isLeadConsecutive = false;
-  bool get isLeadConsecutive => _isLeadConsecutive;
-  void makeLeadConsecutive() => _isLeadConsecutive = true;
-
-  bool _isProcessedConsecutive = false;
-  bool get isProcessedConsecutive => _isProcessedConsecutive;
-  void markProcessedConsecutive() => _isProcessedConsecutive = true;
-
-  final Set<int> _immediateConsecutives = {};
-  Set<int> get immediateConsecutives => _immediateConsecutives;
-  bool get hasImmediateConsecutives => _immediateConsecutives.isNotEmpty;
-  void addImmediateConsecutive(RAWorkId id) => _immediateConsecutives.add(id);
-
-  bool get isAllocated => hasFlag(RAWorkRegFlags.kAllocated);
-  void markAllocated() => addFlags(RAWorkRegFlags.kAllocated);
-  void setHomeRegId(int id) {
-    _homeRegId = id;
-    markAllocated();
+/// `Support::sort()` (the quick sort of upstream, which is not stable: the
+/// order of equal elements matters for the allocation decisions).
+void supportSort<T>(List<T> list, num Function(T, T) cmp) {
+  const kISortThreshold = 7;
+  void swap(int i, int j) {
+    final t = list[i];
+    list[i] = list[j];
+    list[j] = t;
   }
 
-  bool get isStackSlot => hasFlag(RAWorkRegFlags.kStackSlot);
-  void markStackSlot() => addFlags(RAWorkRegFlags.kStackSlot);
-}
+  var base = 0;
+  var end = list.length;
+  final stack = <int>[];
 
-/// Flags for RAWorkReg.
-class RAWorkRegFlags {
-  static const int kNone = 0;
-  static const int kAllocated = 1 << 0;
-  static const int kStackUsed = 1 << 1;
-  static const int kStackPreferred = 1 << 2;
-  static const int kWithinSingleBlock = 1 << 3;
-  static const int kStackArgToStack = 1 << 4;
-  static const int kStackSlot = 1 << 5;
-}
+  for (;;) {
+    if (end - base > kISortThreshold) {
+      // We work from second to last - first will be pivot element.
+      var pi = base + 1;
+      var pj = end - 1;
+      swap(base + (end - base) ~/ 2, base);
 
-/// Constants for RAAssignment.
-class RAAssignment {
-  static const int kPhysNone = 0xFF;
-  static const int kClean = 0;
-  static const int kDirty = 1;
-}
+      if (cmp(list[pi], list[pj]) > 0) swap(pi, pj);
+      if (cmp(list[base], list[pj]) > 0) swap(base, pj);
+      if (cmp(list[pi], list[base]) > 0) swap(pi, base);
 
-/// Helper for iterating over RegGroups.
-Iterable<RegGroup> enumerateRegGroupsMax() sync* {
-  for (int i = 0; i <= RegGroup.kMaxVirt; i++) {
-    yield RegGroup.values[i];
+      // Now we have the median for pivot element, entering main loop.
+      for (;;) {
+        while (pi < pj && cmp(list[++pi], list[base]) < 0) {}
+        while (pj > base && cmp(list[--pj], list[base]) > 0) {}
+        if (pi > pj) break;
+        swap(pi, pj);
+      }
+
+      // Move pivot into correct place.
+      swap(base, pj);
+
+      // Larger subfile base / end to stack, sort smaller.
+      if (pj - base > end - pi) {
+        // Left is larger.
+        stack
+          ..add(base)
+          ..add(pj);
+        base = pi;
+      } else {
+        // Right is larger.
+        stack
+          ..add(pi)
+          ..add(end);
+        end = pj;
+      }
+    } else {
+      if (base != end) _insertionSort(list, base, end, cmp);
+      if (stack.isEmpty) break;
+      end = stack.removeLast();
+      base = stack.removeLast();
+    }
   }
 }

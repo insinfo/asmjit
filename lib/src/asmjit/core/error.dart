@@ -97,6 +97,9 @@ enum AsmJitError {
   /// Incompatible physical register.
   invalidPhysId,
 
+  /// Invalid virtual register id.
+  invalidVirtId,
+
   /// Overlapping virtual register.
   overlappedRegs,
 
@@ -197,8 +200,22 @@ enum AsmJitError {
   /// Not consecutive registers.
   notConsecutiveRegs,
 
+  /// Failed to allocate consecutive registers - allocable registers either
+  /// too restrictive or a bug in RA.
+  consecutiveRegsAllocation,
+
   /// Illegal virtual register usage.
   illegalVirtReg,
+
+  /// Compiler cannot create more virtual registers.
+  tooManyVirtRegs,
+
+  /// AsmJit requires a physical register, but no one is available.
+  noMorePhysRegs,
+
+  /// A variable has been assigned to a register that was also used by a
+  /// stack argument.
+  overlappingStackRegWithRegArg,
 
   /// ABI changed during function translation.
   abiChanged,
@@ -221,6 +238,9 @@ enum AsmJitError {
 
   /// Unknown/generic error.
   unknown,
+
+  /// `Error::kByPass`: not an error, used internally to signal a bypass.
+  byPass,
 }
 
 /// `DebugUtils::error_as_string()`: the name of [err] as upstream prints it

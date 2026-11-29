@@ -21,12 +21,17 @@ class X86Serializer implements ir.SerializerContext {
   void onAlign(ir.AlignMode mode, int alignment) => asm.align(mode, alignment);
 
   @override
-  void onEmbedData(List<int> data, int typeSize) {
-    asm.emitInline(data);
-  }
+  void onEmbedData(List<int> data, int typeSize) =>
+      asm.embedDataBytes(data, typeSize);
+
+  @override
+  void onConstPool(ir.ConstPoolNode pool) => asm.embedConstPool(pool);
 
   @override
   void onSection(Section section) => asm.section(section);
+
+  @override
+  void onTextSection() => asm.section(asm.code.text);
 
   @override
   void onEmbedLabel(Label label, int dataSize) =>

@@ -1,622 +1,851 @@
-/// x86/x64 hooks for the register allocator (counterpart of asmjit's
-/// `x86::X86RAPass`).
-///
-/// Instruction analysis is still heuristic (operand 0 read/write unless the
-/// instruction is a move/compare); it should eventually come from the
-/// instruction database RW info like in the C++ implementation.
+// Port of asmjit/x86/x86rapass_p.h and x86rapass.cpp: the x86 register
+// allocation pass (`X86RAPass`) and its CFG builder (`RACFGBuilder`).
 
 import '../core/arch.dart';
 import '../core/compiler.dart';
+import '../core/emit_helper.dart';
 import '../core/error.dart';
 import '../core/func.dart';
 import '../core/globals.dart';
-import '../core/reg_utils.dart';
-import '../core/labels.dart';
-import '../core/raarch.dart';
-import '../core/radefs.dart';
-import '../core/reg_type.dart';
 import '../core/inst_api.dart';
+import '../core/labels.dart';
+import '../core/racfgbuilder.dart';
+import '../core/rapass.dart';
+import '../core/reg_type.dart';
+import '../core/reg_utils.dart';
 import '../core/type.dart';
 import 'x86.dart';
+import 'x86_emit_helper.dart';
+import '../runtime/cpuinfo.dart' show X86Feature;
+import 'x86_emitter.dart';
 import 'x86_inst_db.g.dart';
 import 'x86_opcode.dart';
-import 'x86_rw_info.dart';
 import 'x86_operands.dart';
+import 'x86_rw_info.dart';
 import 'x86_simd.dart';
 
-class X86RAArch extends RAArch {
-  final BaseCompiler? _cc;
-  bool _isWindowsTarget = false;
+// x86::X86RAPass - Utilities
+// ==========================
 
-  X86RAArch([this._cc]);
+/// `ra_imm_mask_from_size()`.
+int _raImmMaskFromSize(int size) => switch (size) {
+      1 => 0xFF,
+      2 => 0xFFFF,
+      4 => 0xFFFFFFFF,
+      8 => -1,
+      _ => 0,
+    };
 
-  static final Set<int> _moveIds = {
-    X86InstId.kMov,
-    X86InstId.kMovaps,
-    X86InstId.kMovups,
-    X86InstId.kMovdqa,
-    X86InstId.kMovdqu,
-    X86InstId.kMovss,
-    X86InstId.kMovsd,
-    X86InstId.kMovd,
-    X86InstId.kMovq,
-    X86InstId.kVmovaps,
-    X86InstId.kVmovups,
-    X86InstId.kVmovdqa,
-    X86InstId.kVmovdqu,
-    X86InstId.kVmovss,
-    X86InstId.kVmovsd,
-    X86InstId.kVmovd,
-    X86InstId.kVmovq,
-    X86InstId.kLea,
-  };
+/// `ra_consecutive_lead_count_to_reg_mask_filter`.
+const List<int> _raConsecutiveLeadCountToRegMaskFilter = [
+  0xFFFFFFFF, // [0] No consecutive.
+  0x00000000, // [1] Invalid, never used.
+  0x55555555, // [2] Even registers.
+  0x00000000, // [3] Invalid, never used.
+  0x11111111, // [4] Every fourth register.
+];
 
-  // Moves as seen by operand analysis (also covers zero/sign extensions).
-  static final Set<int> _tiedMoveIds = {
-    ..._moveIds,
-    X86InstId.kMovabs,
-    X86InstId.kMovzx,
-    X86InstId.kMovsx,
-    X86InstId.kMovsxd,
-  };
+/// `ra_use_out_flags_from_rw_flags()`.
+int _raUseOutFlagsFromRWFlags(int rwFlags) {
+  const map = [
+    RATiedFlags.kNone,
+    RATiedFlags.kRead | RATiedFlags.kUse, // kRead
+    RATiedFlags.kWrite | RATiedFlags.kOut, // kWrite
+    RATiedFlags.kRW | RATiedFlags.kUse, // kRW
+    RATiedFlags.kNone,
+    // kRead | kRegMem
+    RATiedFlags.kRead | RATiedFlags.kUse | RATiedFlags.kUseRM,
+    // kWrite | kRegMem
+    RATiedFlags.kWrite | RATiedFlags.kOut | RATiedFlags.kOutRM,
+    // kRW | kRegMem
+    RATiedFlags.kRW | RATiedFlags.kUse | RATiedFlags.kUseRM,
+  ];
+  return map[rwFlags & (OpRWFlags.kRW | OpRWFlags.kRegMem)];
+}
 
-  static final Set<int> _readOnlyIds = {
-    X86InstId.kTest,
-    X86InstId.kCmp,
-    X86InstId.kComiss,
-    X86InstId.kComisd,
-    X86InstId.kUcomiss,
-    X86InstId.kUcomisd,
-    X86InstId.kPtest,
-    X86InstId.kVptest,
-  };
+/// `ra_reg_rw_flags()`.
+int _raRegRWFlags(int flags) => _raUseOutFlagsFromRWFlags(flags);
 
-  static final Set<int> _mulDivIds = {
-    X86InstId.kDiv,
-    X86InstId.kIdiv,
-    X86InstId.kMul,
-  };
+/// `ra_mem_base_rw_flags()`.
+int _raMemBaseRWFlags(int flags) => _raUseOutFlagsFromRWFlags(
+    (flags >> _ctz(OpRWFlags.kMemBaseRW)) & OpRWFlags.kRW);
 
-  static final Set<int> _blendvIds = {
-    X86InstId.kPblendvb,
-    X86InstId.kBlendvps,
-    X86InstId.kBlendvpd,
-  };
+/// `ra_mem_index_rw_flags()`.
+int _raMemIndexRWFlags(int flags) => _raUseOutFlagsFromRWFlags(
+    (flags >> _ctz(OpRWFlags.kMemIndexRW)) & OpRWFlags.kRW);
 
-  static final Set<int> _shiftIds = {
-    X86InstId.kShl,
-    X86InstId.kShr,
-    X86InstId.kSar,
-    X86InstId.kRol,
-    X86InstId.kRor,
-  };
+int _ctz(int v) {
+  var n = 0;
+  while ((v & 1) == 0) {
+    v >>= 1;
+    n++;
+  }
+  return n;
+}
+
+/// The rewrite index of the register (or memory base) of operand
+/// [opIndex] (`_get_rewrite_index(&op._base_id)`): the rewrite array starts
+/// at the extra register (2 words) followed by the operands (4 words each).
+int x86RewriteIndexOfBase(int opIndex) => 2 + opIndex * 4 + 1;
+
+/// The rewrite index of the memory index of operand [opIndex]
+/// (`_get_rewrite_index(&mem._data[kDataMemIndexId])`).
+int x86RewriteIndexOfIndex(int opIndex) => 2 + opIndex * 4 + 2;
+
+/// The rewrite index of the extra register (`&extra_reg()._id`).
+const int kX86RewriteIndexOfExtraReg = 1;
+
+/// `InstNode::_rewrite_id_at_index()` for x86 operands.
+void x86RewriteIdAtIndex(InstNode inst, int index, int id) {
+  if (index == kX86RewriteIndexOfExtraReg) {
+    inst.extraReg = inst.extraReg!.toPhys(id);
+    return;
+  }
+  final opIndex = (index - 2) >> 2;
+  final word = (index - 2) & 3;
+  final op = inst.operands[opIndex];
+  if (op is BaseReg) {
+    inst.operands[opIndex] = op.toPhys(id);
+  } else if (op is X86Mem) {
+    inst.operands[opIndex] = X86Mem(
+      base: word == 1 ? op.base!.toPhys(id) : op.base,
+      index: word == 2 ? op.index!.toPhys(id) : op.index,
+      scale: op.scale,
+      displacement: op.displacement,
+      size: op.size,
+      segment: op.segment,
+      label: op.label,
+      broadcast: op.broadcast,
+      addrType: op.addrType,
+      regHome: op.regHome,
+    );
+  } else {
+    throw AsmJitException(AsmJitError.invalidState, 'rewrite of $op');
+  }
+}
+
+/// The x86 CPU feature id of the `rm_feature` name of the RW information.
+int _rmFeatureId(String name) => switch (name) {
+      'AVX512_BW' => X86Feature.kAVX512_BW,
+      'AVX512_F' => X86Feature.kAVX512_F,
+      'SSE4_1' => X86Feature.kSSE4_1,
+      _ => throw StateError('unknown rm feature $name'),
+    };
+
+// x86::RACFGBuilder
+// =================
+
+/// `x86::RACFGBuilder`.
+class X86RACFGBuilder extends RACFGBuilderT {
+  final bool _is64Bit;
+
+  X86RACFGBuilder(X86RAPass pass)
+      : _is64Bit = pass.registerSize == 8,
+        super(pass);
+
+  X86RAPass get x86Pass => pass as X86RAPass;
+
+  X86EmitHelperInstructionIds get ids => x86Pass.emitHelperX86.ids;
+
+  /// `cc().zsp()`.
+  X86Gp get _zsp => _is64Bit ? X86Gp.rsp : X86Gp.esp;
+
+  RAWorkReg _workRegOf(int virtId) =>
+      pass.virtIndexAsWorkReg(virtId - Globals.kMinVirtId);
+
+  bool _isVirtId(int id) => id >= Globals.kMinVirtId;
+
+  void _emit(int instId, List<Operand> ops) => cc.inst(instId, ops);
+
+  // x86::RACFGBuilder - OnInst
+  // ==========================
 
   @override
-  void initRegMasks(BaseCompiler cc, RARegMask avail, RARegMask preserved,
-      {FuncNode? func}) {
-    if (cc.arch == Arch.x64) {
-      // The calling convention of the function decides what it preserves
-      // (a function may use another convention than the target's default,
-      // e.g. `CallConvId::kX64Windows` or a light call).
-      final callConv = func?.detail.callConv;
-      final isWindows = callConv != null && callConv.arch != Arch.unknown
-          ? callConv.id == CallConvId.x64Windows
-          : cc.environment.os == 'windows';
-      _isWindowsTarget = isWindows;
-      // As upstream `X86RAPass::on_init()` and `EmitHelper::reset()`:
-      // AVX-512 implies AVX, and a 64-bit function with AVX-512 enabled
-      // allocates 32 vector registers (XMM/YMM/ZMM16-31 need EVEX, the
-      // instructions without an EVEX form restrict their operands to 0-15,
-      // see [analyzeInst]).
-      final avx512Enabled = func?.frame.isAvx512Enabled() ?? false;
-      _avxEnabled = (func?.frame.isAvxEnabled() ?? false) || avx512Enabled;
-
-      // All 16 GPs except RSP (stack pointer) and RBP (frame pointer).
-      avail[RegGroup.gp] = 0xFFFF & ~(1 << 4) & ~(1 << 5);
-      avail[RegGroup.vec] = avx512Enabled ? 0xFFFFFFFF : 0xFFFF;
-      // K1-K7 (K0 cannot be used as a write mask selector).
-      avail[RegGroup.mask] = 0xFE;
-
-      int presGp = 0;
-      for (final reg
-          in isWindows ? x64WindowsPreservedGp : x64SystemVPreservedGp) {
-        presGp |= 1 << reg.id;
-      }
-      preserved[RegGroup.gp] = presGp;
-
-      // Win64: XMM6-XMM15 are callee-saved; SysV: all vector regs volatile.
-      preserved[RegGroup.vec] = isWindows ? 0xFFC0 : 0;
-
-      if (callConv != null && callConv.arch != Arch.unknown) {
-        preserved[RegGroup.gp] =
-            callConv.preservedRegs(RegGroup.gp) & avail[RegGroup.gp];
-        preserved[RegGroup.vec] =
-            callConv.preservedRegs(RegGroup.vec) & avail[RegGroup.vec];
-      }
-    } else {
-      avail[RegGroup.gp] = 0xFF & ~(1 << 4); // Remove ESP
-      avail[RegGroup.vec] = 0xFF; // 8 XMMs
-      // EBX, EBP, ESI, EDI.
-      preserved[RegGroup.gp] = (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7);
-    }
-  }
-
-  // ===========================================================================
-  // RACFGBuilder::on_instruction()
-  // ===========================================================================
-
-  /// `ra_use_out_flags_from_rw_flags()`.
-  static int _useOutFlags(int rwFlags) {
-    const map = [
-      RATiedFlags.kNone,
-      RATiedFlags.kRead | RATiedFlags.kUse, // kRead
-      RATiedFlags.kWrite | RATiedFlags.kOut, // kWrite
-      RATiedFlags.kRW | RATiedFlags.kUse, // kRW
-      RATiedFlags.kNone,
-      // kRead | kRegMem
-      RATiedFlags.kRead | RATiedFlags.kUse | RATiedFlags.kUseRM,
-      // kWrite | kRegMem
-      RATiedFlags.kWrite | RATiedFlags.kOut | RATiedFlags.kOutRM,
-      // kRW | kRegMem
-      RATiedFlags.kRW | RATiedFlags.kUse | RATiedFlags.kUseRM,
-    ];
-    return map[rwFlags & (OpRWFlags.kRW | OpRWFlags.kRegMem)];
-  }
-
-  /// `ra_imm_mask_from_size()`.
-  static int _immMaskFromSize(int size) => switch (size) {
-        1 => 0xFF,
-        2 => 0xFFFF,
-        4 => 0xFFFFFFFF,
-        8 => -1,
-        _ => 0,
-      };
-
-  /// Port of `x86::RACFGBuilder::on_instruction()`: the tied registers of
-  /// [node] from its read/write information ([x86QueryRWInfo]). Returns
-  /// null for an instruction the RW information does not describe.
-  ///
-  /// Physical registers are listed too (with their RW flags); upstream
-  /// ignores them, the Dart [RAPass] uses them as used/clobbered registers.
-  @override
-  List<RAInstOp>? analyzeInst(BaseCompiler cc, InstNode node) {
-    if (node is FuncRetNode) return null;
-    final instId = node.instId;
-    if (instId < 0 || instId >= kX86InstDb.length) return null;
-
-    final operands = node.operands;
+  int onInstruction(InstNode inst, RAInstBuilder ib) {
+    final instId = inst.instId;
     final rwInfo = InstRWInfo();
-    if (!x86QueryRWInfo(cc.arch.is64Bit, instId, operands, rwInfo,
-        options: node.options, extraReg: node.extraReg)) {
-      return null;
-    }
+    var cf = InstControlFlow.kRegular;
 
-    final dbFlags = kX86InstDb[instId].dbFlags;
-    final is64Bit = cc.arch.is64Bit;
-    var hasGpbHiConstraint = false;
-    var singleRegOps = 0;
-    final ops = <RAInstOp>[];
+    if (instId >= 0 && instId < kX86InstDb.length) {
+      final operands = inst.operands;
+      if (!x86QueryRWInfo(_is64Bit, instId, operands, rwInfo,
+          options: inst.options, extraReg: inst.extraReg)) {
+        BaseRAPass.propagate(AsmJitError.invalidInstruction);
+      }
 
-    // The mask is for all registers, but we are mostly interested in
-    // AVX-512 registers at the moment.
-    var instructionAllowedRegs = 0xFFFFFFFF;
-    if ((dbFlags & X86InstDbFlags.kEvex) != 0) {
-      // EVEX instruction and VEX instructions that can be encoded with EVEX
-      // have the possibility to use 32 SIMD registers (XMM/YMM/ZMM).
-      if ((dbFlags & X86InstDbFlags.kVex) != 0 &&
-          (dbFlags & X86InstDbFlags.kEvexCompat) == 0) {
-        if ((dbFlags & X86InstDbFlags.kEvexKReg) != 0) {
-          // EVEX encodable only if the first operand is K register.
-          if (operands.isEmpty || operands[0] is! X86KReg) {
-            instructionAllowedRegs = 0xFFFF;
+      final dbFlags = kX86InstDb[instId].dbFlags;
+      var hasGpbHiConstraint = false;
+      var singleRegOps = 0;
+
+      // Copy instruction RW flags to instruction builder except kMovOp,
+      // which is propagated manually later.
+      ib.addInstRWFlags(rwInfo.instFlags & ~InstRWFlags.kMovOp);
+
+      // Mask of all operand types used by the instruction - can be used as
+      // an optimization later.
+      var hasRegOperand = false;
+
+      if (operands.isNotEmpty) {
+        // The mask is for all registers, but we are mostly interested in
+        // AVX-512 registers at the moment. The mask will be combined with all
+        // available registers of the Compiler at the end so we it never use
+        // more registers than available.
+        var instructionAllowedRegs = 0xFFFFFFFF;
+
+        var consecutiveOffset = 0;
+        var consecutiveLeadId = kBadWorkId;
+        RAWorkReg? consecutiveParent;
+
+        if ((dbFlags & X86InstDbFlags.kEvex) != 0) {
+          // EVEX instruction and VEX instructions that can be encoded with
+          // EVEX have the possibility to use 32 SIMD registers
+          // (XMM/YMM/ZMM).
+          if ((dbFlags & X86InstDbFlags.kVex) != 0 &&
+              (dbFlags & X86InstDbFlags.kEvexCompat) == 0) {
+            if ((dbFlags & X86InstDbFlags.kEvexKReg) != 0) {
+              // EVEX encodable only if the first operand is K register
+              // (compare instructions).
+              if (operands[0] is! X86KReg) instructionAllowedRegs = 0xFFFF;
+            } else if ((dbFlags & X86InstDbFlags.kEvexTwoOp) != 0) {
+              // EVEX encodable only if the instruction has two operands
+              // (gather instructions).
+              if (operands.length != 2) instructionAllowedRegs = 0xFFFF;
+            } else {
+              instructionAllowedRegs = 0xFFFF;
+            }
           }
-        } else if ((dbFlags & X86InstDbFlags.kEvexTwoOp) != 0) {
-          // EVEX encodable only if the instruction has two operands.
-          if (operands.length != 2) instructionAllowedRegs = 0xFFFF;
+        } else if ((dbFlags & X86InstDbFlags.kEvexTransformable) != 0) {
+          ib.addAggregatedFlags(RATiedFlags.kInst_IsTransformable);
         } else {
+          // Not EVEX, restrict everything to [0-15] registers.
           instructionAllowedRegs = 0xFFFF;
         }
+
+        for (var i = 0; i < operands.length; i++) {
+          final op = operands[i];
+          final opRwInfo = rwInfo.operand(i);
+
+          if (op is BaseReg) {
+            hasRegOperand = true;
+
+            // Register Operand
+            // ----------------
+            final reg = op;
+
+            var flags = _raRegRWFlags(opRwInfo.opFlags);
+            var allowedRegs = instructionAllowedRegs;
+
+            if (opRwInfo.isUnique) flags |= RATiedFlags.kUnique;
+
+            // X86-specific constraints related to LO|HI general purpose
+            // registers. This is only required when the register is part of
+            // the encoding. If the register is fixed we won't restrict
+            // anything as it doesn't restrict encoding of other registers.
+            if (reg is X86Gp &&
+                reg.size == 1 &&
+                !opRwInfo.hasOpFlag(OpRWFlags.kRegPhysId)) {
+              flags |= RATiedFlags.kX86_Gpb;
+              if (!_is64Bit) {
+                // Restrict to first four - AL|AH|BL|BH|CL|CH|DL|DH. In
+                // 32-bit mode it's not possible to access SIL|DIL, etc, so
+                // this is just enough.
+                allowedRegs = 0x0F;
+              } else {
+                // If we encountered GPB-HI register the situation is much
+                // more complicated than in 32-bit mode. We need to patch all
+                // registers to not use ID higher than 7 and all GPB-LO
+                // registers to not use index higher than 3. Instead of doing
+                // the patching here we just set a flag and will do it later,
+                // to not complicate this loop.
+                if (reg.isHighByte) {
+                  hasGpbHiConstraint = true;
+                  allowedRegs = 0x0F;
+                }
+              }
+            }
+
+            if (_isVirtId(reg.id)) {
+              final workReg = _workRegOf(reg.id);
+
+              // Use RW instead of Write in case that not the whole register
+              // is overwritten. This is important for liveness as we cannot
+              // kill a register that will be used. For example `mov al,
+              // 0xFF` is not a write-only operation if user allocated the
+              // whole `rax` register.
+              if ((flags & RATiedFlags.kRW) == RATiedFlags.kWrite) {
+                if (workReg.regByteMask &
+                        ~(opRwInfo.writeByteMask | opRwInfo.extendByteMask) !=
+                    0) {
+                  // Not write-only operation.
+                  flags = (flags & ~RATiedFlags.kOut) |
+                      (RATiedFlags.kRead | RATiedFlags.kUse);
+                }
+              }
+
+              // Do not use RegMem flag if changing Reg to Mem requires a CPU
+              // feature that is not available.
+              if (rwInfo.rmFeature.isNotEmpty &&
+                  (flags & (RATiedFlags.kUseRM | RATiedFlags.kOutRM)) != 0) {
+                if (!cc.cpuFeatures.has(_rmFeatureId(rwInfo.rmFeature))) {
+                  flags &= ~(RATiedFlags.kUseRM | RATiedFlags.kOutRM);
+                }
+              }
+
+              final group = workReg.group;
+              var useRegs = pass.availableRegs[group] & allowedRegs;
+              var outRegs = useRegs;
+
+              var useId = kRegIdBad;
+              var outId = kRegIdBad;
+
+              var useRewriteMask = 0;
+              var outRewriteMask = 0;
+
+              if (opRwInfo.consecutiveLeadCount != 0) {
+                // There must be a single consecutive register lead,
+                // otherwise the RW data is invalid.
+                if (consecutiveLeadId != kBadWorkId) {
+                  BaseRAPass.propagate(AsmJitError.invalidState);
+                }
+
+                // A consecutive lead register cannot be used as a
+                // consecutive +1/+2/+3 register, the registers must be
+                // distinct.
+                if (RATiedReg.consecutiveDataFromFlags(flags) != 0) {
+                  BaseRAPass.propagate(AsmJitError.notConsecutiveRegs);
+                }
+
+                flags |= RATiedFlags.kLeadConsecutive |
+                    RATiedReg.consecutiveDataToFlags(
+                        opRwInfo.consecutiveLeadCount - 1);
+                consecutiveLeadId = workReg.workId;
+
+                final filter = _raConsecutiveLeadCountToRegMaskFilter[
+                    opRwInfo.consecutiveLeadCount];
+                if ((flags & RATiedFlags.kUse) != 0) {
+                  flags |= RATiedFlags.kUseConsecutive;
+                  useRegs &= filter;
+                } else {
+                  flags |= RATiedFlags.kOutConsecutive;
+                  outRegs &= filter;
+                }
+              }
+
+              if ((flags & RATiedFlags.kUse) != 0) {
+                useRewriteMask = 1 << x86RewriteIndexOfBase(i);
+                if (opRwInfo.hasOpFlag(OpRWFlags.kRegPhysId)) {
+                  useId = opRwInfo.physId;
+                  flags |= RATiedFlags.kUseFixed;
+                } else if (opRwInfo.hasOpFlag(OpRWFlags.kConsecutive)) {
+                  if (consecutiveLeadId == kBadWorkId) {
+                    BaseRAPass.propagate(AsmJitError.invalidState);
+                  }
+                  if (consecutiveLeadId == workReg.workId) {
+                    BaseRAPass.propagate(AsmJitError.overlappedRegs);
+                  }
+                  flags |= RATiedFlags.kUseConsecutive |
+                      RATiedReg.consecutiveDataToFlags(++consecutiveOffset);
+                }
+              } else {
+                outRewriteMask = 1 << x86RewriteIndexOfBase(i);
+                if (opRwInfo.hasOpFlag(OpRWFlags.kRegPhysId)) {
+                  outId = opRwInfo.physId;
+                  flags |= RATiedFlags.kOutFixed;
+                } else if (opRwInfo.hasOpFlag(OpRWFlags.kConsecutive)) {
+                  if (consecutiveLeadId == kBadWorkId) {
+                    BaseRAPass.propagate(AsmJitError.invalidState);
+                  }
+                  if (consecutiveLeadId == workReg.workId) {
+                    BaseRAPass.propagate(AsmJitError.overlappedRegs);
+                  }
+                  flags |= RATiedFlags.kOutConsecutive |
+                      RATiedReg.consecutiveDataToFlags(++consecutiveOffset);
+                }
+              }
+
+              BaseRAPass.propagate(ib.add(
+                  workReg,
+                  flags,
+                  useRegs,
+                  useId,
+                  useRewriteMask,
+                  outRegs,
+                  outId,
+                  outRewriteMask,
+                  opRwInfo.rmSize,
+                  consecutiveParent));
+              if (singleRegOps == i) singleRegOps++;
+
+              if ((flags &
+                      (RATiedFlags.kLeadConsecutive |
+                          RATiedFlags.kUseConsecutive |
+                          RATiedFlags.kOutConsecutive)) !=
+                  0) {
+                consecutiveParent = workReg;
+              }
+            }
+          } else if (op is BaseMem) {
+            // Memory Operand
+            // --------------
+            final mem = op;
+            ib.addForbiddenFlags(RATiedFlags.kUseRM | RATiedFlags.kOutRM);
+
+            if (mem is X86Mem && mem.regHome) {
+              final workReg = _workRegOf(mem.base!.id);
+              pass.getOrCreateStackSlot(workReg);
+            } else if (mem.base != null) {
+              final base = mem.base!;
+              if (_isVirtId(base.id)) {
+                final workReg = _workRegOf(base.id);
+
+                var flags = _raMemBaseRWFlags(opRwInfo.opFlags);
+                final group = workReg.group;
+                final inOutRegs = pass.availableRegs[group];
+
+                var useId = kRegIdBad;
+                var outId = kRegIdBad;
+
+                var useRewriteMask = 0;
+                var outRewriteMask = 0;
+
+                if ((flags & RATiedFlags.kUse) != 0) {
+                  useRewriteMask = 1 << x86RewriteIndexOfBase(i);
+                  if (opRwInfo.hasOpFlag(OpRWFlags.kMemPhysId)) {
+                    useId = opRwInfo.physId;
+                    flags |= RATiedFlags.kUseFixed;
+                  }
+                } else {
+                  outRewriteMask = 1 << x86RewriteIndexOfBase(i);
+                  if (opRwInfo.hasOpFlag(OpRWFlags.kMemPhysId)) {
+                    outId = opRwInfo.physId;
+                    flags |= RATiedFlags.kOutFixed;
+                  }
+                }
+
+                BaseRAPass.propagate(ib.add(workReg, flags, inOutRegs, useId,
+                    useRewriteMask, inOutRegs, outId, outRewriteMask));
+              }
+            }
+
+            if (mem.index != null) {
+              final index = mem.index!;
+              if (_isVirtId(index.id)) {
+                final workReg = _workRegOf(index.id);
+
+                final flags = _raMemIndexRWFlags(opRwInfo.opFlags);
+                final group = workReg.group;
+                final inOutRegs =
+                    pass.availableRegs[group] & instructionAllowedRegs;
+
+                // Index registers have never fixed id on X86/x64.
+                const useId = kRegIdBad;
+                const outId = kRegIdBad;
+
+                var useRewriteMask = 0;
+                var outRewriteMask = 0;
+
+                if ((flags & RATiedFlags.kUse) != 0) {
+                  useRewriteMask = 1 << x86RewriteIndexOfIndex(i);
+                } else {
+                  outRewriteMask = 1 << x86RewriteIndexOfIndex(i);
+                }
+
+                BaseRAPass.propagate(ib.add(
+                    workReg,
+                    RATiedFlags.kUse | RATiedFlags.kRead,
+                    inOutRegs,
+                    useId,
+                    useRewriteMask,
+                    inOutRegs,
+                    outId,
+                    outRewriteMask));
+              }
+            }
+          }
+        }
       }
-    } else if ((dbFlags & X86InstDbFlags.kEvexTransformable) == 0) {
-      // Not EVEX, restrict everything to [0-15] registers.
-      instructionAllowedRegs = 0xFFFF;
-    }
 
-    for (var i = 0; i < operands.length; i++) {
-      final op = operands[i];
-      final opRwInfo = rwInfo.operand(i);
+      // Handle extra operand (either REP {cx|ecx|rcx} or AVX-512 {k}
+      // selector).
+      final extraReg = inst.extraReg;
+      if (extraReg != null) {
+        if (_isVirtId(extraReg.id)) {
+          final workReg = _workRegOf(extraReg.id);
 
-      if (op is BaseReg) {
-        var flags = _useOutFlags(opRwInfo.opFlags);
-        var allowedRegs = instructionAllowedRegs;
+          final group = workReg.group;
+          final inOutRegs = pass.availableRegs[group];
+          const rewriteMask = 1 << kX86RewriteIndexOfExtraReg;
 
-        if (opRwInfo.isUnique) flags |= RATiedFlags.kUnique;
-
-        // X86-specific constraints related to LO|HI general purpose
-        // registers. This is only required when the register is part of the
-        // encoding. If the register is fixed we won't restrict anything as
-        // it doesn't restrict encoding of other registers.
-        if (op is X86Gp &&
-            op.size == 1 &&
-            !opRwInfo.hasOpFlag(OpRWFlags.kRegPhysId)) {
-          flags |= RATiedFlags.kX86Gpb;
-          if (!is64Bit) {
-            allowedRegs = 0x0F;
-          } else if (op.isHighByte) {
-            hasGpbHiConstraint = true;
-            allowedRegs = 0x0F;
-          }
-        }
-
-        if (op.isPhysical) {
-          ops.add(RAInstOp(op, RAInstOp.kSlotReg, i, flags));
-          continue;
-        }
-
-        // Use RW instead of Write in case that not the whole register is
-        // overwritten. This is important for liveness as we cannot kill a
-        // register that will be used. For example `mov al, 0xFF` is not a
-        // write-only operation if user allocated the whole `rax` register.
-        if ((flags & RATiedFlags.kRW) == RATiedFlags.kWrite) {
-          final virtSize = cc.virtRegById(op.id)?.size ?? 0;
-          final regSize = virtSize > 0 ? virtSize : op.size;
-          final regByteMask = regSize >= 64 ? -1 : (1 << regSize) - 1;
-          if ((regByteMask &
-                  ~(opRwInfo.writeByteMask | opRwInfo.extendByteMask)) !=
-              0) {
-            // Not write-only operation.
-            flags = (flags & ~RATiedFlags.kOut) |
-                (RATiedFlags.kRead | RATiedFlags.kUse);
-          }
-        }
-
-        final raOp = RAInstOp(op, RAInstOp.kSlotReg, i, flags,
-            useMask: allowedRegs, outMask: allowedRegs);
-        if ((flags & RATiedFlags.kUse) != 0) {
-          if (opRwInfo.hasOpFlag(OpRWFlags.kRegPhysId)) {
-            raOp.useId = opRwInfo.physId;
-            raOp.flags |= RATiedFlags.kUseFixed;
+          if (group == RegGroup.mask) {
+            // AVX-512 mask selector {k} register - read-only, allocable to
+            // any register except {k0}.
+            BaseRAPass.propagate(ib.add(
+                workReg,
+                RATiedFlags.kUse | RATiedFlags.kRead,
+                inOutRegs,
+                kRegIdBad,
+                rewriteMask,
+                inOutRegs,
+                kRegIdBad,
+                0));
+            singleRegOps = 0;
+          } else {
+            // REP {cx|ecx|rcx} register - read & write, allocable to
+            // {cx|ecx|rcx} only.
+            BaseRAPass.propagate(ib.add(
+                workReg,
+                RATiedFlags.kUse | RATiedFlags.kRW,
+                inOutRegs,
+                X86Gp.rcx.id,
+                rewriteMask,
+                inOutRegs,
+                kRegIdBad,
+                0));
           }
         } else {
-          if (opRwInfo.hasOpFlag(OpRWFlags.kRegPhysId)) {
-            raOp.outId = opRwInfo.physId;
-            raOp.flags |= RATiedFlags.kOutFixed;
+          final group = extraReg.group;
+          if (group == RegGroup.mask && extraReg.id != 0) {
+            singleRegOps = 0;
           }
-        }
-        ops.add(raOp);
-        if (singleRegOps == i) singleRegOps++;
-      } else if (op is BaseMem) {
-        final base = op.base;
-        if (base != null) {
-          // `ra_mem_base_rw_flags()`.
-          final flags = _useOutFlags((opRwInfo.opFlags >> 12) & OpRWFlags.kRW);
-          final raOp = RAInstOp(base, RAInstOp.kSlotMemBase, i, flags);
-          if (opRwInfo.hasOpFlag(OpRWFlags.kMemPhysId)) {
-            if ((flags & RATiedFlags.kUse) != 0) {
-              raOp.useId = opRwInfo.physId;
-              raOp.flags |= RATiedFlags.kUseFixed;
-            } else {
-              raOp.outId = opRwInfo.physId;
-              raOp.flags |= RATiedFlags.kOutFixed;
-            }
-          }
-          ops.add(raOp);
-        }
-
-        final index = op.index;
-        if (index != null) {
-          // Index registers have never fixed id on X86/x64.
-          ops.add(RAInstOp(index, RAInstOp.kSlotMemIndex, i,
-              RATiedFlags.kUse | RATiedFlags.kRead,
-              useMask: instructionAllowedRegs,
-              outMask: instructionAllowedRegs));
         }
       }
-    }
 
-    // Handle extra operand (either REP {cx|ecx|rcx} or AVX-512 {k}
-    // selector).
-    final extraReg = node.extraReg;
-    if (extraReg != null) {
-      if (!extraReg.isPhysical) {
-        if (extraReg.group == RegGroup.mask) {
-          // AVX-512 mask selector {k} register - read-only, allocable to any
-          // register except {k0}.
-          ops.add(RAInstOp(extraReg, RAInstOp.kSlotExtra, -1,
-              RATiedFlags.kUse | RATiedFlags.kRead));
-          singleRegOps = 0;
-        } else {
-          // REP {cx|ecx|rcx} register - read & write, allocable to
-          // {cx|ecx|rcx} only.
-          ops.add(RAInstOp(extraReg, RAInstOp.kSlotExtra, -1,
-              RATiedFlags.kUse | RATiedFlags.kRW | RATiedFlags.kUseFixed,
-              useId: X86RegId.rcx.index));
-        }
-      } else if (extraReg.group == RegGroup.mask && extraReg.id != 0) {
-        singleRegOps = 0;
-      }
-    }
-
-    // Handle X86 constraints.
-    if (hasGpbHiConstraint) {
-      for (final o in ops) {
-        final filter = (o.flags & RATiedFlags.kX86Gpb) != 0 ? 0x0F : 0xFF;
-        o.useMask &= filter;
-        o.outMask &= filter;
-      }
-    }
-
-    // `ib.tied_reg_count() == 1`: a single virtual register.
-    final virtIds = {
-      for (final o in ops)
-        if (!o.reg.isPhysical) o.reg.id
-    };
-    if (virtIds.length == 1) {
-      // Handle special cases of some instructions where all operands share
-      // the same register. In such case the single operand becomes
-      // read-only or write-only.
-      var sameRegHint = InstSameRegHint.kNone;
-      if (singleRegOps == operands.length) {
-        sameRegHint = x86InstSameRegHint(instId);
-      } else if (operands.length == 2 &&
-          operands[1] is Imm &&
-          operands[0] is BaseReg) {
-        // Handle some tricks used by X86 asm.
-        final reg = operands[0] as BaseReg;
-        final imm = (operands[1] as Imm).value;
-        final virtSize = cc.virtRegById(virtIds.first)?.size ?? 0;
-        final workRegSize = virtSize > 0 ? virtSize : reg.size;
-
-        if (instId == X86InstId.kOr) {
-          // Sets the value of the destination register to -1, previous
-          // content unused.
-          if (reg.size >= 4 || reg.size >= workRegSize) {
-            if (imm == -1 || imm == _immMaskFromSize(reg.size)) {
-              sameRegHint = InstSameRegHint.kWO;
-            }
-          }
-        }
-        if (instId == X86InstId.kOr ||
-            instId == X86InstId.kAdd ||
-            instId == X86InstId.kAnd ||
-            instId == X86InstId.kRol ||
-            instId == X86InstId.kRor ||
-            instId == X86InstId.kSar ||
-            instId == X86InstId.kShl ||
-            instId == X86InstId.kShr ||
-            instId == X86InstId.kSub ||
-            instId == X86InstId.kXor) {
-          // Updates [E|R]FLAGS without changing the content.
-          if (reg.size != 4 || reg.size >= workRegSize) {
-            if (imm == 0) sameRegHint = InstSameRegHint.kRO;
-          }
-        }
-      } else if (operands.length == 4 && operands[3] is Imm) {
-        if (instId == X86InstId.kVpternlogd ||
-            instId == X86InstId.kVpternlogq) {
-          final predicate = (operands[3] as Imm).value & 0xFF;
-          if (predicate == 0x00 || predicate == 0xFF) {
-            for (final o in ops) {
-              if (!o.reg.isPhysical) o.makeWriteOnly();
+      // If this instruction has move semantics then check whether it could
+      // be eliminated if all virtual registers are allocated into the same
+      // register. Take into account the virtual size of the destination
+      // register as that's more important than a physical register size in
+      // this case.
+      if (rwInfo.hasInstFlag(InstRWFlags.kMovOp) &&
+          inst.extraReg == null &&
+          hasRegOperand) {
+        // AVX+ move instructions have 3 operand form - the first two
+        // operands must be the same to guarantee move semantics.
+        if (operands.length == 2 ||
+            (operands.length == 3 && operands[0] == operands[1])) {
+          final first = operands.first;
+          if (first is BaseReg && _isVirtId(first.id)) {
+            final virtReg = cc.virtRegById(first.id)!;
+            final opRwInfo = rwInfo.operand(0);
+            final remainingByteMask =
+                (virtReg.workReg as RAWorkReg).regByteMask &
+                    ~opRwInfo.writeByteMask;
+            if (remainingByteMask == 0 ||
+                (remainingByteMask & opRwInfo.extendByteMask) == 0) {
+              ib.addInstRWFlags(InstRWFlags.kMovOp);
             }
           }
         }
       }
 
-      switch (sameRegHint) {
-        case InstSameRegHint.kRO:
-          for (final o in ops) {
-            if (!o.reg.isPhysical) o.makeReadOnly();
-          }
-        case InstSameRegHint.kWO:
-          for (final o in ops) {
-            if (!o.reg.isPhysical) o.makeWriteOnly();
-          }
+      // Handle X86 constraints.
+      if (hasGpbHiConstraint) {
+        for (final tiedReg in ib.tiedRegs) {
+          final filter = tiedReg.hasFlag(RATiedFlags.kX86_Gpb) ? 0x0F : 0xFF;
+          tiedReg.useRegMask &= filter;
+          tiedReg.outRegMask &= filter;
+        }
       }
+
+      if (ib.tiedRegCount == 1) {
+        // Handle special cases of some instructions where all operands share
+        // the same register. In such case the single operand becomes
+        // read-only or write-only.
+        var sameRegHint = InstSameRegHint.kNone;
+        if (singleRegOps == operands.length) {
+          sameRegHint = x86InstSameRegHint(instId);
+        } else if (operands.length == 2 && operands[1] is Imm) {
+          // Handle some tricks used by X86 asm.
+          // `operands[0].as<Reg>().size()`: the size in the signature of the
+          // operand (a register or a memory operand).
+          final op0 = operands[0];
+          final regSize = op0 is BaseReg
+              ? op0.size
+              : op0 is BaseMem
+                  ? op0.size
+                  : 0;
+          final imm = operands[1] as Imm;
+
+          final workReg = ib[0].workReg;
+          final workRegSize = workReg.type.sizeInBytes;
+
+          final id = inst.instId;
+          var fallthrough = false;
+          if (id == X86InstId.kOr) {
+            // Sets the value of the destination register to -1, previous
+            // content unused.
+            if (regSize >= 4 || regSize >= workRegSize) {
+              if (imm.value == -1 || imm.value == _raImmMaskFromSize(regSize)) {
+                sameRegHint = InstSameRegHint.kWO;
+              }
+            }
+            fallthrough = true;
+          }
+          if (fallthrough ||
+              id == X86InstId.kAdd ||
+              id == X86InstId.kAnd ||
+              id == X86InstId.kRol ||
+              id == X86InstId.kRor ||
+              id == X86InstId.kSar ||
+              id == X86InstId.kShl ||
+              id == X86InstId.kShr ||
+              id == X86InstId.kSub ||
+              id == X86InstId.kXor) {
+            // Updates [E|R]FLAGS without changing the content.
+            if (regSize != 4 || regSize >= workRegSize) {
+              if (imm.value == 0) sameRegHint = InstSameRegHint.kRO;
+            }
+          }
+        } else if (operands.length == 4 && operands[3] is Imm) {
+          final imm = operands[3] as Imm;
+
+          switch (inst.instId) {
+            case X86InstId.kVpternlogd:
+            case X86InstId.kVpternlogq:
+              final predicate = imm.value & 0xFF;
+              if (predicate == 0x00 || predicate == 0xFF) {
+                ib[0].makeWriteOnly();
+              }
+          }
+        }
+
+        switch (sameRegHint) {
+          case InstSameRegHint.kNone:
+            break;
+          case InstSameRegHint.kRO:
+            ib[0].makeReadOnly();
+          case InstSameRegHint.kWO:
+            ib[0].makeWriteOnly();
+        }
+      }
+
+      cf = x86InstControlFlow(instId);
     }
 
-    return ops;
+    return cf;
   }
 
-  /// `transform_vex_to_evex()`: the EVEX instruction of a VEX instruction
-  /// flagged `EvexTransformable` in the instruction database.
-  static const Map<int, int> _vexToEvex = {
-    X86InstId.kVbroadcastf128: X86InstId.kVbroadcastf32x4,
-    X86InstId.kVbroadcasti128: X86InstId.kVbroadcasti32x4,
-    X86InstId.kVextractf128: X86InstId.kVextractf32x4,
-    X86InstId.kVextracti128: X86InstId.kVextracti32x4,
-    X86InstId.kVinsertf128: X86InstId.kVinsertf32x4,
-    X86InstId.kVinserti128: X86InstId.kVinserti32x4,
-    X86InstId.kVmovdqa: X86InstId.kVmovdqa32,
-    X86InstId.kVmovdqu: X86InstId.kVmovdqu32,
-    X86InstId.kVpand: X86InstId.kVpandd,
-    X86InstId.kVpandn: X86InstId.kVpandnd,
-    X86InstId.kVpor: X86InstId.kVpord,
-    X86InstId.kVpxor: X86InstId.kVpxord,
-    X86InstId.kVroundpd: X86InstId.kVrndscalepd,
-    X86InstId.kVroundps: X86InstId.kVrndscaleps,
-    X86InstId.kVroundsd: X86InstId.kVrndscalesd,
-    X86InstId.kVroundss: X86InstId.kVrndscaless,
-  };
-
-  /// Part of upstream `X86RAPass::rewrite()`: a VEX instruction that can be
-  /// transformed to EVEX (`RATiedFlags::kInst_IsTransformable`, set by
-  /// `on_instruction()` for instructions that are not EVEX but flagged
-  /// `EvexTransformable`) becomes EVEX when it got a register above 15.
-  @override
-  void onRewrite(InstNode node, int combinedRegIds) {
-    if (combinedRegIds < 16) return;
-    final instId = node.instId;
-    if (instId < 0 || instId >= kX86InstDb.length) return;
-    final dbFlags = kX86InstDb[instId].dbFlags;
-    if ((dbFlags & X86InstDbFlags.kEvex) != 0 ||
-        (dbFlags & X86InstDbFlags.kEvexTransformable) == 0) {
-      return;
-    }
-    final evexId = _vexToEvex[instId];
-    if (evexId != null) node.instId = evexId;
-  }
+  // x86::RACFGBuilder - OnInvoke
+  // ============================
 
   @override
-  BaseReg virtRegOperand(VirtReg vr, BaseReg seen) {
-    final id = seen.id;
-    return switch (RegType.values[vr.signature.regType]) {
-      RegType.gp8Lo => X86Gp.r8(id),
-      RegType.gp16 => X86Gp.r16(id),
-      RegType.gp32 => X86Gp.r32(id),
-      RegType.gp64 => X86Gp.r64(id),
-      RegType.vec128 => X86Xmm(id),
-      RegType.vec256 => X86Ymm(id),
-      RegType.vec512 => X86Zmm(id),
-      RegType.mask => X86KReg(id),
-      _ => seen,
-    };
-  }
+  AsmJitError onBeforeInvoke(InvokeNode invokeNode) {
+    final fd = invokeNode.detail;
+    final argCount = invokeNode.argCount;
 
-  // ===========================================================================
-  // RACFGBuilder::on_before_invoke()
-  // ===========================================================================
-
-  static bool _isGp8(TypeId t) => t == TypeId.int8 || t == TypeId.uint8;
-  static bool _isGp16(TypeId t) => t == TypeId.int16 || t == TypeId.uint16;
-  static bool _isGp32(TypeId t) => t == TypeId.int32 || t == TypeId.uint32;
-  static bool _isGp64(TypeId t) => t == TypeId.int64 || t == TypeId.uint64;
-
-  /// `TypeUtils::deabstract()`: the abstract pointer-sized integers.
-  static TypeId _deabstract(TypeId t, bool is64Bit) => switch (t) {
-        TypeId.intPtr => is64Bit ? TypeId.int64 : TypeId.int32,
-        TypeId.uintPtr => is64Bit ? TypeId.uint64 : TypeId.uint32,
-        _ => t,
-      };
-
-  X86Gp _zsp(BaseCompiler cc) => cc.arch.is64Bit ? X86Gp.rsp : X86Gp.esp;
-
-  /// New virtual GP register of [typeId] (`_new_reg()`).
-  X86Gp _newGp(BaseCompiler cc, TypeId typeId) {
-    final is64 = typeId.sizeInBytes == 8;
-    final vr = cc.newVirtReg(
-        typeId,
-        OperandSignature.fromRegTypeAndGroup(
-            is64 ? RegType.gp64 : RegType.gp32, RegGroup.gp));
-    return is64 ? X86Gp.r64(vr.id) : X86Gp.r32(vr.id);
-  }
-
-  /// Port of `x86::RACFGBuilder::on_before_invoke()`: moves the immediate
-  /// arguments to registers or to the stack, stores the register arguments
-  /// passed on the stack and passes vectors by pointer where the calling
-  /// convention requires it, with instructions inserted before [node].
-  @override
-  void onBeforeInvoke(BaseCompiler cc, FuncNode func, InvokeNode node) {
-    final fd = node.detail;
-    final argCount = node.argCount;
-    final prevCursor = cc.cursor;
-
-    cc.setCursor(node.prev);
-    final nativeRegType = cc.arch.is64Bit ? RegType.gp64 : RegType.gp32;
+    cc.setCursor(invokeNode.prev);
+    final nativeRegType = _is64Bit ? RegType.gp64 : RegType.gp32;
 
     for (var argIndex = 0; argIndex < argCount; argIndex++) {
       final argPack = fd.args[argIndex];
       for (var valueIndex = 0;
           valueIndex < Globals.kMaxValuePack;
           valueIndex++) {
-        final arg = argPack[valueIndex];
-        if (!arg.isInitialized) break;
+        if (!argPack[valueIndex].isInitialized) break;
 
-        final op = node.arg(argIndex, valueIndex);
+        final arg = argPack[valueIndex];
+        final op = invokeNode.arg(argIndex, valueIndex);
+
         if (op.isNone) continue;
 
         if (op is BaseReg) {
+          final reg = op;
+          final workReg = _workRegOf(reg.id);
+
           if (arg.isReg) {
-            final regGroup = op.group;
+            final regGroup = workReg.group;
             final argGroup = RegUtils.groupOf(arg.fullRegType);
 
             if (arg.isIndirect) {
-              if (op is X86Gp) {
-                if (op.type != nativeRegType) {
-                  throw AsmJitException(AsmJitError.invalidAssignment,
-                      'invalid assignment of a function call argument');
+              if (reg.isGp) {
+                if (reg.type != nativeRegType) {
+                  return AsmJitError.invalidAssignment;
                 }
                 // It's considered allocated if this is an indirect argument
                 // and the user used GP.
                 continue;
               }
 
-              final indirectReg = _moveVecToPtr(cc, func, node, arg, op);
-              node.setArgValue(argIndex, valueIndex, indirectReg);
-            } else if (regGroup != argGroup) {
-              // TODO: Conversion is not supported (as upstream).
-              throw AsmJitException(AsmJitError.invalidAssignment,
-                  'invalid assignment of a function call argument');
+              final indirectReg = _moveVecToPtr(invokeNode, arg, reg);
+              invokeNode.setArgValue(argIndex, valueIndex, indirectReg);
+            } else {
+              if (regGroup != argGroup) {
+                // TODO: Conversion is not supported.
+                return AsmJitError.invalidAssignment;
+              }
             }
           } else {
             if (arg.isIndirect) {
-              if (op is X86Gp) {
-                if (op.type != nativeRegType) {
-                  throw AsmJitException(AsmJitError.invalidAssignment,
-                      'invalid assignment of a function call argument');
+              if (reg.isGp) {
+                if (reg.type != nativeRegType) {
+                  return AsmJitError.invalidAssignment;
                 }
-                _moveRegToStackArg(cc, arg, op);
+
+                final err = _moveRegToStackArg(invokeNode, arg, reg);
+                if (err != AsmJitError.ok) return err;
                 continue;
               }
 
-              final indirectReg = _moveVecToPtr(cc, func, node, arg, op);
-              _moveRegToStackArg(cc, arg, indirectReg);
+              final indirectReg = _moveVecToPtr(invokeNode, arg, reg);
+              final err = _moveRegToStackArg(invokeNode, arg, indirectReg);
+              if (err != AsmJitError.ok) return err;
             } else {
-              _moveRegToStackArg(cc, arg, op);
+              final err = _moveRegToStackArg(invokeNode, arg, reg);
+              if (err != AsmJitError.ok) return err;
             }
           }
         } else if (op is Imm) {
           if (arg.isReg) {
-            final reg = _moveImmToRegArg(cc, arg, op);
-            node.setArgValue(argIndex, valueIndex, reg);
+            final reg = _moveImmToRegArg(invokeNode, arg, op);
+            invokeNode.setArgValue(argIndex, valueIndex, reg);
           } else {
-            _moveImmToStackArg(cc, arg, op);
+            final err = _moveImmToStackArg(invokeNode, arg, op);
+            if (err != AsmJitError.ok) return err;
           }
         }
       }
     }
 
-    cc.setCursor(node);
+    cc.setCursor(invokeNode);
     if (fd.hasFlag(CallConvFlags.kCalleePopsStack) && fd.argStackSize != 0) {
-      cc.inst(X86InstId.kSub, [_zsp(cc), Imm(fd.argStackSize)]);
+      _emit(X86InstId.kSub, [_zsp, Imm(fd.argStackSize)]);
     }
 
     if (fd.hasRet()) {
       for (var valueIndex = 0;
           valueIndex < Globals.kMaxValuePack;
           valueIndex++) {
-        final ret = fd.rets[valueIndex];
+        final ret = fd.ret(valueIndex);
         if (!ret.isInitialized) break;
 
-        final op = node.ret(valueIndex);
-        if (op is BaseReg && ret.isReg) {
-          if (ret.fullRegType == RegType.x86St) {
-            // x87 return values (32-bit conventions) are not ported.
-            throw UnsupportedError('x87 return values are not supported');
-          }
-          if (op.group != RegUtils.groupOf(ret.fullRegType)) {
-            // TODO: Conversion is not supported (as upstream).
-            throw AsmJitException(AsmJitError.invalidAssignment,
-                'invalid assignment of a function call argument');
+        final op = invokeNode.ret(valueIndex);
+        if (op is BaseReg) {
+          final workReg = _workRegOf(op.id);
+
+          if (ret.isReg) {
+            if (ret.fullRegType == RegType.x86St) {
+              // The x87 return values of the 32-bit calling conventions
+              // (`fstp` to a temporary stack slot) are not ported.
+              return AsmJitError.invalidAssignment;
+            } else {
+              final regGroup = workReg.group;
+              final retGroup = RegUtils.groupOf(ret.fullRegType);
+
+              if (regGroup != retGroup) {
+                // TODO: Conversion is not supported.
+                return AsmJitError.invalidAssignment;
+              }
+            }
           }
         }
       }
     }
 
-    cc.setCursor(prevCursor);
+    // This block has function call(s).
+    curBlock!.addFlags(RABlockFlags.kHasFuncCalls);
+    pass.func!.frame.addAttributes(FuncAttributes.kHasFuncCalls);
+    pass.func!.frame.updateCallStackSize(fd.argStackSize);
+
+    return AsmJitError.ok;
   }
 
-  /// `x86::RACFGBuilder::move_vec_to_ptr()`.
-  X86Gp _moveVecToPtr(BaseCompiler cc, FuncNode func, InvokeNode node,
-      FuncValue arg, BaseReg src) {
+  @override
+  AsmJitError onInvoke(InvokeNode invokeNode, RAInstBuilder ib) {
+    final argCount = invokeNode.argCount;
+    final fd = invokeNode.detail;
+
+    for (var argIndex = 0; argIndex < argCount; argIndex++) {
+      final argPack = fd.args[argIndex];
+      for (var valueIndex = 0;
+          valueIndex < Globals.kMaxValuePack;
+          valueIndex++) {
+        if (!argPack[valueIndex].isInitialized) continue;
+
+        final arg = argPack[valueIndex];
+        final op = invokeNode.arg(argIndex, valueIndex);
+
+        if (op.isNone) continue;
+
+        if (op is BaseReg) {
+          final workReg = _workRegOf(op.id);
+
+          if (arg.isIndirect) {
+            final regGroup = workReg.group;
+            if (regGroup != RegGroup.gp) return AsmJitError.invalidState;
+            final err = ib.addCallArg(workReg, arg.regId);
+            if (err != AsmJitError.ok) return err;
+          } else if (arg.isReg) {
+            final regGroup = workReg.group;
+            final argGroup = RegUtils.groupOf(arg.fullRegType);
+
+            if (regGroup == argGroup) {
+              final err = ib.addCallArg(workReg, arg.regId);
+              if (err != AsmJitError.ok) return err;
+            }
+          }
+        }
+      }
+    }
+
+    for (var retIndex = 0; retIndex < Globals.kMaxValuePack; retIndex++) {
+      final ret = fd.ret(retIndex);
+      if (!ret.isInitialized) break;
+
+      // Not handled here...
+      final op = invokeNode.ret(retIndex);
+      if (ret.fullRegType == RegType.x86St) continue;
+
+      if (op is BaseReg) {
+        final workReg = _workRegOf(op.id);
+
+        if (ret.isReg) {
+          final regGroup = workReg.group;
+          final retGroup = RegUtils.groupOf(ret.fullRegType);
+
+          if (regGroup == retGroup) {
+            final err = ib.addCallRet(workReg, ret.regId);
+            if (err != AsmJitError.ok) return err;
+          }
+        } else {
+          return AsmJitError.invalidAssignment;
+        }
+      }
+    }
+
+    // Setup clobbered registers.
+    for (final group in raVirtGroups) {
+      final count = pass.physRegCount.get(group);
+      ib.clobbered[group] =
+          ((1 << count) - 1) & ~fd.preservedRegs(group) & 0xFFFFFFFF;
+    }
+
+    return AsmJitError.ok;
+  }
+
+  /// New virtual GP register of [typeId] with the weight of call arguments
+  /// (`_new_reg()` + `set_weight(kCallArgWeight)`).
+  X86Gp _newCallArgReg(TypeId typeId) {
+    final is64 = typeId.sizeInBytes == 8;
+    final vr = cc.newVirtReg(
+        typeId,
+        OperandSignature.fromRegTypeAndGroup(
+            is64 ? RegType.gp64 : RegType.gp32, RegGroup.gp));
+    vr.setWeight(BaseRAPass.kCallArgWeight);
+    return is64 ? X86Gp.r64(vr.id) : X86Gp.r32(vr.id);
+  }
+
+  // x86::RACFGBuilder - MoveVecToPtr
+  // ================================
+
+  X86Gp _moveVecToPtr(InvokeNode invokeNode, FuncValue arg, BaseReg src) {
+    assert(arg.isReg);
+
     var argSize = arg.typeId.sizeInBytes;
-    if (argSize == 0)
-      throw AsmJitException(AsmJitError.invalidState, 'invalid function call');
+    if (argSize == 0) BaseRAPass.propagate(AsmJitError.invalidState);
     if (argSize < 16) argSize = 16;
 
-    final fd = node.detail;
+    final fd = invokeNode.detail;
     final argStackOffset = (fd.argStackSize + argSize - 1) & ~(argSize - 1);
-    func.frame.updateCallStackAlignment(argSize);
+    funcNode.frame.updateCallStackAlignment(argSize);
     fd.setArgStackSize(argStackOffset + argSize);
 
     final BaseReg vecReg = argSize >= 64
@@ -624,28 +853,34 @@ class X86RAArch extends RAArch {
         : argSize >= 32
             ? X86Ymm(src.id)
             : X86Xmm(src.id);
-    final vecPtr = X86Mem.baseDisp(_zsp(cc), argStackOffset);
+    final vecPtr = X86Mem(base: _zsp, displacement: argStackOffset);
 
-    var vecMovInstId = _hasAvx(_cc) ? X86InstId.kVmovaps : X86InstId.kMovaps;
+    var vecMovInstId = ids.movaps;
     if (argSize > 16) vecMovInstId = X86InstId.kVmovaps;
 
-    final out = _newGp(cc, cc.arch.is64Bit ? TypeId.int64 : TypeId.int32);
-    cc.inst(X86InstId.kLea, [out, vecPtr]);
-    cc.inst(vecMovInstId, [X86Mem.base(out), vecReg]);
+    final out = _newCallArgReg(_is64Bit ? TypeId.uint64 : TypeId.uint32);
+
+    _emit(X86InstId.kLea, [out, vecPtr]);
+    _emit(vecMovInstId, [X86Mem(base: out), vecReg]);
 
     if (arg.isStack) {
-      final stackPtr = X86Mem.baseDisp(_zsp(cc), arg.stackOffset);
-      cc.inst(X86InstId.kMov, [stackPtr, out]);
+      final stackPtr = X86Mem(base: _zsp, displacement: arg.stackOffset);
+      _emit(X86InstId.kMov, [stackPtr, out]);
     }
+
     return out;
   }
 
-  /// `x86::RACFGBuilder::move_imm_to_reg_arg()`.
-  X86Gp _moveImmToRegArg(BaseCompiler cc, FuncValue arg, Imm imm) {
+  // x86::RACFGBuilder - Move Imm to Reg Arg
+  // =======================================
+
+  X86Gp _moveImmToRegArg(InvokeNode invokeNode, FuncValue arg, Imm imm) {
+    assert(arg.isReg);
+
     var value = imm.value;
     var regTypeId = TypeId.uint32;
 
-    switch (_deabstract(arg.typeId, cc.arch.is64Bit)) {
+    switch (arg.typeId) {
       case TypeId.int8:
         value = value.toSigned(8) & 0xFFFFFFFF;
       case TypeId.uint8:
@@ -663,18 +898,22 @@ class X86RAArch extends RAArch {
         if (value >= 0 && value <= 0xFFFFFFFF) break;
         regTypeId = TypeId.uint64;
       default:
-        throw AsmJitException(AsmJitError.invalidAssignment,
-            'invalid assignment of a function call argument');
+        BaseRAPass.propagate(AsmJitError.invalidAssignment);
     }
 
-    final out = _newGp(cc, regTypeId);
-    cc.inst(X86InstId.kMov, [out, Imm(value)]);
+    final out = _newCallArgReg(regTypeId);
+    _emit(X86InstId.kMov, [out, Imm(value)]);
     return out;
   }
 
-  /// `x86::RACFGBuilder::move_imm_to_stack_arg()`.
-  void _moveImmToStackArg(BaseCompiler cc, FuncValue arg, Imm imm) {
-    var stackOffset = arg.stackOffset;
+  // x86::RACFGBuilder - Move Imm to Stack Arg
+  // =========================================
+
+  AsmJitError _moveImmToStackArg(
+      InvokeNode invokeNode, FuncValue arg, Imm imm) {
+    assert(arg.isStack);
+
+    var offset = arg.stackOffset;
     var size = 4;
     final values = <int>[];
     final value = imm.value;
@@ -684,7 +923,7 @@ class X86RAArch extends RAArch {
     // mode, we need to extend it to a 64-bit integer first. In 32-bit mode,
     // pushing a 64-bit on stack is done in two steps by pushing low and high
     // parts separately.
-    switch (_deabstract(arg.typeId, cc.arch.is64Bit)) {
+    switch (arg.typeId) {
       case TypeId.int8:
         values.add(value.toSigned(8) & 0xFFFFFFFF);
       case TypeId.uint8:
@@ -702,105 +941,142 @@ class X86RAArch extends RAArch {
       case TypeId.float64:
       case TypeId.mmx32:
       case TypeId.mmx64:
-        if (cc.arch.is64Bit && value == value.toSigned(32)) {
+        if (_is64Bit && value == value.toSigned(32)) {
           size = 8;
           values.add(value);
           break;
         }
         values
           ..add(value & 0xFFFFFFFF)
-          ..add((value >> 32) & 0xFFFFFFFF);
+          ..add((value >>> 32) & 0xFFFFFFFF);
       default:
-        throw AsmJitException(AsmJitError.invalidAssignment,
-            'invalid assignment of a function call argument');
+        return AsmJitError.invalidAssignment;
     }
 
     for (final v in values) {
-      cc.inst(X86InstId.kMov, [
-        X86Mem.baseDisp(_zsp(cc), stackOffset, size: size),
-        Imm(size == 4 ? v.toSigned(32) : v)
-      ]);
-      stackOffset += size;
+      _emit(X86InstId.kMov,
+          [X86Mem(base: _zsp, displacement: offset, size: size), Imm(v)]);
+      offset += size;
     }
+
+    return AsmJitError.ok;
   }
 
-  /// `x86::RACFGBuilder::move_reg_to_stack_arg()`.
-  void _moveRegToStackArg(BaseCompiler cc, FuncValue arg, BaseReg reg) {
-    final zsp = _zsp(cc);
+  // x86::RACFGBuilder - MoveRegToStackArg
+  // =====================================
+
+  AsmJitError _moveRegToStackArg(
+      InvokeNode invokeNode, FuncValue arg, BaseReg reg) {
+    assert(arg.isStack);
+
     final offset = arg.stackOffset;
     final id = reg.id;
-    final is64Bit = cc.arch.is64Bit;
-    final dstTypeId = _deabstract(arg.typeId, is64Bit);
-    final srcTypeId =
-        _deabstract(cc.virtRegById(id)?.typeId ?? TypeId.void_, is64Bit);
-    final hasAvx = _hasAvx(_cc);
+    final vr = cc.virtRegById(id)!;
+    final registerSize = _is64Bit ? 8 : 4;
+
+    final dstTypeId = arg.typeId;
+    final srcTypeId = vr.typeId;
 
     X86Mem at(int size, [int disp = 0]) =>
-        X86Mem.baseDisp(zsp, offset + disp, size: size);
-    void emit(int instId, List<Operand> ops) => cc.inst(instId, ops);
+        X86Mem(base: _zsp, displacement: offset + disp, size: size);
 
-    // Extend+Move Gp.
-    void extendMovGpD(int instId, X86Gp r1) {
+    // ExtendMovGpD:
+    AsmJitError extendMovGpD(int instId, X86Gp r1) {
       final r0 = X86Gp.r32(id);
-      emit(instId, [r0, r1]);
-      emit(X86InstId.kMov, [at(4), r0]);
+      _emit(instId, [r0, r1]);
+      _emit(X86InstId.kMov, [at(4), r0]);
+      return AsmJitError.ok;
     }
 
-    void extendMovGpDQ(X86Gp r0) {
-      emit(X86InstId.kMov, [at(4), r0]);
-      emit(X86InstId.kAnd, [at(4, 4), Imm(0)]);
+    // ExtendMovGpDQ:
+    AsmJitError extendMovGpDQ(X86Gp r0) {
+      _emit(X86InstId.kMov, [at(4), r0]);
+      _emit(X86InstId.kAnd, [at(4, 4), Imm(0)]);
+      return AsmJitError.ok;
     }
 
-    void extendMovGpXQ(int instId, X86Gp r1) {
-      if (is64Bit) {
+    // ExtendMovGpXQ:
+    AsmJitError extendMovGpXQ(int instId, X86Gp r1) {
+      if (registerSize == 8) {
         final r0 = X86Gp.r64(id);
-        emit(instId, [r0, r1]);
-        emit(X86InstId.kMov, [at(8), r0]);
+        _emit(instId, [r0, r1]);
+        _emit(X86InstId.kMov, [at(8), r0]);
+        return AsmJitError.ok;
       } else {
         final r0 = X86Gp.r32(id);
-        emit(instId, [r0, r1]);
-        extendMovGpDQ(r0);
+        _emit(instId, [r0, r1]);
+        return extendMovGpDQ(r0);
       }
     }
 
-    void movGpD() => emit(X86InstId.kMov, [at(4), X86Gp.r32(id)]);
-    void movGpQ() => emit(X86InstId.kMov, [at(8), X86Gp.r64(id)]);
-    void movMmD() => emit(X86InstId.kMovd, [at(4), X86Mm(id)]);
-    void movMmQ() => emit(X86InstId.kMovq, [at(8), X86Mm(id)]);
-    void movXmmD() => emit(
-        hasAvx ? X86InstId.kVmovss : X86InstId.kMovss, [at(4), X86Xmm(id)]);
-    void movXmmQ() => emit(
-        hasAvx ? X86InstId.kVmovlps : X86InstId.kMovlps, [at(8), X86Xmm(id)]);
+    AsmJitError movGpD() {
+      _emit(X86InstId.kMov, [at(4), X86Gp.r32(id)]);
+      return AsmJitError.ok;
+    }
+
+    AsmJitError movGpQ() {
+      _emit(X86InstId.kMov, [at(8), X86Gp.r64(id)]);
+      return AsmJitError.ok;
+    }
+
+    AsmJitError movMmD() {
+      _emit(ids.movd, [at(4), X86Mm(id)]);
+      return AsmJitError.ok;
+    }
+
+    AsmJitError movMmQ() {
+      _emit(ids.movq, [at(8), X86Mm(id)]);
+      return AsmJitError.ok;
+    }
+
+    AsmJitError movXmmD() {
+      _emit(ids.movss, [at(4), X86Xmm(id)]);
+      return AsmJitError.ok;
+    }
+
+    AsmJitError movXmmQ() {
+      _emit(ids.movlps, [at(8), X86Xmm(id)]);
+      return AsmJitError.ok;
+    }
+
+    bool isGp8(TypeId t) => t == TypeId.int8 || t == TypeId.uint8;
+    bool isGp16(TypeId t) => t == TypeId.int16 || t == TypeId.uint16;
+    bool isGp32(TypeId t) => t == TypeId.int32 || t == TypeId.uint32;
+    bool isGp64(TypeId t) => t == TypeId.int64 || t == TypeId.uint64;
 
     switch (dstTypeId) {
       case TypeId.int64:
       case TypeId.uint64:
         // Extend BYTE->QWORD (GP).
-        if (_isGp8(srcTypeId)) {
+        if (isGp8(srcTypeId)) {
           return extendMovGpXQ(
-              dstTypeId == TypeId.int64 && srcTypeId == TypeId.int8
+              (dstTypeId == TypeId.int64 && srcTypeId == TypeId.int8)
                   ? X86InstId.kMovsx
                   : X86InstId.kMovzx,
               X86Gp.r8(id));
         }
+
         // Extend WORD->QWORD (GP).
-        if (_isGp16(srcTypeId)) {
+        if (isGp16(srcTypeId)) {
           return extendMovGpXQ(
-              dstTypeId == TypeId.int64 && srcTypeId == TypeId.int16
+              (dstTypeId == TypeId.int64 && srcTypeId == TypeId.int16)
                   ? X86InstId.kMovsx
                   : X86InstId.kMovzx,
               X86Gp.r16(id));
         }
+
         // Extend DWORD->QWORD (GP).
-        if (_isGp32(srcTypeId)) {
+        if (isGp32(srcTypeId)) {
           if (dstTypeId == TypeId.int64 && srcTypeId == TypeId.int32) {
             return extendMovGpXQ(X86InstId.kMovsxd, X86Gp.r32(id));
+          } else {
+            // ZeroExtendGpDQ:
+            return extendMovGpDQ(X86Gp.r32(id));
           }
-          // ZeroExtendGpDQ.
-          return extendMovGpDQ(X86Gp.r32(id));
         }
+
         // Move QWORD (GP).
-        if (_isGp64(srcTypeId)) return movGpQ();
+        if (isGp64(srcTypeId)) return movGpQ();
         if (srcTypeId.isMmx) return movMmQ();
         if (srcTypeId.isVec) return movXmmQ();
 
@@ -815,16 +1091,18 @@ class X86RAArch extends RAArch {
               dstTypeId == TypeId.int16 || dstTypeId == TypeId.int32;
           final isSrcSigned =
               srcTypeId == TypeId.int8 || srcTypeId == TypeId.int16;
+
           // DWORD <- WORD (Zero|Sign Extend).
-          if (_isGp16(srcTypeId)) {
+          if (isGp16(srcTypeId)) {
             return extendMovGpD(
                 isDstSigned && isSrcSigned
                     ? X86InstId.kMovsx
                     : X86InstId.kMovzx,
                 X86Gp.r16(id));
           }
+
           // DWORD <- BYTE (Zero|Sign Extend).
-          if (_isGp8(srcTypeId)) {
+          if (isGp8(srcTypeId)) {
             return extendMovGpD(
                 isDstSigned && isSrcSigned
                     ? X86InstId.kMovsx
@@ -832,6 +1110,7 @@ class X86RAArch extends RAArch {
                 X86Gp.r8(id));
           }
         }
+
         if (srcTypeId.isInt) return movGpD();
         if (srcTypeId.isMmx) return movMmD();
         if (srcTypeId.isVec) return movXmmD();
@@ -839,20 +1118,19 @@ class X86RAArch extends RAArch {
       case TypeId.mmx32:
       case TypeId.mmx64:
         // Extend BYTE->QWORD (GP).
-        if (_isGp8(srcTypeId)) {
+        if (isGp8(srcTypeId)) {
           return extendMovGpXQ(X86InstId.kMovzx, X86Gp.r8(id));
         }
+
         // Extend WORD->QWORD (GP).
-        if (_isGp16(srcTypeId)) {
+        if (isGp16(srcTypeId)) {
           return extendMovGpXQ(X86InstId.kMovzx, X86Gp.r16(id));
         }
-        // Upstream jumps to ExtendMovGpDQ with r0 unset, which fails to
-        // emit (an invalid operand).
-        if (_isGp32(srcTypeId)) {
-          throw AsmJitException(AsmJitError.invalidAssignment,
-              'invalid assignment of a function call argument');
-        }
-        if (_isGp64(srcTypeId)) return movGpQ();
+
+        // Upstream jumps to ExtendMovGpDQ with `r0` unset, which cannot be
+        // emitted (`mov [mem], <none>`).
+        if (isGp32(srcTypeId)) return AsmJitError.invalidAssignment;
+        if (isGp64(srcTypeId)) return movGpQ();
         if (srcTypeId.isMmx) return movMmQ();
         if (srcTypeId.isVec) return movXmmQ();
 
@@ -867,7 +1145,7 @@ class X86RAArch extends RAArch {
       default:
         if (dstTypeId.isVec && reg.isVec) {
           final size = dstTypeId.sizeInBytes;
-          final vecMovInstId = hasAvx ? X86InstId.kVmovaps : X86InstId.kMovaps;
+          final vecMovInstId = ids.movaps;
           final BaseReg r0;
           if (dstTypeId.isVec128) {
             r0 = X86Xmm(id);
@@ -878,423 +1156,491 @@ class X86RAArch extends RAArch {
           } else {
             break;
           }
-          return emit(vecMovInstId, [at(size), r0]);
+          _emit(vecMovInstId, [at(size), r0]);
+          return AsmJitError.ok;
         }
     }
-    throw AsmJitException(AsmJitError.invalidAssignment,
-        'invalid assignment of a function call argument');
+
+    return AsmJitError.invalidAssignment;
   }
 
-  /// Port of `X86RAPass::emit_pre_call()`: a variadic call sets AL to the
-  /// number of vector registers used (SysV) or passes every vector
-  /// argument also in the GP register of its position (Win64). [insert]
-  /// inserts an instruction right before the call.
-  @override
-  void emitPreCall(
-      BaseCompiler cc, InvokeNode node, void Function(InstNode) insert) {
-    final fd = node.detail;
-    if (!fd.hasVarArgs || !cc.arch.is64Bit) return;
-    final argCount = node.argCount;
+  // x86::RACFGBuilder - OnReg
+  // =========================
 
-    switch (fd.callConv.id) {
-      case CallConvId.x64SystemV:
-        // AL register contains the number of arguments passed in XMM
-        // register(s).
-        var n = 0;
-        for (var argIndex = 0; argIndex < argCount; argIndex++) {
-          for (var v = 0; v < Globals.kMaxValuePack; v++) {
-            final arg = fd.args[argIndex][v];
-            if (!arg.isInitialized) break;
-            if (arg.isReg &&
-                RegUtils.groupOf(arg.fullRegType) == RegGroup.vec) {
-              n++;
+  @override
+  AsmJitError onBeforeRet(FuncRetNode funcRet) {
+    final funcDetail = pass.func!.detail;
+    final operands = funcRet.operands;
+
+    cc.setCursor(funcRet.prev);
+
+    for (var i = 0; i < operands.length; i++) {
+      final op = operands[i];
+      final ret = funcDetail.ret(i);
+
+      if (op is! BaseReg) continue;
+
+      if (ret.fullRegType == RegType.x86St) {
+        // The x87 return values of the 32-bit calling conventions (`fld`
+        // from a temporary stack slot) are not ported.
+        return AsmJitError.invalidAssignment;
+      }
+    }
+
+    return AsmJitError.ok;
+  }
+
+  @override
+  AsmJitError onRet(FuncRetNode funcRet, RAInstBuilder ib) {
+    final funcDetail = pass.func!.detail;
+    final operands = funcRet.operands;
+
+    for (var i = 0; i < operands.length; i++) {
+      final op = operands[i];
+      if (op.isNone) continue;
+
+      final ret = funcDetail.ret(i);
+      if (!ret.isReg) return AsmJitError.invalidAssignment;
+
+      // Not handled here...
+      if (ret.fullRegType == RegType.x86St) continue;
+
+      if (op is BaseReg) {
+        // Register return value.
+        final reg = op;
+        if (_isVirtId(reg.id)) {
+          final workReg = _workRegOf(reg.id);
+
+          final group = workReg.group;
+          final inOutRegs = pass.availableRegs[group];
+          final err = ib.add(workReg, RATiedFlags.kUse | RATiedFlags.kRead,
+              inOutRegs, ret.regId, 0, inOutRegs, kRegIdBad, 0);
+          if (err != AsmJitError.ok) return err;
+        }
+      } else {
+        return AsmJitError.invalidAssignment;
+      }
+    }
+
+    return AsmJitError.ok;
+  }
+}
+
+// x86::X86RAPass
+// ==============
+
+/// `x86::X86RAPass`.
+class X86RAPass extends BaseRAPass {
+  late final X86EmitHelper emitHelperX86;
+
+  X86RAPass(super.compiler) {
+    emitHelperX86 = X86EmitHelper(compiler);
+  }
+
+  @override
+  BaseEmitHelper get emitHelper => emitHelperX86;
+
+  bool get isAvxEnabled => emitHelperX86.isAvxEnabled;
+  bool get isAvx512Enabled => emitHelperX86.isAvx512Enabled;
+
+  // x86::X86RAPass - OnInit & OnDone
+  // ================================
+
+  @override
+  void onInit() {
+    final arch = cc.arch;
+    final baseRegCount = arch.is32Bit ? 8 : 16;
+    var simdRegCount = baseRegCount;
+
+    if (arch.is64Bit && func!.frame.isAvx512Enabled()) {
+      simdRegCount = 32;
+    }
+
+    emitHelperX86.reset(X86EmitterTarget(cc as X86EmitterExplicit),
+        func!.frame.isAvxEnabled(), func!.frame.isAvx512Enabled());
+    archTraits = ArchTraits.forArch(arch);
+    physRegCount.set(RegGroup.gp, baseRegCount);
+    physRegCount.set(RegGroup.vec, simdRegCount);
+    physRegCount.set(RegGroup.mask, 8);
+    physRegCount.set(RegGroup.x86Mm, 8);
+    buildPhysIndex();
+
+    availableRegs[RegGroup.gp] = _lsbMask(physRegCount.get(RegGroup.gp));
+    availableRegs[RegGroup.vec] = _lsbMask(physRegCount.get(RegGroup.vec));
+    availableRegs[RegGroup.mask] =
+        _lsbMask(physRegCount.get(RegGroup.mask)) ^ 1;
+    availableRegs[RegGroup.x86Mm] = _lsbMask(physRegCount.get(RegGroup.x86Mm));
+
+    scratchRegIndexes[0] = X86Gp.rcx.id;
+    scratchRegIndexes[1] = baseRegCount - 1;
+
+    final frame = func!.frame;
+
+    // The architecture specific setup makes implicitly all registers
+    // available. So make unavailable all registers that are special and
+    // cannot be used in general.
+    final hasFp = frame.hasPreservedFP;
+
+    // ESP|RSP used as a stack-pointer (SP).
+    makeUnavailable(RegGroup.gp, X86Gp.rsp.id);
+    if (hasFp) {
+      // EBP|RBP used as a frame-pointer (FP).
+      makeUnavailable(RegGroup.gp, X86Gp.rbp.id);
+    }
+    makeUnavailableMasks([
+      for (final group in raVirtGroups) frame.unavailableRegs(group),
+    ]);
+
+    this.sp = arch.is64Bit ? X86Gp.rsp : X86Gp.esp;
+    this.fp = arch.is64Bit ? X86Gp.rbp : X86Gp.ebp;
+  }
+
+  static int _lsbMask(int n) => n >= 32 ? 0xFFFFFFFF : (1 << n) - 1;
+
+  @override
+  void onDone() {}
+
+  // x86::X86RAPass - BuildCFG
+  // =========================
+
+  @override
+  AsmJitError buildCfgNodes() => X86RACFGBuilder(this).run();
+
+  // x86::X86RAPass - Rewrite
+  // ========================
+
+  /// `transform_vex_to_evex()`.
+  static int transformVexToEvex(int instId) => switch (instId) {
+        X86InstId.kVbroadcastf128 => X86InstId.kVbroadcastf32x4,
+        X86InstId.kVbroadcasti128 => X86InstId.kVbroadcasti32x4,
+        X86InstId.kVextractf128 => X86InstId.kVextractf32x4,
+        X86InstId.kVextracti128 => X86InstId.kVextracti32x4,
+        X86InstId.kVinsertf128 => X86InstId.kVinsertf32x4,
+        X86InstId.kVinserti128 => X86InstId.kVinserti32x4,
+        X86InstId.kVmovdqa => X86InstId.kVmovdqa32,
+        X86InstId.kVmovdqu => X86InstId.kVmovdqu32,
+        X86InstId.kVpand => X86InstId.kVpandd,
+        X86InstId.kVpandn => X86InstId.kVpandnd,
+        X86InstId.kVpor => X86InstId.kVpord,
+        X86InstId.kVpxor => X86InstId.kVpxord,
+        X86InstId.kVroundpd => X86InstId.kVrndscalepd,
+        X86InstId.kVroundps => X86InstId.kVrndscaleps,
+        X86InstId.kVroundsd => X86InstId.kVrndscalesd,
+        X86InstId.kVroundss => X86InstId.kVrndscaless,
+        // This should never happen as only transformable instructions
+        // should go this path.
+        _ => 0,
+      };
+
+  static X86Mem _withSize(X86Mem m, int size) => m.withSize(size);
+
+  @override
+  AsmJitError rewrite() {
+    final virtCount = cc.virtRegs.length;
+
+    return rewriteIterate((first, stop, block) {
+      var node = first;
+      while (!identical(node, stop)) {
+        final next = node!.next;
+        if (node.isInst) {
+          final inst = node as InstNode;
+          final raInst = node.passData as RAInst?;
+          final operands = inst.operands;
+
+          // Rewrite virtual registers into physical registers.
+          if (raInst != null) {
+            // This data is allocated by Arena passed to `run_on_function()`,
+            // which will be reset after the RA pass finishes. So reset this
+            // data to prevent having a dead pointer after the RA pass is
+            // complete.
+            node.passData = null;
+
+            // If the instruction contains pass data (ra_inst) then it was a
+            // subject for register allocation and must be rewritten to use
+            // physical regs.
+            final tiedRegs = raInst.tiedRegs;
+            final tiedCount = raInst.tiedTotal;
+
+            var combinedRegIds = 0;
+            for (var i = 0; i < tiedCount; i++) {
+              final tiedReg = tiedRegs[i];
+
+              var useMask = tiedReg.useRewriteMask;
+              if (useMask != 0) {
+                final useId = tiedReg.useId;
+                while (useMask != 0) {
+                  final index = _ctz(useMask);
+                  useMask &= useMask - 1;
+                  x86RewriteIdAtIndex(inst, index, useId);
+                }
+                combinedRegIds |= useId;
+              }
+
+              var outMask = tiedReg.outRewriteMask;
+              if (outMask != 0) {
+                final outId = tiedReg.outId;
+                while (outMask != 0) {
+                  final index = _ctz(outMask);
+                  outMask &= outMask - 1;
+                  x86RewriteIdAtIndex(inst, index, outId);
+                }
+                combinedRegIds |= outId;
+              }
+            }
+
+            // If one operand was rewritten from Reg to Mem, we have to ensure
+            // that we are using the correct instruction.
+            if (raInst.isRegToMemPatched) {
+              switch (inst.instId) {
+                case X86InstId.kKmovb:
+                  if (operands[0] is X86Gp && operands[1] is X86Mem) {
+                    // Transform from [V]MOVD to MOV.
+                    operands[1] = _withSize(operands[1] as X86Mem, 1);
+                    inst.instId = X86InstId.kMovzx;
+                  }
+                case X86InstId.kVmovw:
+                  if (operands[0] is X86Gp && operands[1] is X86Mem) {
+                    // Transform from [V]MOVD to MOV.
+                    operands[1] = _withSize(operands[1] as X86Mem, 2);
+                    inst.instId = X86InstId.kMovzx;
+                  }
+                case X86InstId.kMovd:
+                case X86InstId.kVmovd:
+                case X86InstId.kKmovd:
+                  if (operands[0] is X86Gp && operands[1] is X86Mem) {
+                    // Transform from [V]MOVD to MOV.
+                    operands[1] = _withSize(operands[1] as X86Mem, 4);
+                    inst.instId = X86InstId.kMov;
+                  }
+                case X86InstId.kMovq:
+                case X86InstId.kVmovq:
+                case X86InstId.kKmovq:
+                  if (operands[0] is X86Gp && operands[1] is X86Mem) {
+                    // Transform from [V]MOVQ to MOV.
+                    operands[1] = _withSize(operands[1] as X86Mem, 8);
+                    inst.instId = X86InstId.kMov;
+                  }
+                default:
+                  break;
+              }
+            }
+
+            // Transform VEX instruction to EVEX when necessary.
+            if (raInst.isTransformable) {
+              if (combinedRegIds >= 16) {
+                inst.instId = transformVexToEvex(inst.instId);
+              }
+            }
+
+            // Remove moves that do not do anything.
+            //
+            // Usually these moves are inserted during code generation and
+            // originally they used different registers. If RA allocated these
+            // into the same register such redundant mov would appear.
+            if (raInst.hasInstRWFlag(InstRWFlags.kMovOp) &&
+                inst.extraReg == null) {
+              if (operands.length == 2) {
+                if (operands[0] == operands[1]) {
+                  cc.removeNode(node);
+                  node = next;
+                  continue;
+                }
+              }
+            }
+
+            if (node.nodeType != NodeType.inst) {
+              // FuncRet terminates the flow, it must either be removed if the
+              // exit label is next to it (optimization) or patched to an
+              // architecture dependent jump instruction that jumps to the
+              // function's exit before the epilog.
+              if (node.nodeType == NodeType.funcRet) {
+                if (!isNextTo(node, func!.exitNode!)) {
+                  cc.setCursor(node.prev);
+                  final err = emitJump(func!.exitNode!.label);
+                  if (err != AsmJitError.ok) return err;
+                }
+
+                final prev = node.prev;
+                cc.removeNode(node);
+
+                if (block != null) block.last = prev;
+              }
+            }
+          }
+
+          // Rewrite stack slot addresses.
+          for (var i = 0; i < operands.length; i++) {
+            final op = operands[i];
+            if (op is X86Mem && op.regHome) {
+              final virtIndex = op.base!.id - Globals.kMinVirtId;
+              if (virtIndex < 0 || virtIndex >= virtCount) {
+                return AsmJitError.invalidVirtId;
+              }
+
+              final virtReg = cc.virtRegs[virtIndex];
+              final workReg = virtReg.workReg as RAWorkReg;
+
+              final slot = workReg.stackSlot!;
+              final offset = slot.offset;
+
+              operands[i] = X86Mem(
+                base: _gpOfSize(this.sp.size, slot.baseRegId),
+                index: op.index,
+                scale: op.scale,
+                displacement: op.displacement + offset,
+                size: op.size,
+                segment: op.segment,
+                label: op.label,
+                broadcast: op.broadcast,
+                addrType: op.addrType,
+              );
             }
           }
         }
-        insert(n == 0
-            ? InstNode(X86InstId.kXor, [X86Gp.eax, X86Gp.eax])
-            : InstNode(X86InstId.kMov, [X86Gp.eax, Imm(n)]));
 
-      case CallConvId.x64Windows:
-        // Each double-precision argument passed in XMM must be also passed
-        // in GP.
-        for (var argIndex = 0; argIndex < argCount; argIndex++) {
-          for (var v = 0; v < Globals.kMaxValuePack; v++) {
-            final arg = fd.args[argIndex][v];
-            if (!arg.isInitialized) break;
-            if (arg.isReg &&
-                RegUtils.groupOf(arg.fullRegType) == RegGroup.vec) {
-              final dst =
-                  X86Gp.r64(fd.callConv.passedOrder(RegGroup.gp)[argIndex]);
-              final src = X86Xmm(arg.regId);
-              insert(InstNode(_hasAvx(_cc) ? X86InstId.kVmovq : X86InstId.kMovq,
-                  [dst, src]));
+        node = next;
+      }
+
+      return AsmJitError.ok;
+    });
+  }
+
+  static X86Gp _gpOfSize(int size, int id) =>
+      size == 8 ? X86Gp.r64(id) : X86Gp.r32(id);
+
+  // x86::X86RAPass - Prolog & Epilog
+  // ================================
+
+  @override
+  AsmJitError emitProlog(FuncFrame frame) => X86EmitHelper(cc,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitProlog(frame);
+
+  @override
+  AsmJitError emitEpilog(FuncFrame frame) => X86EmitHelper(cc,
+          avxEnabled: frame.isAvxEnabled(),
+          avx512Enabled: frame.isAvx512Enabled())
+      .emitEpilog(frame);
+
+  // x86::X86RAPass - OnEmit
+  // =======================
+
+  @override
+  BaseReg makeReg(RegType type, int physId) => x86RegOf(type, physId);
+
+  @override
+  BaseMem makeRegHomeMem(int virtId, int size) => X86Mem(
+      base: this.sp.size == 8 ? X86Gp.r64(virtId) : X86Gp.r32(virtId),
+      size: size,
+      regHome: true);
+
+  MemOperand _regHomeOf(RAWorkReg workReg) {
+    getOrCreateStackSlot(workReg);
+    return MemOperand(
+        this.sp.size == 8 ? RegType.gp64 : RegType.gp32, workReg.virtId,
+        regHome: true);
+  }
+
+  @override
+  AsmJitError emitMove(RAWorkReg workReg, int dstPhysId, int srcPhysId) {
+    final dst = RegOperand(workReg.type, dstPhysId);
+    final src = RegOperand(workReg.type, srcPhysId);
+    return emitHelperX86.emitRegMove(dst, src, workReg.typeId);
+  }
+
+  @override
+  AsmJitError emitSwap(
+      RAWorkReg aReg, int aPhysId, RAWorkReg bReg, int bPhysId) {
+    final is64Bit = (aReg.typeId.value > bReg.typeId.value
+            ? aReg.typeId.value
+            : bReg.typeId.value) >=
+        TypeId.int64.value;
+    final type = is64Bit ? RegType.gp64 : RegType.gp32;
+
+    cc.inst(
+        X86InstId.kXchg, [x86RegOf(type, aPhysId), x86RegOf(type, bPhysId)]);
+    return AsmJitError.ok;
+  }
+
+  @override
+  AsmJitError emitLoad(RAWorkReg workReg, int dstPhysId) {
+    final dstReg = RegOperand(workReg.type, dstPhysId);
+    final srcMem = _regHomeOf(workReg);
+    return emitHelperX86.emitRegMove(dstReg, srcMem, workReg.typeId);
+  }
+
+  @override
+  AsmJitError emitSave(RAWorkReg workReg, int srcPhysId) {
+    final dstMem = _regHomeOf(workReg);
+    final srcReg = RegOperand(workReg.type, srcPhysId);
+    return emitHelperX86.emitRegMove(dstMem, srcReg, workReg.typeId);
+  }
+
+  @override
+  AsmJitError emitJump(Label label) {
+    cc.inst(X86InstId.kJmp, [LabelOp(label)], type: NodeType.jump);
+    return AsmJitError.ok;
+  }
+
+  @override
+  AsmJitError emitPreCall(InvokeNode invokeNode) {
+    if (invokeNode.detail.hasVarArgs && cc.arch.is64Bit) {
+      final fd = invokeNode.detail;
+      final argCount = invokeNode.argCount;
+
+      switch (invokeNode.detail.callConv.id) {
+        case CallConvId.x64SystemV:
+          // AL register contains the number of arguments passed in XMM
+          // register(s).
+          var n = 0;
+          for (var argIndex = 0; argIndex < argCount; argIndex++) {
+            final argPack = fd.args[argIndex];
+            for (var valueIndex = 0;
+                valueIndex < Globals.kMaxValuePack;
+                valueIndex++) {
+              final arg = argPack[valueIndex];
+              if (!arg.isInitialized) break;
+
+              if (arg.isReg &&
+                  RegUtils.groupOf(arg.fullRegType) == RegGroup.vec) {
+                n++;
+              }
             }
           }
-        }
 
-      default:
-        throw AsmJitException(
-            AsmJitError.invalidState, 'invalid function call');
-    }
-  }
-
-  @override
-  bool isMove(InstNode node) => _moveIds.contains(node.instId);
-
-  @override
-  List<int> operandFlags(InstNode node) {
-    const use = RATiedFlags.kUse | RATiedFlags.kRead;
-    const out = RATiedFlags.kOut | RATiedFlags.kWrite;
-    // Like asmjit (`kRW | kUse`): a read/write operand is rewritten in place,
-    // in the register it is read from.
-    const rw = RATiedFlags.kUse | RATiedFlags.kRead | RATiedFlags.kWrite;
-    final id = node.instId;
-    final opCount = node.opCount;
-    final flags = List<int>.filled(opCount, 0);
-    if (opCount == 0) return flags;
-
-    if (_mulDivIds.contains(id) && opCount == 3) {
-      // asmjit's explicit form `div rdx, rax, src`: RDX:RAX are read and
-      // written in place (fixedUseId assigns them).
-      flags[0] = rw;
-      flags[1] = rw;
-      flags[2] = use;
-    } else if (_tiedMoveIds.contains(id)) {
-      flags[0] = out;
-      if (opCount > 1) flags[1] = use;
-    } else if (id == X86InstId.kXchg) {
-      flags[0] = use | out;
-      if (opCount > 1) flags[1] = use | out;
-    } else if (_readOnlyIds.contains(id) || id == X86InstId.kPush) {
-      for (int i = 0; i < opCount && i < 2; i++) {
-        flags[i] = use;
-      }
-    } else if (id == X86InstId.kPop) {
-      flags[0] = out;
-    } else if (_op0Access(id, opCount) != 0) {
-      // Access of the destination from the instruction database (`W:`,
-      // `X:`, ... in isa_x86.json): legacy SSE forms with an immediate or an
-      // implicit XMM0 (`shufps`, `palignr`, `pblendvb`) read and write it,
-      // `pshufd` and the VEX forms only write it.
-      flags[0] = switch (_op0Access(id, opCount)) {
-        1 => use,
-        2 => out,
-        _ => rw,
-      };
-      for (int i = 1; i < opCount; i++) {
-        flags[i] = use;
-      }
-    } else if (opCount >= 3) {
-      // AVX non-destructive form: op0 = out, rest = use.
-      flags[0] = out;
-      for (int i = 1; i < opCount; i++) {
-        flags[i] = use;
-      }
-    } else {
-      // Destructive 2-operand form: op0 = read/write.
-      flags[0] = use | out;
-      if (opCount > 1) flags[1] = use;
-    }
-    return flags;
-  }
-
-  static int _op0Access(int instId, int opCount) =>
-      instId >= 0 && instId < kX86InstDb.length
-          ? kX86InstDb[instId].op0AccessOf(opCount)
-          : 0;
-
-  @override
-  int fixedUseId(InstNode node, int opIndex) {
-    // Variable shift/rotate count must be in CL.
-    if (opIndex == 1 && _shiftIds.contains(node.instId)) return 1;
-    // The legacy SSE4.1 variable blends take their mask implicitly in XMM0.
-    if (opIndex == 2 && _blendvIds.contains(node.instId)) return 0;
-    // `div rdx, rax, src` (and MUL/IDIV) with explicit RDX:RAX operands.
-    if (node.opCount == 3 && _mulDivIds.contains(node.instId)) {
-      if (opIndex == 0) return 2;
-      if (opIndex == 1) return 0;
-    }
-    return RAAssignment.kPhysNone;
-  }
-
-  @override
-  void implicitRegs(InstNode node, RARegMask used, RARegMask clobbered) {
-    final id = node.instId;
-    if (_mulDivIds.contains(id) && node.opCount == 1) {
-      clobbered[RegGroup.gp] |= (1 << 0) | (1 << 2); // RAX, RDX
-      used[RegGroup.gp] |= (1 << 0) | (1 << 2);
-    } else if (id == X86InstId.kCpuid) {
-      clobbered[RegGroup.gp] |= (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3);
-      used[RegGroup.gp] |= 1 << 0; // EAX input
-    }
-  }
-
-  /// Whether the function being allocated uses VEX encoded moves for its
-  /// vector registers (`FuncFrame::is_avx_enabled()`, as upstream
-  /// `EmitHelper::reset(..., avx_enabled)`): needed for YMM/ZMM registers.
-  bool _avxEnabled = false;
-
-  bool _hasAvx(BaseCompiler? cc) => _avxEnabled;
-
-  @override
-  InstNode jump(Label target) => JumpNode(X86InstId.kJmp, [LabelOp(target)]);
-
-  @override
-  InstNode move(BaseReg dst, BaseReg src) {
-    // `emit_reg_move()` of a mask register (`kMask64`).
-    if (dst.group == RegGroup.mask)
-      return InstNode(X86InstId.kKmovq, [dst, src]);
-    if (dst.group == RegGroup.vec) {
-      return InstNode(
-          _hasAvx(_cc) ? X86InstId.kVmovaps : X86InstId.kMovaps, [dst, src]);
-    }
-    return InstNode(X86InstId.kMov, [dst, src]);
-  }
-
-  @override
-  InstNode load(BaseReg dst, BaseMem src) {
-    if (dst.group == RegGroup.mask)
-      return InstNode(X86InstId.kKmovq, [dst, src]);
-    if (dst.group == RegGroup.vec) {
-      return InstNode(
-          _hasAvx(_cc) ? X86InstId.kVmovups : X86InstId.kMovups, [dst, src]);
-    }
-    return InstNode(X86InstId.kMov, [dst, src]);
-  }
-
-  @override
-  InstNode loadStackArg(BaseReg dst, int stackOffset, TypeId typeId) {
-    final size = typeId.sizeInBytes;
-    final mem = X86Mem.baseDisp(X86Gp.r64(X86RegId.rbp.index), 16 + stackOffset,
-        size: size);
-    if (dst.group == RegGroup.vec) {
-      final id = switch (size) {
-        4 => _hasAvx(_cc) ? X86InstId.kVmovss : X86InstId.kMovss,
-        8 => _hasAvx(_cc) ? X86InstId.kVmovsd : X86InstId.kMovsd,
-        _ => _hasAvx(_cc) ? X86InstId.kVmovups : X86InstId.kMovups,
-      };
-      return InstNode(id, [dst, mem]);
-    }
-    final gp = dst as X86Gp;
-    if (size < 4) {
-      return InstNode(typeId.isSigned ? X86InstId.kMovsx : X86InstId.kMovzx,
-          [gp.as32, mem]);
-    }
-    return InstNode(X86InstId.kMov, [size == 8 ? gp.as64 : gp.as32, mem]);
-  }
-
-  @override
-  InstNode save(BaseMem dst, BaseReg src) {
-    if (src.group == RegGroup.mask)
-      return InstNode(X86InstId.kKmovq, [dst, src]);
-    if (src.group == RegGroup.vec) {
-      return InstNode(
-          _hasAvx(_cc) ? X86InstId.kVmovups : X86InstId.kMovups, [dst, src]);
-    }
-    return InstNode(X86InstId.kMov, [dst, src]);
-  }
-
-  @override
-  List<InstNode> swap(BaseReg a, BaseReg b) {
-    if (a.group == RegGroup.vec) {
-      if (_hasAvx(_cc)) {
-        return [
-          InstNode(X86InstId.kVpxor, [a, a, b]),
-          InstNode(X86InstId.kVpxor, [b, a, b]),
-          InstNode(X86InstId.kVpxor, [a, a, b]),
-        ];
-      }
-      return [
-        InstNode(X86InstId.kPxor, [a, b]),
-        InstNode(X86InstId.kPxor, [b, a]),
-        InstNode(X86InstId.kPxor, [a, b]),
-      ];
-    }
-    return [
-      InstNode(X86InstId.kXchg, [a, b])
-    ];
-  }
-
-  @override
-  BaseMem spillSlot(BaseCompiler cc, int offset, int size) {
-    // A dynamically aligned frame (`and rsp, -alignment` in the prolog)
-    // addresses the local area from the aligned stack pointer, as upstream
-    // addresses locals from SP: [rsp + offset].
-    if (localStackAlignment > 16) {
-      return cc.newStackSlot(X86RegId.rsp.index, callStackSize + offset, size);
-    }
-    // Spill slots live below the frame pointer: [rbp - (offset + size)].
-    return cc.newStackSlot(X86RegId.rbp.index, -(offset + size), size);
-  }
-
-  @override
-  BaseMem rebuildMem(BaseMem mem,
-      {required BaseReg? base,
-      required BaseReg? index,
-      required int displacement,
-      required int size}) {
-    final m = mem as X86Mem;
-    return X86Mem(
-        base: base,
-        index: index,
-        scale: m.scale,
-        displacement: displacement,
-        size: size,
-        segment: m.segment,
-        label: m.label);
-  }
-
-  @override
-  void insertPrologEpilog(RAFrameContext ctx) {
-    final func = ctx.func;
-    final compiler = ctx.compiler;
-
-    // Finalize frame to calculate total size
-    func.frame.finalize();
-
-    final is64Bit = compiler.arch == Arch.x64;
-    if (!is64Bit) return;
-
-    // Detect VEX-prefixed (AVX) instructions by name in the instruction DB.
-    // This matters on Win64: VEX-encoded scalar ops on XMM6..XMM15 also
-    // modify the upper 128 bits of the corresponding YMM register, which are
-    // required to be preserved when AVX is in use.
-    bool usesVex = false;
-    for (final n in ctx.funcNodes) {
-      if (n is InstNode) {
-        final id = n.instId;
-        if (id >= 0 && id < kX86InstDb.length) {
-          final name = kX86InstDb[id].name;
-          if (name.isNotEmpty && name.codeUnitAt(0) == 0x76 /* 'v' */) {
-            usesVex = true;
-            break;
+          if (n == 0) {
+            cc.inst(X86InstId.kXor, [X86Gp.eax, X86Gp.eax]);
+          } else {
+            cc.inst(X86InstId.kMov, [X86Gp.eax, Imm(n)]);
           }
-        }
+
+        case CallConvId.x64Windows:
+          // Each double-precision argument passed in XMM must be also passed
+          // in GP.
+          for (var argIndex = 0; argIndex < argCount; argIndex++) {
+            final argPack = fd.args[argIndex];
+            for (var valueIndex = 0;
+                valueIndex < Globals.kMaxValuePack;
+                valueIndex++) {
+              final arg = argPack[valueIndex];
+              if (!arg.isInitialized) break;
+
+              if (arg.isReg &&
+                  RegUtils.groupOf(arg.fullRegType) == RegGroup.vec) {
+                final dst =
+                    X86Gp.r64(fd.callConv.passedOrder(RegGroup.gp)[argIndex]);
+                final src = X86Xmm(arg.regId);
+                cc.inst(emitHelperX86.ids.movq, [dst, src]);
+              }
+            }
+          }
+
+        default:
+          return AsmJitError.invalidState;
       }
     }
 
-    final gpPreserved = ctx.preserved[RegGroup.gp];
-    // On Win64 conservatively save all allocatable preserved GP registers
-    // (RBX, RSI, RDI, R12-R15...).
-    final gpToSave = _isWindowsTarget
-        ? (gpPreserved & ctx.available[RegGroup.gp])
-        : (ctx.clobbered[RegGroup.gp] & gpPreserved);
-
-    // Win64: XMM6..XMM15 are callee-saved. If clobber tracking misses a vector
-    // reg in some corner case we would corrupt the caller (Dart VM), so save
-    // all preserved vector registers conservatively.
-    final vecPreserved = ctx.preserved[RegGroup.vec];
-    final vecToSave = _isWindowsTarget
-        ? (vecPreserved & ctx.available[RegGroup.vec])
-        : (ctx.clobbered[RegGroup.vec] & vecPreserved);
-
-    final savedRegs = <X86Gp>[
-      for (int i = 0; i < 16; i++)
-        if ((gpToSave & (1 << i)) != 0) X86Gp.r64(i)
-    ];
-
-    // On Win64 + AVX, preserve YMM6..YMM15 (full 256-bit).
-    final vecSaveBytes = (_isWindowsTarget && usesVex) ? 32 : 16;
-
-    // Layout below RBP: locals/spills -> aligned vec saves -> gp saves. A
-    // dynamically aligned frame has the locals at the bottom ([rsp + x])
-    // and only the saves below RBP.
-    final dynamicAlignment = ctx.stackAlignment > 16;
-    int currentOffset = dynamicAlignment ? 0 : _alignUp(ctx.spillSize, 16);
-    final vecSlots = <MapEntry<X86Xmm, int>>[];
-    final gpSlots = <MapEntry<X86Gp, int>>[];
-
-    for (int i = 0; i < 32; i++) {
-      if ((vecToSave & (1 << i)) != 0) {
-        currentOffset += vecSaveBytes;
-        vecSlots.add(MapEntry(X86Xmm(i), currentOffset));
-      }
-    }
-
-    if (savedRegs.isNotEmpty) {
-      currentOffset = _alignUp(currentOffset, 8);
-      for (final reg in savedRegs) {
-        currentOffset += 8;
-        gpSlots.add(MapEntry(reg, currentOffset));
-      }
-    }
-
-    // The outgoing argument area of the calls is at the bottom ([rsp + x]).
-    final totalStackSize = dynamicAlignment
-        ? _alignUp(
-            callStackSize + ctx.spillSize + currentOffset, ctx.stackAlignment)
-        : _alignUp(callStackSize + currentOffset, 16);
-    if (func.frame.localStackSize < totalStackSize) {
-      func.frame.setLocalStackSize(totalStackSize);
-    }
-
-    final rbp = X86Gp.r64(X86RegId.rbp.index);
-    final rsp = X86Gp.r64(X86RegId.rsp.index);
-
-    // Prolog: push rbp; mov rbp, rsp; sub rsp, N; save registers.
-    final prolog = <InstNode>[
-      InstNode(X86InstId.kPush, [rbp]),
-      InstNode(X86InstId.kMov, [rbp, rsp]),
-      if (dynamicAlignment)
-        InstNode(X86InstId.kAnd, [rsp, Imm(-ctx.stackAlignment)]),
-      if (totalStackSize > 0)
-        InstNode(X86InstId.kSub, [rsp, Imm(totalStackSize)]),
-      for (final slot in vecSlots)
-        InstNode(_vecSaveInstId(slot.key.id, vecSaveBytes), [
-          X86Mem.baseDisp(rbp, -slot.value, size: vecSaveBytes),
-          vecSaveBytes == 32 ? X86Ymm(slot.key.id) : slot.key
-        ]),
-      for (final slot in gpSlots)
-        InstNode(X86InstId.kMov, [X86Mem.baseDisp(rbp, -slot.value), slot.key]),
-    ];
-    BaseNode last = func;
-    for (final node in prolog) {
-      ctx.insertAfter(last, node);
-      last = node;
-    }
-
-    // Epilog before every return.
-    for (final ret in ctx.retNodes) {
-      for (final slot in gpSlots.reversed) {
-        ctx.insertBefore(
-            ret,
-            InstNode(
-                X86InstId.kMov, [slot.key, X86Mem.baseDisp(rbp, -slot.value)]));
-      }
-      for (final slot in vecSlots.reversed) {
-        ctx.insertBefore(
-            ret,
-            InstNode(_vecSaveInstId(slot.key.id, vecSaveBytes), [
-              vecSaveBytes == 32 ? X86Ymm(slot.key.id) : slot.key,
-              X86Mem.baseDisp(rbp, -slot.value, size: vecSaveBytes)
-            ]));
-      }
-      // As upstream `emit_epilog()`: VZEROUPPER after the registers are
-      // restored, with AVX cleanup or with automatic AVX cleanup when
-      // vector registers are dirty.
-      if (func.frame.hasAvxCleanup ||
-          (func.frame.hasAttribute(FuncAttributes.kX86_AVXAutoCleanup) &&
-              ctx.clobbered[RegGroup.vec] != 0)) {
-        ctx.insertBefore(ret, InstNode(X86InstId.kVzeroupper, []));
-      }
-      ctx.insertBefore(ret, InstNode(X86InstId.kMov, [rsp, rbp]));
-      ctx.insertBefore(ret, InstNode(X86InstId.kPop, [rbp]));
-      ctx.insertBefore(ret, InstNode(X86InstId.kRet, []));
-      compiler.nodes.remove(ret);
-    }
+    return AsmJitError.ok;
   }
-
-  /// The save/restore instruction of the callee-saved vector register [id]:
-  /// XMM16-31 (preserved by the light calls of a function with AVX-512)
-  /// have no legacy SSE encoding, so they use `vmovups` as upstream
-  /// `get_xmm_mov_inst()` does with AVX (it is encoded with EVEX).
-  static int _vecSaveInstId(int id, int bytes) => id >= 16
-      ? X86InstId.kVmovups
-      : bytes == 32
-          ? X86InstId.kVmovdqu
-          : X86InstId.kMovdqu;
-
-  static int _alignUp(int value, int alignment) =>
-      (value + alignment - 1) & ~(alignment - 1);
 }

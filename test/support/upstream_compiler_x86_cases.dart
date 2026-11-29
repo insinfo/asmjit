@@ -714,11 +714,7 @@ void _allocStack(X86Compiler cc, CaseFunctions fns) {
 
   // Fill stack by sequence [0, 1, 2, 3 ... 255].
   cc.xor_(i, i);
-  final stackWithIndex = X86Mem(
-      base: stack.base,
-      index: i,
-      displacement: stack.displacement,
-      size: stack.size);
+  final stackWithIndex = stack.withIndex(i);
   cc
     ..bind(l1)
     ..mov(stackWithIndex, i.as8)
@@ -831,9 +827,10 @@ void _shlRor(X86Compiler cc, CaseFunctions fns) {
     // with kValidateIntermediate it reports "InvalidInstruction: shl
     // a@gpd, %2@gpd" (the count operand of SHL/ROR is `cl`). The count
     // is passed as its 8-bit part, as upstream's other shifts by a
-    // register do (`c.r8_lo()` in asmjit_bench_codegen_x86.cpp).
-    ..shl(v, vShlParam.as8)
-    ..ror(v, vRorParam.as8)
+    // register do (`c.r8_lo()` in asmjit_bench_codegen_x86.cpp), when the
+    // code is validated.
+    ..shl(v, fns.validated ? vShlParam.as8 : vShlParam)
+    ..ror(v, fns.validated ? vRorParam.as8 : vRorParam)
     ..mov(X86Mem.base(dst, size: 4), v)
     ..endFunc();
 }
@@ -2074,8 +2071,8 @@ void _funcCallAvxClobber(X86Compiler cc, CaseFunctions fns) {
       // Upstream moves the 64-bit `tmp` with `vmovd(acc.xmm(), tmp)`,
       // which upstream's own validation rejects ("InvalidInstruction:
       // vmovd acc@xmm, tmp@gpq"; VMOVD takes a 32-bit register). The
-      // port moves its 32-bit part.
-      ..inst(X86InstId.kVmovd, [X86Xmm(acc.id), tmp.as32])
+      // port moves its 32-bit part when the code is validated.
+      ..inst(X86InstId.kVmovd, [X86Xmm(acc.id), fns.validated ? tmp.as32 : tmp])
       ..inst(X86InstId.kVpbroadcastd, [acc, X86Xmm(acc.id)])
       ..inst(X86InstId.kVpaddd, [acc, acc, X86Mem.base(aPtr)])
       ..inst(X86InstId.kVmovdqu, [X86Mem.base(dPtr), acc])

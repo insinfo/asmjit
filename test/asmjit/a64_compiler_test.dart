@@ -17,14 +17,14 @@ void main() {
       builder.fdivVec(v0, v1, v2);
 
       // Inspect nodes
-      final nodes = builder.nodes.nodes.toList();
+      final nodes = builder.nodes.instructions.toList();
       expect(nodes.length, equals(4));
 
-      final n0 = nodes[0] as InstNode;
+      final n0 = nodes[0];
       expect(n0.instId, equals(A64InstId.kFadd));
       expect(n0.operands.length, equals(3));
 
-      final n1 = nodes[1] as InstNode;
+      final n1 = nodes[1];
       expect(n1.instId, equals(A64InstId.kFsub));
 
       // Finalize to bytes (requires valid runtime/allocator usually, but explicit build works?)

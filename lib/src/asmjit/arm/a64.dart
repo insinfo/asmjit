@@ -481,6 +481,11 @@ class A64Mem extends BaseMem {
   @override
   final int size;
 
+  /// `OperandSignature::kMemRegHomeFlag`: [base] is a virtual register whose
+  /// stack slot (home) is addressed, rewritten by the register allocator
+  /// (`new_stack()` areas and spill slots).
+  final bool regHome;
+
   /// Alias for displacement to match other AArch64 conventions/existing code.
   int get offset => displacement;
 
@@ -493,7 +498,31 @@ class A64Mem extends BaseMem {
     this.size = 0,
     this.extend,
     this.label,
+    this.regHome = false,
   });
+
+  /// A memory operand with every attribute given (used by the register
+  /// allocator to rewrite operands).
+  const A64Mem.raw({
+    A64Gp? base,
+    int displacement = 0,
+    A64Gp? index,
+    int shift = 0,
+    A64AddrMode addrMode = A64AddrMode.offset,
+    int size = 0,
+    int? extend,
+    Label? label,
+    bool regHome = false,
+  }) : this._(
+            base: base,
+            displacement: displacement,
+            index: index,
+            shift: shift,
+            addrMode: addrMode,
+            size: size,
+            extend: extend,
+            label: label,
+            regHome: regHome);
 
   /// `[label, #offset]`: PC-relative address of [label].
   factory A64Mem.label(Label label, [int offset = 0]) =>

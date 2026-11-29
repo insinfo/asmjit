@@ -22,14 +22,17 @@ class RAConstraints {
             lsbMask(registerCount) & ~bitMask(4);
         _availableRegs[RegGroup.vec.index] = lsbMask(registerCount);
         _availableRegs[RegGroup.mask.index] = lsbMask(8);
-        _availableRegs[RegGroup.extra.index] = 0;
+        _availableRegs[RegGroup.x86Mm.index] = lsbMask(8);
         return AsmJitError.ok;
 
       case Arch.aarch64:
-        _availableRegs[RegGroup.gp.index] = 0xFFFFFFFF & ~bitMaskRange(18, 14);
+        // `~Support::bit_mask<RegMask>(18, 31u)`: x18 (platform register)
+        // and x31 (SP/ZR).
+        _availableRegs[RegGroup.gp.index] =
+            0xFFFFFFFF & ~(bitMask(18) | bitMask(31));
         _availableRegs[RegGroup.vec.index] = 0xFFFFFFFF;
         _availableRegs[RegGroup.mask.index] = 0;
-        _availableRegs[RegGroup.extra.index] = 0;
+        _availableRegs[RegGroup.x86Mm.index] = 0;
         return AsmJitError.ok;
 
       default:
