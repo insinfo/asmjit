@@ -135,7 +135,7 @@ abstract class UniCompilerBase {
   FloatToIntOutsideRangeBehavior _floatToIntBehavior =
       FloatToIntOutsideRangeBehavior.smallestValue;
 
-  CpuFeatures _features = const CpuFeatures();
+  CpuFeatures _features = CpuFeatures();
 
   int _vecRegCount = 0;
   VecWidth _vecWidth = VecWidth.k128;
@@ -340,7 +340,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
 
   /// Sets CPU features and updates extension masks.
   void setFeatures(CpuFeatures features) {
-    _features = features;
+    _features = CpuFeatures.from(features);
     if (isX86Family) {
       _updateX86Features();
     }

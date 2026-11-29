@@ -517,7 +517,7 @@ void main() {
     });
 
     test('AVX Packed Floating Point (vminps, vmaxps, vsqrtps)', () {
-      if (!CpuInfo.host().features.avx) {
+      if (!hostX86Features.hasAvx) {
         print('Skipping AVX test: Host CPU does not support AVX');
         return;
       }
@@ -691,7 +691,7 @@ void main() {
 
     test('AVX Float Vector Addition (vaddps)', () {
       // Check for AVX support
-      if (!CpuInfo.host().features.avx) {
+      if (!hostX86Features.hasAvx) {
         print('Skipping AVX test: Host CPU does not support AVX');
         return;
       }
@@ -761,7 +761,7 @@ void main() {
       }
     });
     test('AVX2 Broadcast (vpbroadcastd)', () {
-      if (!CpuInfo.host().features.avx2) {
+      if (!hostX86Features.hasAvx2) {
         print('Skipping AVX2 test: AVX2 not supported');
         return;
       }

@@ -465,7 +465,7 @@ int _blendSrcOver(int d, int s) {
   return (d20 + d31 + s) & 0xFFFFFFFF;
 }
 
-final bool _hasAvx512f = hostIsX64 && CpuInfo.host().features.avx512f;
+final bool _hasAvx512f = hostIsX64 && hostX86Features.hasAvx512F;
 
 void main() {
   late JitRuntime rt;

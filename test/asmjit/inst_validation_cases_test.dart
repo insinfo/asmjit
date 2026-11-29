@@ -53,14 +53,14 @@ String _hexU(int v) => v >= 0
 /// format of the upstream recorder.
 List<String> _instInfo(Arch arch, int id, List<Object> ops,
     {int options = 0, BaseReg? extraReg}) {
-  final features = CpuFeatureSet();
+  final features = CpuFeatures();
   final fErr = InstAPI.queryFeatures(arch, id, ops, features,
       options: options, extraReg: extraReg);
   final f = fErr != AsmJitError.ok
       ? 'E:${_errName(fErr)}'
       : features.isEmpty
           ? '-'
-          : features.ids.map((i) => kX86FeatureNames[i]).join('|');
+          : features.ids.map((i) => _featureName(arch, i)).join('|');
 
   final rw = InstRWInfo();
   final rwErr = InstAPI.queryRWInfo(arch, id, ops, rw,
@@ -193,4 +193,11 @@ void main() {
       });
     }
   }
+}
+
+/// `Formatter::format_feature()` of [id].
+String _featureName(Arch arch, int id) {
+  final sb = StringBuffer();
+  Formatter.formatFeature(sb, arch, id);
+  return sb.toString();
 }

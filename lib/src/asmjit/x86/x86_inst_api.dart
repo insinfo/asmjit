@@ -17,7 +17,14 @@ import '../core/labels.dart';
 import '../core/operand.dart';
 import '../core/reg_type.dart';
 import 'x86_emit.dart' show X86EmitOptions;
-import 'x86_inst_api.g.dart';
+import '../runtime/cpuinfo.dart' show CpuFeatures, X86Feature;
+import 'x86_inst_api.g.dart'
+    show
+        kX86InstApiData,
+        kX86InstFeatureSets,
+        kX86InstSignatures,
+        kX86OpSignatureFlags,
+        kX86OpSignatureRegMask;
 import 'x86_inst_db.g.dart';
 import 'x86_opcode.dart';
 import 'x86_operands.dart';
@@ -1066,7 +1073,7 @@ int _usesAvx512(int instOptions, BaseReg? extraReg, _RegAnalysis regAnalysis) {
 /// ([X86Feature] ids) instruction [instId] ([X86InstId]) requires with
 /// [operands], [options] ([X86EmitOptions]) and the optional [extraReg].
 AsmJitError x86QueryFeatures(
-    int instId, List<Object?> operands, CpuFeatureSet out,
+    int instId, List<Object?> operands, CpuFeatures out,
     {int options = 0, BaseReg? extraReg}) {
   if (!x86IsDefinedId(instId)) {
     return AsmJitError.invalidInstruction;

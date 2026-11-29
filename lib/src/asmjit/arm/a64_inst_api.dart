@@ -9,6 +9,7 @@ library;
 import '../core/error.dart';
 import '../core/inst_api.dart';
 import '../core/operand.dart';
+import '../runtime/cpuinfo.dart' show CpuFeatures;
 import 'a64.dart';
 import 'a64_emit.dart';
 import 'a64_encoding_data.g.dart';
@@ -27,7 +28,7 @@ AsmJitError a64Validate(int instId, List<Object?> operands,
 /// Upstream: "TODO: [ARM] QueryFeatures not implemented yet." - [out] is
 /// left untouched and `kOk` is returned.
 AsmJitError a64QueryFeatures(
-    int instId, List<Object?> operands, CpuFeatureSet out) {
+    int instId, List<Object?> operands, CpuFeatures out) {
   return AsmJitError.ok;
 }
 

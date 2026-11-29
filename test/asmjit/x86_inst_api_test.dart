@@ -7,9 +7,9 @@ import 'package:test/test.dart';
 
 import '../support/host.dart';
 
-CpuFeatureSet _features(int instId, List<Object> ops,
+CpuFeatures _features(int instId, List<Object> ops,
     {int options = 0, BaseReg? extraReg}) {
-  final f = CpuFeatureSet();
+  final f = CpuFeatures();
   expect(
       InstAPI.queryFeatures(Arch.x64, instId, ops, f,
           options: options, extraReg: extraReg),

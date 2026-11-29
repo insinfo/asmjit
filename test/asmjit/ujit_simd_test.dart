@@ -12,7 +12,12 @@ void main() {
           X86Compiler(env: code.env, labelManager: code.labelManager);
       // The cases below use SSE4.1 ops (pmulld, pminsd, ...).
       cc = UniCompiler(compiler,
-          features: CpuFeatures(sse3: true, ssse3: true, sse41: true));
+          features: CpuFeatures()
+            ..addAll(const [
+              X86Feature.kSSE3,
+              X86Feature.kSSSE3,
+              X86Feature.kSSE4_1
+            ]));
       cc.addFunc(FuncSignature.noArgs(cc: CallConvId.x64Windows));
     });
 

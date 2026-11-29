@@ -52,7 +52,15 @@ export 'src/asmjit/runtime/jit_allocator.dart'
         JitAllocatorWriteScope,
         JitAllocatorWriteScopeData;
 export 'src/asmjit/runtime/jit_runtime.dart';
-export 'src/asmjit/runtime/cpuinfo.dart' show CpuInfo, CpuFeatures;
+export 'src/asmjit/runtime/cpuinfo.dart'
+    show
+        ArmFeature,
+        CpuFeatures,
+        CpuFeaturesArm,
+        CpuFeaturesX86,
+        CpuHints,
+        CpuInfo,
+        X86Feature;
 
 // x86
 export 'src/asmjit/x86/x86.dart';
@@ -68,7 +76,6 @@ export 'src/asmjit/x86/x86_simd.dart';
 export 'src/asmjit/x86/x86_inst_db.g.dart';
 export 'src/asmjit/x86/x86_inst_api.dart'
     show x86Validate, x86QueryFeatures, x86IsDefinedId;
-export 'src/asmjit/x86/x86_inst_api.g.dart' show X86Feature, kX86FeatureNames;
 export 'src/asmjit/x86/x86_serializer.dart';
 export 'src/asmjit/x86/x86_formatter.dart';
 

@@ -115,19 +115,27 @@ final _host = hostIsX64 ? CpuInfo.host().features : null;
 final _featureSets = <String, CpuFeatures?>{
   if (hostIsX64) ...{
     'sse2': null,
-    'sse4.1': const CpuFeatures(
-        sse: true, sse2: true, sse3: true, ssse3: true, sse41: true),
-    if (_host!.avx2)
-      'avx2-nofma': const CpuFeatures(
-          sse: true,
-          sse2: true,
-          sse3: true,
-          ssse3: true,
-          sse41: true,
-          sse42: true,
-          popcnt: true,
-          avx: true,
-          avx2: true),
+    'sse4.1': CpuFeatures()
+      ..addAll(const [
+        X86Feature.kSSE,
+        X86Feature.kSSE2,
+        X86Feature.kSSE3,
+        X86Feature.kSSSE3,
+        X86Feature.kSSE4_1
+      ]),
+    if (_host!.x86.hasAvx2)
+      'avx2-nofma': CpuFeatures()
+        ..addAll(const [
+          X86Feature.kSSE,
+          X86Feature.kSSE2,
+          X86Feature.kSSE3,
+          X86Feature.kSSSE3,
+          X86Feature.kSSE4_1,
+          X86Feature.kSSE4_2,
+          X86Feature.kPOPCNT,
+          X86Feature.kAVX,
+          X86Feature.kAVX2
+        ]),
   },
   'host': _host,
 };
@@ -168,7 +176,7 @@ void main() {
   // rotated inputs and the expected result is the reference of each lane.
   final runs = <(String, CpuFeatures?, VecWidth)>[
     for (final fs in _featureSets.entries) (fs.key, fs.value, VecWidth.k128),
-    if (_host?.avx2 ?? false) ...[
+    if (_host?.x86.hasAvx2 ?? false) ...[
       ('avx2-nofma-256', _featureSets['avx2-nofma'], VecWidth.k256),
       ('host-256', _host, VecWidth.k256),
     ],

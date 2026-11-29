@@ -296,8 +296,14 @@ String _hex(List<int> b) =>
 final _featureSets = <String, CpuFeatures?>{
   if (hostIsX64) ...{
     'sse2': null,
-    'sse4.1': const CpuFeatures(
-        sse: true, sse2: true, sse3: true, ssse3: true, sse41: true),
+    'sse4.1': CpuFeatures()
+      ..addAll(const [
+        X86Feature.kSSE,
+        X86Feature.kSSE2,
+        X86Feature.kSSE3,
+        X86Feature.kSSSE3,
+        X86Feature.kSSE4_1
+      ]),
   },
   'host': hostIsX64 ? CpuInfo.host().features : null,
 };
@@ -425,7 +431,7 @@ void main() {
           expect(_hex(r), _hex(a));
         });
       }
-    }, skip: (host?.avx2 ?? false) ? null : 'needs an AVX2 host');
+    }, skip: (host?.x86.hasAvx2 ?? false) ? null : 'needs an AVX2 host');
   }
 
   // The whole-vector references generalized to any number of 128-bit lanes

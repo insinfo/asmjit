@@ -7,9 +7,17 @@
 // are re-indexed by instruction name. The signature tables keep upstream's
 // order (the instruction rows refer to them by index).
 //
+// The `CpuFeatures::X86` ids are the hand-written port in
+// lib/src/asmjit/runtime/cpuinfo.dart (`X86Feature`); the generator checks
+// that the vendored `X` rows (upstream cpuinfo.h order) match their names
+// (`Formatter.formatFeature()`) and refers to them by name.
+//
 // Usage: dart run tool/gen_x86_instapi.dart
 import 'dart:io';
 
+import 'package:asmjit/src/asmjit/core/arch.dart';
+import 'package:asmjit/src/asmjit/core/formatter.dart';
+import 'package:asmjit/src/asmjit/runtime/cpuinfo.dart';
 import 'package:asmjit/src/asmjit/x86/x86_inst_db.g.dart';
 
 /// `InstDB::OpFlags` (asmjit/x86/x86instdb.h).
@@ -108,6 +116,18 @@ void main() {
   ];
   final featureIds = {for (final (i, f) in features.indexed) f: i};
 
+  // The vendored ids must be the ones of the port (`X86Feature`).
+  if (features.length != X86Feature.kAMX_TRANSPOSE + 1) {
+    throw StateError('X86Feature count differs from upstream cpuinfo.h');
+  }
+  for (final (i, f) in features.indexed) {
+    final sb = StringBuffer();
+    Formatter.formatFeature(sb, Arch.x64, i);
+    if (sb.toString() != f) {
+      throw StateError('X86Feature #$i is ${sb.toString()}, upstream $f');
+    }
+  }
+
   // Feature sets of `AdditionalInfo` (deduplicated).
   final featureSets = <String>['']; // #0: none.
   final byName = {for (final i in kX86InstDb) i.name: i.id};
@@ -144,24 +164,7 @@ void main() {
     ..writeln('// Source: assets/db/x86_instapi.txt (upstream x86instdb.cpp, '
         'cpuinfo.h)')
     ..writeln()
-    ..writeln('/// `CpuFeatures::X86::Id`.')
-    ..writeln('abstract final class X86Feature {');
-  for (final (i, f) in features.indexed) {
-    out.writeln('  static const int k$f = $i;');
-  }
-  out
-    ..writeln()
-    ..writeln('  static const int kMaxValue = ${features.length - 1};')
-    ..writeln('}')
-    ..writeln()
-    ..writeln(
-        '/// Names of the [X86Feature] ids (`Formatter::format_feature()`).')
-    ..writeln('const List<String> kX86FeatureNames = <String>[');
-  for (final f in features) {
-    out.writeln("  '$f',");
-  }
-  out
-    ..writeln('];')
+    ..writeln("import '../runtime/cpuinfo.dart' show X86Feature;")
     ..writeln()
     ..writeln('/// Per instruction ([X86InstId]): `CommonInfo` signature index')
     ..writeln('/// (bits 0-10) and count (11-15), `AdditionalInfo` CPU flags')

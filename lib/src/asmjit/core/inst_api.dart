@@ -11,6 +11,7 @@ library;
 
 import '../arm/a64_inst_api.dart';
 import '../x86/x86_inst_api.dart';
+import '../runtime/cpuinfo.dart' show CpuFeatures;
 import '../x86/x86_rw_info.dart';
 import 'arch.dart';
 import 'error.dart';
@@ -172,45 +173,6 @@ class InstRWInfo {
   OpRWInfo operand(int i) => operands[i];
 }
 
-/// `CpuFeatures`: a set of CPU feature ids (`CpuFeatures::X86::Id` for x86,
-/// see `X86Feature`), as filled by [InstAPI.queryFeatures].
-class CpuFeatureSet {
-  /// `CpuFeatures::kMaxFeatures`.
-  static const int kMaxFeatures = 256;
-
-  final List<int> _bits = List<int>.filled(kMaxFeatures ~/ 64, 0);
-
-  /// `reset()`.
-  void reset() => _bits.fillRange(0, _bits.length, 0);
-
-  /// `is_empty()`.
-  bool get isEmpty => _bits.every((w) => w == 0);
-
-  /// `has()`.
-  bool has(int id) => (_bits[id >> 6] >> (id & 63)) & 1 != 0;
-
-  /// `has_any()`.
-  bool hasAny(List<int> ids) => ids.any(has);
-
-  /// `add()`.
-  void add(int id) => _bits[id >> 6] |= 1 << (id & 63);
-
-  /// `remove()`.
-  void remove(int id) => _bits[id >> 6] &= ~(1 << (id & 63));
-
-  /// `remove()` of several ids.
-  void removeAll(List<int> ids) => ids.forEach(remove);
-
-  /// The ids in the set in ascending order (`CpuFeatures::Iterator`).
-  List<int> get ids => [
-        for (var i = 0; i < kMaxFeatures; i++)
-          if (has(i)) i
-      ];
-
-  @override
-  String toString() => 'CpuFeatureSet($ids)';
-}
-
 /// `InstAPI` (asmjit/core/inst.cpp): dispatches to the architecture.
 ///
 /// An instruction is given as upstream `BaseInst` + operands: the id of the
@@ -273,7 +235,7 @@ abstract final class InstAPI {
 
   /// `InstAPI::query_features()`.
   static AsmJitError queryFeatures(
-      Arch arch, int instId, List<Object?> operands, CpuFeatureSet out,
+      Arch arch, int instId, List<Object?> operands, CpuFeatures out,
       {int options = 0, BaseReg? extraReg}) {
     if (arch == Arch.x86 || arch == Arch.x64) {
       return x86QueryFeatures(instId, operands, out,

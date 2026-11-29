@@ -1152,7 +1152,7 @@ void main() {
   },
       skip: !hostIsX64
           ? skipUnlessX64Host
-          : CpuInfo.host().features.avx2
+          : hostX86Features.hasAvx2
               ? false
               : 'requires AVX2 (as upstream)');
 

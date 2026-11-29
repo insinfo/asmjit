@@ -346,6 +346,21 @@ abstract final class Formatter {
     }
   }
 
+  /// Appends a formatted [featureId] (`format_feature()`): the name of an
+  /// `X86Feature` id on x86 architectures and of an `ArmFeature` id on ARM
+  /// architectures (see `CpuFeatures`).
+  static void formatFeature(StringBuffer sb, Arch arch, int featureId) {
+    if (arch.isX86Family) {
+      X86Formatter.formatFeature(sb, featureId);
+      return;
+    }
+    if (_isFamilyArm(arch)) {
+      ArmFormatter.formatFeature(sb, featureId);
+      return;
+    }
+    throw AsmJitException(AsmJitError.invalidArch, 'format_feature');
+  }
+
   /// Label names and validity of the label ids of [emitter].
   static LabelManager? _labelManagerOf(Object? emitter) => switch (emitter) {
         BaseEmitter() => emitter.code.labelManager,

@@ -738,162 +738,132 @@ void defineGpOps(CpuFeatures features, {Object? skip}) {
 // CPU feature profiles (test_x86_ops)
 // ===================================
 
-/// The x86 features modeled by [CpuFeatures], as a set of names.
-Set<String> featureSet(CpuFeatures f) => {
-      if (f.sse3) 'SSE3',
-      if (f.pclmulqdq) 'PCLMULQDQ',
-      if (f.ssse3) 'SSSE3',
-      if (f.fma) 'FMA',
-      if (f.sse41) 'SSE4_1',
-      if (f.sse42) 'SSE4_2',
-      if (f.popcnt) 'POPCNT',
-      if (f.aesni) 'AESNI',
-      if (f.avx) 'AVX',
-      if (f.f16c) 'F16C',
-      if (f.rdrand) 'RDRAND',
-      if (f.fpu) 'FPU',
-      if (f.cmov) 'CMOV',
-      if (f.mmx) 'MMX',
-      if (f.fxsr) 'FXSR',
-      if (f.sse) 'SSE',
-      if (f.sse2) 'SSE2',
-      if (f.bmi1) 'BMI',
-      if (f.avx2) 'AVX2',
-      if (f.bmi2) 'BMI2',
-      if (f.erms) 'ERMS',
-      if (f.avx512f) 'AVX512_F',
-      if (f.avx512dq) 'AVX512_DQ',
-      if (f.avx512cd) 'AVX512_CD',
-      if (f.rdseed) 'RDSEED',
-      if (f.adx) 'ADX',
-      if (f.avx512bw) 'AVX512_BW',
-      if (f.avx512vl) 'AVX512_VL',
-      if (f.vaes) 'VAES',
-      if (f.vpclmulqdq) 'VPCLMULQDQ',
-      if (f.avx512vnni) 'AVX512_VNNI',
-      if (f.lzcnt) 'LZCNT',
-      if (f.abm) 'ABM',
-      if (f.x64) 'X64',
-    };
-
-CpuFeatures featuresFromSet(Set<String> s) => CpuFeatures(
-      sse3: s.contains('SSE3'),
-      pclmulqdq: s.contains('PCLMULQDQ'),
-      ssse3: s.contains('SSSE3'),
-      fma: s.contains('FMA'),
-      sse41: s.contains('SSE4_1'),
-      sse42: s.contains('SSE4_2'),
-      popcnt: s.contains('POPCNT'),
-      aesni: s.contains('AESNI'),
-      avx: s.contains('AVX'),
-      f16c: s.contains('F16C'),
-      rdrand: s.contains('RDRAND'),
-      fpu: s.contains('FPU'),
-      cmov: s.contains('CMOV'),
-      mmx: s.contains('MMX'),
-      fxsr: s.contains('FXSR'),
-      sse: s.contains('SSE'),
-      sse2: s.contains('SSE2'),
-      bmi1: s.contains('BMI'),
-      avx2: s.contains('AVX2'),
-      bmi2: s.contains('BMI2'),
-      erms: s.contains('ERMS'),
-      avx512f: s.contains('AVX512_F'),
-      avx512dq: s.contains('AVX512_DQ'),
-      avx512cd: s.contains('AVX512_CD'),
-      rdseed: s.contains('RDSEED'),
-      adx: s.contains('ADX'),
-      avx512bw: s.contains('AVX512_BW'),
-      avx512vl: s.contains('AVX512_VL'),
-      vaes: s.contains('VAES'),
-      vpclmulqdq: s.contains('VPCLMULQDQ'),
-      avx512vnni: s.contains('AVX512_VNNI'),
-      lzcnt: s.contains('LZCNT'),
-      abm: s.contains('ABM'),
-      x64: s.contains('X64'),
-    );
+/// `dump_feature_list()`: the names of [features]
+/// (`Formatter::format_feature()`) separated by a space.
+String dumpFeatureList(CpuFeatures features) {
+  final sb = StringBuffer();
+  var first = true;
+  for (final featureId in features.ids) {
+    if (!first) sb.write(' ');
+    Formatter.formatFeature(sb, Arch.host, featureId);
+    first = false;
+  }
+  return sb.toString();
+}
 
 /// A feature profile after filtering by the host features.
 final class FeatureProfile {
   /// Index of the profile in upstream's `profiles[]`.
   final int index;
-  final Set<String> filtered;
-  final bool isHost;
-  FeatureProfile(this.index, this.filtered, this.isHost);
 
-  CpuFeatures get features => featuresFromSet(filtered);
+  /// The profile filtered by the host features (`ctx.features`).
+  final CpuFeatures features;
+  final bool isHost;
+  FeatureProfile(this.index, this.features, this.isHost);
 
   /// The name printed by upstream (`[ALL]` for the host features).
-  String get name => isHost ? '[ALL]' : (filtered.toList()..sort()).join(' ');
+  String get name => isHost ? '[ALL]' : dumpFeatureList(features);
 }
-
-bool _setEq(Set<String> a, Set<String> b) =>
-    a.length == b.length && a.containsAll(b);
 
 /// Filters [profiles] by [host] and skips a profile equal to the previous
 /// filtered one, as upstream.
 List<FeatureProfile> _filterProfiles(
-    List<Set<String>> profiles, Set<String> host) {
+    List<CpuFeatures> profiles, CpuFeatures host) {
   final out = <FeatureProfile>[];
   var first = true;
-  Set<String> lastFiltered = {};
+  var lastFiltered = CpuFeatures();
   for (var i = 0; i < profiles.length; i++) {
-    final filtered = profiles[i].intersection(host);
-    if (!first && _setEq(filtered, lastFiltered)) {
+    final filtered = CpuFeatures.from(profiles[i]);
+    for (var w = 0; w < CpuFeatures.kNumBitWords; w++) {
+      filtered.bits[w] &= host.bits[w];
+    }
+    if (!first && filtered == lastFiltered) {
       continue;
     }
-    out.add(FeatureProfile(i, filtered, _setEq(filtered, host)));
+    out.add(FeatureProfile(i, filtered, filtered == host));
     first = false;
     lastFiltered = filtered;
   }
   return out;
 }
 
-/// Features that must always be available (upstream also lists I486 and
-/// CMPXCHG8B, which [CpuFeatures] does not model).
-const Set<String> _base = {'CMOV', 'FPU', 'SSE', 'SSE2'};
+/// Features that must always be available.
+CpuFeatures _base() => CpuFeatures()
+  ..addAll(const [
+    X86Feature.kI486,
+    X86Feature.kCMOV,
+    X86Feature.kCMPXCHG8B,
+    X86Feature.kFPU,
+    X86Feature.kSSE,
+    X86Feature.kSSE2,
+  ]);
 
-/// The GP profiles of `test_x86_ops()` (MOVBE is not modeled).
+/// The GP profiles of `test_x86_ops()` (MOVBE is left out: the UniCompiler
+/// port does not use it yet).
 List<FeatureProfile> x86GpProfiles(CpuFeatures hostFeatures) {
-  final host = featureSet(hostFeatures);
-  final p0 = {..._base};
-  final p1 = {...p0, 'ADX', 'BMI'};
-  final p2 = {...p1, 'BMI2', 'LZCNT', 'POPCNT'};
-  return _filterProfiles([p0, p1, p2, host], host);
+  final profiles = List<CpuFeatures>.generate(4, (_) => CpuFeatures());
+  profiles[0] = _base();
+
+  profiles[1] = CpuFeatures.from(profiles[0])
+    ..addAll(const [X86Feature.kADX, X86Feature.kBMI]);
+
+  profiles[2] = CpuFeatures.from(profiles[1])
+    ..addAll(const [
+      X86Feature.kBMI2,
+      X86Feature.kLZCNT,
+      X86Feature.kPOPCNT,
+    ]);
+
+  profiles[3] = hostFeatures;
+  return _filterProfiles(profiles, hostFeatures);
 }
 
-/// The SIMD profiles of `test_x86_ops()`. Extensions that [CpuFeatures] does
-/// not model (MOVBE, AVX_IFMA, AVX_NE_CONVERT, AVX_VNNI*, AVX512_IFMA/VBMI/
-/// BITALG/VBMI2/VPOPCNTDQ/BF16/FP16) are left out; the UniCompiler does not
-/// use them, so those profiles reduce to the previous one and are skipped.
+/// The SIMD profiles of `test_x86_ops()` (SSE2+, AVX+, and AVX512+ cases).
+/// Extensions the UniCompiler port does not use yet (MOVBE, AVX_IFMA,
+/// AVX_NE_CONVERT, AVX_VNNI*, AVX512_IFMA/VBMI/BITALG/VBMI2/VPOPCNTDQ/BF16/
+/// FP16) are left out, so those profiles reduce to the previous one and are
+/// skipped.
 List<FeatureProfile> x86SimdProfiles(CpuFeatures hostFeatures) {
-  final host = featureSet(hostFeatures);
-  final p = List<Set<String>>.filled(15, const {});
-  p[0] = {..._base};
-  p[1] = {...p[0], 'SSE3'};
-  p[2] = {...p[1], 'SSSE3'};
-  p[3] = {...p[2], 'SSE4_1'};
-  p[4] = {...p[3], 'SSE4_2', 'ADX', 'BMI', 'BMI2', 'LZCNT', 'POPCNT'};
-  p[5] = {...p[4], 'PCLMULQDQ'};
-  p[6] = {...p[5], 'AVX'};
-  p[7] = {...p[6], 'AVX2'};
-  p[8] = {...p[7], 'F16C', 'FMA', 'VAES', 'VPCLMULQDQ'};
-  p[9] = {...p[8]};
+  final p = List<CpuFeatures>.generate(15, (_) => CpuFeatures());
+  p[0] = _base();
+  p[1] = CpuFeatures.from(p[0])..add(X86Feature.kSSE3);
+  p[2] = CpuFeatures.from(p[1])..add(X86Feature.kSSSE3);
+  p[3] = CpuFeatures.from(p[2])..add(X86Feature.kSSE4_1);
+  p[4] = CpuFeatures.from(p[3])
+    ..addAll(const [
+      X86Feature.kSSE4_2,
+      X86Feature.kADX,
+      X86Feature.kBMI,
+      X86Feature.kBMI2,
+      X86Feature.kLZCNT,
+      X86Feature.kPOPCNT,
+    ]);
+  p[5] = CpuFeatures.from(p[4])..add(X86Feature.kPCLMULQDQ);
+  p[6] = CpuFeatures.from(p[5])..add(X86Feature.kAVX);
+  p[7] = CpuFeatures.from(p[6])..add(X86Feature.kAVX2);
+  p[8] = CpuFeatures.from(p[7])
+    ..addAll(const [
+      X86Feature.kF16C,
+      X86Feature.kFMA,
+      X86Feature.kVAES,
+      X86Feature.kVPCLMULQDQ,
+    ]);
+  p[9] = CpuFeatures.from(p[8]);
   // We start deliberately from a profile that doesn't contains AVX_xxx
   // extensions as these didn't exist when the first AVX512 CPUs were shipped.
-  p[10] = {
-    ...p[8],
-    'AVX512_F',
-    'AVX512_BW',
-    'AVX512_DQ',
-    'AVX512_CD',
-    'AVX512_VL',
-  };
-  p[11] = {...p[10]};
-  p[12] = {...p[11], 'AVX512_VNNI'};
-  p[13] = {...p[12]};
-  p[14] = host;
-  return _filterProfiles(p, host);
+  p[10] = CpuFeatures.from(p[8])
+    ..addAll(const [
+      X86Feature.kAVX512_F,
+      X86Feature.kAVX512_BW,
+      X86Feature.kAVX512_DQ,
+      X86Feature.kAVX512_CD,
+      X86Feature.kAVX512_VL,
+    ]);
+  p[11] = CpuFeatures.from(p[10]);
+  p[12] = CpuFeatures.from(p[11])..add(X86Feature.kAVX512_VNNI);
+  p[13] = CpuFeatures.from(p[12]);
+  p[14] = hostFeatures;
+  return _filterProfiles(p, hostFeatures);
 }
 
 /// Registers the x86 SIMD tests of the profiles whose upstream index is in
@@ -915,13 +885,13 @@ void defineX86SimdProfiles(int first, int last) {
     return;
   }
   for (final profile in profiles) {
-    final f = profile.filtered;
+    final f = profile.features.x86;
     group('x86 #${profile.index} [${profile.name}]', () {
       group('128-bit', () => defineSimdOps(profile.features, VecWidth.k128));
-      if (f.contains('AVX2')) {
+      if (f.hasAvx2) {
         group('256-bit', () => defineSimdOps(profile.features, VecWidth.k256));
       }
-      if (f.contains('AVX512_F')) {
+      if (f.hasAvx512F) {
         group('512-bit', () => defineSimdOps(profile.features, VecWidth.k512));
       }
     });

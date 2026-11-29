@@ -96,14 +96,14 @@ String _printInfo(Arch arch, int instId, List<Object> operands,
   // CPU Features
   // ------------
 
-  final features = CpuFeatureSet();
+  final features = CpuFeatures();
   InstAPI.queryFeatures(arch, instId, operands, features,
       options: options, extraReg: extraReg);
 
   if (!features.isEmpty) {
     sb.write('  Features:\n');
     sb.write('    ');
-    sb.write(features.ids.map((id) => kX86FeatureNames[id]).join(' & '));
+    sb.write(features.ids.map((id) => _featureName(arch, id)).join(' & '));
     sb.write('\n');
   }
 
@@ -178,4 +178,11 @@ void main() {
       expect(got[i].trimRight(), body.trimRight());
     });
   }
+}
+
+/// `Formatter::format_feature()` of [id].
+String _featureName(Arch arch, int id) {
+  final sb = StringBuffer();
+  Formatter.formatFeature(sb, arch, id);
+  return sb.toString();
 }

@@ -22,17 +22,19 @@ import '../support/ujit_x64_code.dart';
 typedef _FnNative = Void Function(Pointer<Uint8>);
 typedef _FnDart = void Function(Pointer<Uint8>);
 
-const _avx2Features = CpuFeatures(
-    sse: true,
-    sse2: true,
-    sse3: true,
-    ssse3: true,
-    sse41: true,
-    sse42: true,
-    popcnt: true,
-    avx: true,
-    avx2: true,
-    fma: true);
+final _avx2Features = CpuFeatures()
+  ..addAll(const [
+    X86Feature.kSSE,
+    X86Feature.kSSE2,
+    X86Feature.kSSE3,
+    X86Feature.kSSSE3,
+    X86Feature.kSSE4_1,
+    X86Feature.kSSE4_2,
+    X86Feature.kPOPCNT,
+    X86Feature.kAVX,
+    X86Feature.kAVX2,
+    X86Feature.kFMA
+  ]);
 
 /// Vector register operands (not memory) of [node].
 Iterable<BaseReg> _vecRegs(InstNode node) => node.operands
@@ -441,7 +443,7 @@ void main() {
     },
         skip: !hostIsX64
             ? skipUnlessX64Host
-            : CpuInfo.host().features.avx2 && CpuInfo.host().features.fma
+            : hostX86Features.hasAvx2 && hostX86Features.hasFma
                 ? false
                 : 'requires AVX2 and FMA');
 
@@ -469,7 +471,7 @@ void main() {
     },
         skip: !hostIsX64
             ? skipUnlessX64Host
-            : CpuInfo.host().features.avx2
+            : hostX86Features.hasAvx2
                 ? false
                 : 'requires AVX2');
 

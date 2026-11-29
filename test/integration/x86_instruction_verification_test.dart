@@ -31,7 +31,7 @@ void main() {
       bool useAvx = false,
     }) {
       test('$name (${useAvx ? "AVX" : "SSE"})', () {
-        if (useAvx && !CpuInfo.host().features.avx) {
+        if (useAvx && !hostX86Features.hasAvx) {
           print('Skipping $name: AVX not supported');
           return;
         }
@@ -134,7 +134,7 @@ void main() {
     // Tests pslld, psrld, por sequence
     void testRotate32(String name, int rot, {bool useAvx = false}) {
       test('Rotate Left 32-bit by $rot ($name)', () {
-        if (useAvx && !CpuInfo.host().features.avx) return;
+        if (useAvx && !hostX86Features.hasAvx) return;
 
         final code = CodeHolder(env: Environment.host());
         final compiler =
@@ -223,7 +223,7 @@ void main() {
 
     void testRotateRight32(String name, int rot, {bool useAvx = false}) {
       test('Rotate Right 32-bit by $rot ($name)', () {
-        if (useAvx && !CpuInfo.host().features.avx) return;
+        if (useAvx && !hostX86Features.hasAvx) return;
 
         final code = CodeHolder(env: Environment.host());
         final compiler =
@@ -300,7 +300,7 @@ void main() {
     void testShuffle(String name, int imm, List<int> input, List<int> expected,
         {bool useAvx = false}) {
       test('$name imm=0x${imm.toRadixString(16)}', () {
-        if (useAvx && !CpuInfo.host().features.avx) return;
+        if (useAvx && !hostX86Features.hasAvx) return;
 
         final code = CodeHolder(env: Environment.host());
         final compiler =

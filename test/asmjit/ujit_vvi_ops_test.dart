@@ -134,8 +134,14 @@ final _layouts = <String,
 final _featureSets = <String, CpuFeatures?>{
   if (hostIsX64) ...{
     'sse2': null,
-    'sse4.1': const CpuFeatures(
-        sse: true, sse2: true, sse3: true, ssse3: true, sse41: true),
+    'sse4.1': CpuFeatures()
+      ..addAll(const [
+        X86Feature.kSSE,
+        X86Feature.kSSE2,
+        X86Feature.kSSE3,
+        X86Feature.kSSSE3,
+        X86Feature.kSSE4_1
+      ]),
   },
   'host': hostIsX64 ? CpuInfo.host().features : null,
 };
@@ -172,7 +178,7 @@ void main() {
   final host = hostIsX64 ? CpuInfo.host().features : null;
   final hi = _u8([for (var i = 15; i >= 0; i--) input[i] ^ 0x5A]);
   for (final (name, width, lanes, enabled) in [
-    ('avx2-256', VecWidth.k256, 2, host?.avx2 ?? false),
+    ('avx2-256', VecWidth.k256, 2, host?.x86.hasAvx2 ?? false),
     ('avx512-512', VecWidth.k512, 4, hostHasUjitAvx512),
   ]) {
     final ins = [for (var i = 0; i < lanes; i++) i.isEven ? input : hi];

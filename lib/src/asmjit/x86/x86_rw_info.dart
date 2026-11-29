@@ -10,7 +10,7 @@ import '../core/operand.dart';
 import '../core/reg_type.dart';
 import 'x86.dart';
 import 'x86_emit.dart' show X86EmitOptions;
-import 'x86_inst_api.g.dart';
+import 'x86_inst_api.g.dart' show kX86InstApiData, kX86RwFlagsInfo;
 import 'x86_inst_db.g.dart';
 import 'x86_opcode.dart';
 import 'x86_operands.dart';

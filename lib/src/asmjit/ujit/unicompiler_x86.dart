@@ -12,45 +12,47 @@ mixin UniCompilerX86 on UniCompilerBase {
     _avxExtMask = 0;
 
     // Map CpuFeatures to extension masks
-    final features = _features;
+    final features = _features.x86;
 
     // GP Extensions
-    if (features.adx) _gpExtMask |= (1 << GPExt.kADX.index);
-    if (features.bmi1) _gpExtMask |= (1 << GPExt.kBMI.index);
-    if (features.bmi2) _gpExtMask |= (1 << GPExt.kBMI2.index);
-    if (features.lzcnt) _gpExtMask |= (1 << GPExt.kLZCNT.index);
-    if (features.popcnt) _gpExtMask |= (1 << GPExt.kPOPCNT.index);
+    if (features.hasAdx) _gpExtMask |= (1 << GPExt.kADX.index);
+    if (features.hasBmi) _gpExtMask |= (1 << GPExt.kBMI.index);
+    if (features.hasBmi2) _gpExtMask |= (1 << GPExt.kBMI2.index);
+    if (features.hasLzcnt) _gpExtMask |= (1 << GPExt.kLZCNT.index);
+    if (features.hasPopcnt) _gpExtMask |= (1 << GPExt.kPOPCNT.index);
 
     // SSE Extensions (SSE2 is baseline for x64)
     _sseExtMask |= (1 << SSEExt.kSSE2.index); // Always on for x64
-    if (features.sse3) _sseExtMask |= (1 << SSEExt.kSSE3.index);
-    if (features.ssse3) _sseExtMask |= (1 << SSEExt.kSSSE3.index);
-    if (features.sse41) _sseExtMask |= (1 << SSEExt.kSSE4_1.index);
-    if (features.sse42) _sseExtMask |= (1 << SSEExt.kSSE4_2.index);
-    if (features.pclmulqdq) _sseExtMask |= (1 << SSEExt.kPCLMULQDQ.index);
+    if (features.hasSse3) _sseExtMask |= (1 << SSEExt.kSSE3.index);
+    if (features.hasSsse3) _sseExtMask |= (1 << SSEExt.kSSSE3.index);
+    if (features.hasSse4_1) _sseExtMask |= (1 << SSEExt.kSSE4_1.index);
+    if (features.hasSse4_2) _sseExtMask |= (1 << SSEExt.kSSE4_2.index);
+    if (features.hasPclmulqdq) _sseExtMask |= (1 << SSEExt.kPCLMULQDQ.index);
 
     // AVX Extensions
-    if (features.avx) _avxExtMask |= (1 << AVXExt.kAVX.index);
-    if (features.avx2) _avxExtMask |= (1 << AVXExt.kAVX2.index);
-    if (features.f16c) _avxExtMask |= (1 << AVXExt.kF16C.index);
-    if (features.fma) _avxExtMask |= (1 << AVXExt.kFMA.index);
-    if (features.vpclmulqdq) _avxExtMask |= (1 << AVXExt.kVPCLMULQDQ.index);
+    if (features.hasAvx) _avxExtMask |= (1 << AVXExt.kAVX.index);
+    if (features.hasAvx2) _avxExtMask |= (1 << AVXExt.kAVX2.index);
+    if (features.hasF16c) _avxExtMask |= (1 << AVXExt.kF16C.index);
+    if (features.hasFma) _avxExtMask |= (1 << AVXExt.kFMA.index);
+    if (features.hasVpclmulqdq) {
+      _avxExtMask |= (1 << AVXExt.kVPCLMULQDQ.index);
+    }
 
-    if (features.avx2 &&
-        features.avx512f &&
-        features.avx512cd &&
-        features.avx512bw &&
-        features.avx512dq &&
-        features.avx512vl) {
+    if (features.hasAvx2 &&
+        features.hasAvx512F &&
+        features.hasAvx512Cd &&
+        features.hasAvx512Bw &&
+        features.hasAvx512Dq &&
+        features.hasAvx512Vl) {
       _vecRegCount = 32;
       _avxExtMask |= (1 << AVXExt.kAVX512.index);
-      if (features.avx512vnni) {
+      if (features.hasAvx512Vnni) {
         _avxExtMask |= (1 << AVXExt.kAVX512_VNNI.index);
       }
     }
 
     // Set FMA behavior
-    if (features.fma) {
+    if (features.hasFma) {
       _fMAddOpBehavior = FMAddOpBehavior.fmaStoreToAny;
     }
   }
