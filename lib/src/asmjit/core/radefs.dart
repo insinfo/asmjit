@@ -343,37 +343,52 @@ class RALiveSpans {
 
   /// `non_overlapping_union_of()`: false (`Error::kByPass`) when [x] and [y]
   /// overlap.
+  ///
+  /// Upstream merges into the reused buffer of this object and stops at the
+  /// first overlap. The bin packing tries every work register against the
+  /// spans of every physical register, so the port first looks for an
+  /// overlap (most tries fail; [intersectsSpans] is the same walk) and only
+  /// merges, with upstream's loop, when there is none, sharing the span
+  /// objects (they are not modified after the liveness analysis): a new list
+  /// of copies per try made the large functions of asmjit_bench_regalloc
+  /// several times slower. The result is the same.
   bool nonOverlappingUnionOf(RALiveSpans x, RALiveSpans y) {
-    final dst = <RALiveSpan>[];
+    if (intersectsSpans(x, y)) return false;
+
     final xs = x.data, ys = y.data;
-    var xi = 0, yi = 0;
+    var xi = 0, yi = 0, n = 0;
     final xEnd = xs.length, yEnd = ys.length;
+    if (xEnd + yEnd == 0) {
+      data = [];
+      return true;
+    }
+    final dst = List<RALiveSpan>.filled(xEnd + yEnd, xEnd != 0 ? xs[0] : ys[0],
+        growable: true);
 
     if (xi != xEnd && yi != yEnd) {
       var xa = xs[xi].a;
       outer:
       for (;;) {
         while (ys[yi].b <= xa) {
-          dst.add(RALiveSpan.copy(ys[yi]));
+          dst[n++] = ys[yi];
           if (++yi == yEnd) break outer;
         }
         final ya = ys[yi].a;
         while (xs[xi].b <= ya) {
-          dst.add(RALiveSpan.copy(xs[xi]));
+          dst[n++] = xs[xi];
           if (++xi == xEnd) break outer;
         }
-        // We know that `x_span->b > y_span->a`, so check if
-        // `y_span->b > x_span->a`.
+        // We know that `x_span->b > y_span->a` and, as the spans do not
+        // overlap, `y_span->b <= x_span->a`.
         xa = xs[xi].a;
-        if (ys[yi].b > xa) return false;
       }
     }
 
     while (xi != xEnd) {
-      dst.add(RALiveSpan.copy(xs[xi++]));
+      dst[n++] = xs[xi++];
     }
     while (yi != yEnd) {
-      dst.add(RALiveSpan.copy(ys[yi++]));
+      dst[n++] = ys[yi++];
     }
     data = dst;
     return true;
