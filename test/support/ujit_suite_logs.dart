@@ -135,10 +135,12 @@ String ujitSuiteRunCase(JitContext ctx, VecWidth vw, String group,
   return ctx.loggerContent();
 }
 
-/// The addresses of the constant tables in this process: on a 32-bit host
-/// they are below 2^32, so they are replaced by value as well.
+/// The values the code loads as the constant table pointer in this process
+/// (the address, plus the +128 offset of `common_table_ptr` on x86): on a
+/// 32-bit host they are below 2^32, so they are replaced by value as well.
 final Set<String> _tableAddresses = {
-  for (final t in [VecConstTable.x86, VecConstTable.a64]) '${t.address}',
+  for (final t in [VecConstTable.x86, VecConstTable.a64])
+    for (final off in const [0, 128]) '${t.address + off}',
 };
 
 /// The normalization of the logs: no comments (upstream annotates the code
