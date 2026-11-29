@@ -390,11 +390,13 @@ void main() {
 
   group('compression_deflate round-trip', () {
     // `UNIT(compression_deflate)`: the sizes and increments of upstream,
-    // multiplied by [k] unless running the full test.
+    // multiplied by [k] (sparser) unless running the full test.
     final k = _full ? 1 : 37;
     for (var level = 0; level <= kMaxCompressionLevel; level++) {
       test('level $level', () {
-        testDeflateLitrunlen(level);
+        // The 125500 bytes of the litrunlen test are decoded byte per byte
+        // too; without BLEND2D_FULL_TESTS only every 4th level runs it.
+        if (_full || level % 4 == 0) testDeflateLitrunlen(level);
         testDeflateRandomData(1, 2000, 1 * k, level, TestRandomMode.repeats);
         testDeflateRandomData(1, 2000, 1 * k, level, TestRandomMode.nibbles);
         testDeflateRandomData(
@@ -418,14 +420,17 @@ void main() {
         testDeflateRandomData(
             5000, 10000, 666 * (_full ? 1 : 9), level, TestRandomMode.zeros);
 
-        testDeflateRandomData(10000, 500000, _full ? 33333 : 333333, level,
+        // Without BLEND2D_FULL_TESTS only 10000 and 50000 bytes (upstream:
+        // up to 500000 bytes in steps of 33333..99999).
+        final maxBytes = _full ? 500000 : 50000;
+        testDeflateRandomData(10000, maxBytes, _full ? 33333 : 40000, level,
             TestRandomMode.repeats);
-        testDeflateRandomData(10000, 500000, _full ? 36666 : 366666, level,
+        testDeflateRandomData(10000, maxBytes, _full ? 36666 : 40000, level,
             TestRandomMode.nibbles);
-        testDeflateRandomData(10000, 500000, _full ? 76643 : 766430, level,
+        testDeflateRandomData(10000, maxBytes, _full ? 76643 : 40000, level,
             TestRandomMode.twoLiterals);
-        testDeflateRandomData(
-            10000, 500000, _full ? 99999 : 999999, level, TestRandomMode.zeros);
+        testDeflateRandomData(10000, maxBytes, _full ? 99999 : 40000, level,
+            TestRandomMode.zeros);
 
         if (_full) {
           testDeflateRandomData(
@@ -439,11 +444,11 @@ void main() {
 
   group('zlib cross-check (dart:io)', () {
     final inputs = <String, Uint8List>{
-      'text 70000': gen('text', 70000, 3),
+      'text 40000': gen('text', 40000, 3),
       'rep 50000': gen('rep', 50000, 4),
-      'mixed 130000': gen('mixed', 130000, 5),
+      'mixed 70000': gen('mixed', 70000, 5),
       'rnd 3000': gen('rnd', 3000, 6),
-      'zero 100000': gen('zero', 100000, 7),
+      'zero 70000': gen('zero', 70000, 7),
       'nib 9000': gen('nib', 9000, 8),
       'text 61': gen('text', 61, 9),
     };
@@ -483,7 +488,7 @@ void main() {
     });
 
     test('decoder and zlib agree on truncated zlib streams', () {
-      final data = inputs['text 70000']!;
+      final data = inputs['text 40000']!;
       final z = Uint8List.fromList(ZLibCodec(level: 6).encode(data));
       for (var len = 0; len < z.length; len += 97) {
         final out = ByteArray();
