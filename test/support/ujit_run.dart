@@ -33,10 +33,16 @@ Uint8List runUjit(UjitEmit emit, Uint8List a, Uint8List b, Uint8List c,
     final BaseCompiler archCc = isA64
         ? A64Compiler(env: code.env, labelManager: code.labelManager)
         : X86Compiler(env: code.env, labelManager: code.labelManager);
+    // Both validations, as upstream's UniCompiler test suite
+    // (asmjit_test_unicompiler.cpp, `JitContext::prepare()`).
+    archCc.diagnosticOptions |= DiagnosticOptions.kValidateAssembler |
+        DiagnosticOptions.kValidateIntermediate;
     final cc = UniCompiler(archCc, features: features)..initVecWidth(width);
+    // `mem_ptr(p, off)`: memory without a size, the UniCompiler sizes it by
+    // the operation.
     BaseMem mem(BaseReg p, int off) => p is A64Gp
         ? A64Mem.baseOffset(p, off)
-        : X86Mem.baseDisp(p as X86Gp, off, size: n);
+        : X86Mem.baseDisp(p as X86Gp, off);
     final load = switch (n) {
       32 => UniOpVM.load256U32,
       64 => UniOpVM.load512U32,

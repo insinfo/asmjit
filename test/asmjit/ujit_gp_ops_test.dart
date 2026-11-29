@@ -28,6 +28,9 @@ int _run(CpuFeatures? features, int bits, _Body body, int a, int b,
     final BaseCompiler archCc = isA64
         ? A64Compiler(env: code.env, labelManager: code.labelManager)
         : X86Compiler(env: code.env, labelManager: code.labelManager);
+    // Both validations, as upstream's UniCompiler test suite.
+    archCc.diagnosticOptions = DiagnosticOptions.kValidateAssembler |
+        DiagnosticOptions.kValidateIntermediate;
     final cc = UniCompiler(archCc, features: features);
     cc.addFunc(FuncSignature.build([TypeId.int64, TypeId.int64, TypeId.intPtr],
         TypeId.int64, CallConvId.cdecl));

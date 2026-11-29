@@ -50,7 +50,10 @@ Uint8List ujitX64Code(UjitX64Emit emit,
 (Uint8List, X86Compiler) ujitX64Compile(UjitX64Emit emit,
     {CpuFeatures? features, VecWidth width = VecWidth.k512, Environment? env}) {
   final code = CodeHolder(env: env ?? Environment.x64SysV());
-  final cc = X86Compiler(env: code.env, labelManager: code.labelManager);
+  final cc = X86Compiler(env: code.env, labelManager: code.labelManager)
+    // Both validations, as upstream's UniCompiler test suite.
+    ..diagnosticOptions = DiagnosticOptions.kValidateAssembler |
+        DiagnosticOptions.kValidateIntermediate;
   final uc = UniCompiler(cc, features: features ?? kUjitAvx512Features)
     ..initVecWidth(width);
   uc.addFunc(
