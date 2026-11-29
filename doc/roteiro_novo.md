@@ -337,6 +337,16 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Suítes: nativo arm64 20079, Rosetta x64 47352, Windows 54032.
 - Pendentes: anotação/log de debug do RA (`kRAAnnotate`), retorno x87 (32 bits), comparação em hardware AVX-512 (só CI).
 
+### Paridade do core com o upstream (2026-11-28)
+- `AsmJitError` com os 72 valores do `Error` do upstream na mesma ordem (`index` é o código; `errorValueAsString`); `Imm` guarda doubles como o upstream (`Imm.fromDouble`, `type`, `predicate`, `valueAs*`) e Builder/Compiler aceitam imediato `double` (`A64Builder.fmov(d0, 1.5)`).
+- `ConstPool` fiel (gaps, árvores RB por tamanho, padrões compartilhados, `fill`, `newConstPoolNode()`); `ConstPoolNode` do RA embrulha o `ConstPool`.
+- Banco A64: separados `rev|rev64`, `dup|mov`, `ins|mov`, `not|mvn`, `umov|mov` (um id por nome do upstream); `InstAPI.stringToInstId` no AArch64. **Bug do upstream provado**: o `string_to_inst_id()` A64 faz busca binária em ids não ordenados por nome e falha em 219 de 775 nomes (`ret`, `rev`, `dup`...); o port acha todos.
+- `CodeHolder`: `SectionFlags` do upstream (o antigo `writable` era o bit read-only), `.text` executável/read-only com alinhamento 0, `sectionByName/ById/Count`, `copySectionData`, `CopySectionFlags`, `flatten` com TooLarge, `reset/reinit` mantendo só `.text`. Bug do upstream: `new_section()` copia o nome sem terminador em memória de arena não zerada (`.lastta` em arena reaproveitada).
+- `Environment`/`Arch`/`ArchTraits`/`TypeId`/`OperandSignature`/`RegUtils.typeIdOf` com valores e tabelas do upstream (`macos` → `osx`; `mmx32` com 4 bytes; A64 sem GP de 8/16 bits).
+- Validação: `tool/upstream_core/` + `test/data/upstream_core.txt` + `upstream_core_test` (25 testes: 72 strings de erro, 44 imediatos, ConstPool em 12 sequências, 775 nomes A64, cenários de seções/flatten/relocação, tabelas). Suítes: nativo 20103, Rosetta 47376.
+- Pendente: `RegGroup` (port: x86Mm=3, extra=4; upstream: kExtra=kX86_MM=3, kTile=4 e 4 grupos virtuais).
+- CI do RA: o linux-x64 com Dart stable (EPYC 9V45) abortou num GC; causa: `ujit_const_test` compilava com `x64Windows` funções chamadas por FFI num host SysV (ponteiro lido de RCX, stores em memória alheia). Corrigido para `cdecl`.
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
