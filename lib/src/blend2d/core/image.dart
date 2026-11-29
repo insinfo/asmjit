@@ -20,6 +20,7 @@ import 'object.dart';
 import 'pixelconverter.dart';
 import 'result.dart';
 import 'runtime.dart';
+import 'var.dart' show blVarEqualsFuncs;
 
 /// `BLImageInfoFlags`.
 abstract final class BLImageInfoFlags {
@@ -854,4 +855,6 @@ BLResult blImageScale(
 void blImageRtInit(BLRuntimeContext rt) {
   blObjectDefaultsRaw[BLObjectType.kImage].d.initDynamic(
       BLObjectInfo.fromTypeWithMarker(BLObjectType.kImage), _defaultImage);
+  // `bl_var_equals()` calls `bl_image_equals()` (see var.dart).
+  blVarEqualsFuncs[BLObjectType.kImage] = blImageEquals;
 }

@@ -16,6 +16,7 @@ import 'api.dart';
 import 'object.dart';
 import 'result.dart';
 import 'runtime.dart';
+import 'var.dart' show blVarEqualsFuncs;
 
 /// `bl::BitArrayOps` (`ParametrizedBitOps<BitOrder::kMSB, uint32_t>`).
 const ParametrizedBitOps bitArrayOps = ParametrizedBitOps.msb32;
@@ -1071,6 +1072,8 @@ BLResult blBitArrayAppendWords(
 /// `bl_bit_array_rt_init()`.
 void blBitArrayRtInit(BLRuntimeContext rt) {
   _initSso(blObjectDefaultsRaw[BLObjectType.kBitArray]);
+  // `bl_var_equals()` calls `bl_bit_array_equals()` (see var.dart).
+  blVarEqualsFuncs[BLObjectType.kBitArray] = blBitArrayEquals;
 }
 
 // BLBitArray - C++ API

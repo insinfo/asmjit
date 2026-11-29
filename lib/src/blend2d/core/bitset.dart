@@ -27,6 +27,7 @@ import 'api.dart';
 import 'object.dart';
 import 'result.dart';
 import 'runtime.dart';
+import 'var.dart' show blVarEqualsFuncs;
 
 /// `bl::BitSetOps` (`ParametrizedBitOps<BitOrder::kMSB, uint32_t>`).
 const ParametrizedBitOps bitSetOps = ParametrizedBitOps.msb32;
@@ -3886,6 +3887,8 @@ void blBitSetRtInit(BLRuntimeContext rt) {
   blObjectDefaultsRaw[BLObjectType.kBitSet]
       .d
       .initStatic(const BLObjectInfo(_kSSOEmptySignature));
+  // `bl_var_equals()` calls `bl_bit_set_equals()` (see var.dart).
+  blVarEqualsFuncs[BLObjectType.kBitSet] = blBitSetEquals;
 }
 
 // BLBitSet - C++ API
