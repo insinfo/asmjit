@@ -177,7 +177,7 @@ class X86FuncInternal {
           cc.setPassedOrder(RegGroup.mask, 0, 1, 2, 3, 4, 5, 6, 7);
           cc.setPassedOrder(RegGroup.x86Mm, 0, 1, 2, 3, 4, 5, 6, 7);
           cc.setPreservedRegs(RegGroup.gp, support.lsbMask(16));
-          cc.setPreservedRegs(RegGroup.vec, ~support.lsbMask(n));
+          cc.setPreservedRegs(RegGroup.vec, ~support.lsbMask(n) & 0xFFFFFFFF);
           break;
         default:
           return AsmJitError.invalidArgument;
@@ -195,16 +195,26 @@ class X86FuncInternal {
     return RegType.vec512;
   }
 
+  static TypeId _typeIdOfValue(int value) =>
+      TypeId.values.firstWhere((t) => t.value == value);
+
+  /// `unpack_values()`.
   static void unpackValues(FuncDetail func, FuncValuePack pack) {
-    TypeId typeId = pack[0].typeId;
-    if (typeId == TypeId.int64 || typeId == TypeId.uint64) {
-      if (func.callConv.arch.is32Bit) {
-        pack[0].initTypeId(TypeId.uint32);
-        pack[1].initTypeId(TypeId.values[typeId.index - 2]);
-      }
+    final typeId = pack[0].typeId;
+    switch (typeId) {
+      case TypeId.int64:
+      case TypeId.uint64:
+        if (func.callConv.arch.is32Bit) {
+          // Convert a 64-bit return value to two 32-bit return values.
+          pack[0].initTypeId(TypeId.uint32);
+          pack[1].initTypeId(_typeIdOfValue(typeId.value - 2));
+        }
+      default:
+        break;
     }
   }
 
+  /// `init_func_detail()`.
   static AsmJitError initFuncDetail(
       FuncDetail func, FuncSignature signature, int registerSize) {
     final cc = func.callConv;
@@ -212,156 +222,257 @@ class X86FuncInternal {
     var stackOffset = cc.spillZoneSize;
     final argCount = func.argCount;
 
-    final gpReturnIndexes = [0, 2, Reg.kIdBad, Reg.kIdBad]; // AX, DX
+    // Up to two return values can be returned in GP registers.
+    const gpReturnIndexes = [0, 2, Reg.kIdBad, Reg.kIdBad]; // AX, DX
 
     if (func.hasRet()) {
       unpackValues(func, func.rets);
-      for (int i = 0; i < Globals.kMaxValuePack; i++) {
-        final ret = func.rets[i];
-        if (!ret.isInitialized) break;
-        final typeId = ret.typeId;
+      for (var valueIndex = 0;
+          valueIndex < Globals.kMaxValuePack;
+          valueIndex++) {
+        final typeId = func.rets[valueIndex].typeId;
 
-        if (typeId.isInt) {
-          final regId = gpReturnIndexes[i];
-          if (regId != Reg.kIdBad) {
-            ret.initReg(typeId.sizeInBytes <= 4 ? RegType.gp32 : RegType.gp64,
-                regId, typeId);
-          } else {
-            return AsmJitError.invalidState;
-          }
-        } else if (typeId.isFloat) {
-          final regType = typeId == TypeId.float80
-              ? RegType.x86St
-              : (arch.is32Bit ? RegType.x86St : RegType.vec128);
-          ret.initReg(regType, i, typeId);
-        } else if (typeId.isMmx) {
-          RegType regType = RegType.x86Mm;
-          int regId = i;
-          if (arch.is64Bit) {
-            regType = cc.strategy == CallConvStrategy.defaultStrategy
-                ? RegType.vec128
-                : RegType.gp64;
-            regId = cc.strategy == CallConvStrategy.defaultStrategy
-                ? i
-                : gpReturnIndexes[i];
-            if (regId == Reg.kIdBad) return AsmJitError.invalidState;
-          }
-          ret.initReg(regType, regId, typeId);
-        } else {
-          ret.initReg(vecTypeIdToRegType(typeId), i, typeId);
+        // Terminate at the first void type (end of the pack).
+        if (typeId == TypeId.void_) break;
+
+        final ret = func.rets[valueIndex];
+        switch (typeId) {
+          case TypeId.int64:
+          case TypeId.uint64:
+            if (gpReturnIndexes[valueIndex] != Reg.kIdBad) {
+              ret.initReg(RegType.gp64, gpReturnIndexes[valueIndex], typeId);
+            } else {
+              return AsmJitError.invalidState;
+            }
+
+          case TypeId.int8:
+          case TypeId.int16:
+          case TypeId.int32:
+            if (gpReturnIndexes[valueIndex] != Reg.kIdBad) {
+              ret.initReg(
+                  RegType.gp32, gpReturnIndexes[valueIndex], TypeId.int32);
+            } else {
+              return AsmJitError.invalidState;
+            }
+
+          case TypeId.uint8:
+          case TypeId.uint16:
+          case TypeId.uint32:
+            if (gpReturnIndexes[valueIndex] != Reg.kIdBad) {
+              ret.initReg(
+                  RegType.gp32, gpReturnIndexes[valueIndex], TypeId.uint32);
+            } else {
+              return AsmJitError.invalidState;
+            }
+
+          case TypeId.float32:
+          case TypeId.float64:
+            final regType = arch.is32Bit ? RegType.x86St : RegType.vec128;
+            ret.initReg(regType, valueIndex, typeId);
+
+          case TypeId.float80:
+            // 80-bit floats are always returned by FP0.
+            ret.initReg(RegType.x86St, valueIndex, typeId);
+
+          case TypeId.mmx32:
+          case TypeId.mmx64:
+            // MM registers are returned through XMM (SystemV) or GPQ (Win64).
+            var regType = RegType.x86Mm;
+            var regIndex = valueIndex;
+            if (arch.is64Bit) {
+              regType = cc.strategy == CallConvStrategy.defaultStrategy
+                  ? RegType.vec128
+                  : RegType.gp64;
+              regIndex = cc.strategy == CallConvStrategy.defaultStrategy
+                  ? valueIndex
+                  : gpReturnIndexes[valueIndex];
+
+              if (regIndex == Reg.kIdBad) return AsmJitError.invalidState;
+            }
+
+            ret.initReg(regType, regIndex, typeId);
+
+          default:
+            ret.initReg(vecTypeIdToRegType(typeId), valueIndex, typeId);
         }
       }
     }
 
-    if (cc.strategy == CallConvStrategy.defaultStrategy) {
-      var gpPos = 0;
-      var vecPos = 0;
+    switch (cc.strategy) {
+      case CallConvStrategy.x64Windows:
+      case CallConvStrategy.x64VectorCall:
+        // Both X64 and VectorCall behave similarly - arguments are indexed
+        // from left to right. The position of the argument determines in
+        // which register the argument is allocated, so it's either GP or one
+        // of XMM/YMM/ZMM registers.
+        //
+        //       [       X64       ] [VecCall]
+        // Index: #0   #1   #2   #3   #4   #5
+        //
+        // GP   : RCX  RDX  R8   R9
+        // VEC  : XMM0 XMM1 XMM2 XMM3 XMM4 XMM5
+        //
+        // For example function `f(int a, double b, int c, double d)` will
+        // be:
+        //
+        //        (a)  (b)  (c)  (d)
+        //        RCX  XMM1 R8   XMM3
+        //
+        // Unused vector registers are used by HVA.
+        final isVectorCall = cc.strategy == CallConvStrategy.x64VectorCall;
 
-      for (int i = 0; i < argCount; i++) {
-        unpackValues(func, func.args[i]);
-        for (int j = 0; j < Globals.kMaxValuePack; j++) {
-          final arg = func.args[i][j];
-          if (!arg.isInitialized) break;
-          final typeId = arg.typeId;
+        for (var argIndex = 0; argIndex < argCount; argIndex++) {
+          unpackValues(func, func.args[argIndex]);
 
-          if (typeId.isInt) {
-            var regId = Reg.kIdBad;
-            if (gpPos < CallConv.kMaxRegArgsPerGroup) {
-              regId = cc.passedOrder(RegGroup.gp)[gpPos];
+          for (var valueIndex = 0;
+              valueIndex < Globals.kMaxValuePack;
+              valueIndex++) {
+            final arg = func.args[argIndex][valueIndex];
+
+            // Terminate if there are no more arguments in the pack.
+            if (!arg.isInitialized) break;
+
+            final typeId = arg.typeId;
+            final size = typeId.sizeInBytes;
+
+            if (typeId.isInt || typeId.isMmx) {
+              var regId = Reg.kIdBad;
+
+              if (argIndex < CallConv.kMaxRegArgsPerGroup) {
+                regId = cc.passedOrder(RegGroup.gp)[argIndex];
+              }
+
+              if (regId != Reg.kIdBad) {
+                final regType =
+                    size <= 4 && !typeId.isMmx ? RegType.gp32 : RegType.gp64;
+                arg.assignRegData(regType, regId);
+                func.addUsedRegs(RegGroup.gp, support.bitMask(regId));
+              } else {
+                arg.assignStackOffset(stackOffset);
+                stackOffset += 8;
+              }
+              continue;
             }
 
-            if (regId != Reg.kIdBad) {
-              arg.assignRegData(
-                  typeId.sizeInBytes <= 4 ? RegType.gp32 : RegType.gp64, regId);
-              func.addUsedRegs(RegGroup.gp, support.bitMask(regId));
-              gpPos++;
-            } else {
-              final size = support.max<int>(typeId.sizeInBytes, registerSize);
-              arg.assignStackOffset(stackOffset);
-              stackOffset += size;
-            }
-          } else if (typeId.isFloat || typeId.isVec) {
-            var regId = Reg.kIdBad;
-            if (vecPos < CallConv.kMaxRegArgsPerGroup) {
-              regId = cc.passedOrder(RegGroup.vec)[vecPos];
-            }
+            if (typeId.isFloat || typeId.isVec) {
+              var regId = Reg.kIdBad;
 
-            if (typeId.isFloat && !cc.hasFlag(CallConvFlags.kPassFloatsByVec)) {
-              regId = Reg.kIdBad;
-            } else if (signature.hasVarArgs &&
-                arch.is32Bit &&
-                cc.hasFlag(CallConvFlags.kPassVecByStackIfVA)) {
-              regId = Reg.kIdBad;
-            }
+              if (argIndex < CallConv.kMaxRegArgsPerGroup) {
+                regId = cc.passedOrder(RegGroup.vec)[argIndex];
+              }
 
-            if (regId != Reg.kIdBad) {
-              arg.assignRegData(vecTypeIdToRegType(typeId), regId);
-              func.addUsedRegs(RegGroup.vec, support.bitMask(regId));
-              vecPos++;
-            } else {
-              arg.assignStackOffset(stackOffset);
-              stackOffset += typeId.sizeInBytes;
-            }
-          }
-        }
-      }
-    } else {
-      // Win64 strategy uses shared argument slots; slot N maps to RCX/RDX/R8/R9 or XMM0-3.
-      var argIndex = 0;
+              if (regId != Reg.kIdBad) {
+                // X64-ABI doesn't allow vector types (XMM|YMM|ZMM) to be
+                // passed via registers, however, VectorCall was designed for
+                // that purpose.
+                if (typeId.isFloat || isVectorCall) {
+                  final regType = vecTypeIdToRegType(typeId);
+                  arg.assignRegData(regType, regId);
+                  func.addUsedRegs(RegGroup.vec, support.bitMask(regId));
+                  continue;
+                }
+              }
 
-      for (int i = 0; i < argCount; i++) {
-        unpackValues(func, func.args[i]);
-        for (int j = 0; j < Globals.kMaxValuePack; j++) {
-          final arg = func.args[i][j];
-          if (!arg.isInitialized) break;
-          final typeId = arg.typeId;
-
-          if (typeId.isInt) {
-            var regId = Reg.kIdBad;
-            if (argIndex < CallConv.kMaxRegArgsPerGroup) {
-              regId = cc.passedOrder(RegGroup.gp)[argIndex];
-            }
-
-            if (regId != Reg.kIdBad) {
-              arg.assignRegData(
-                  typeId.sizeInBytes <= 4 ? RegType.gp32 : RegType.gp64, regId);
-              func.addUsedRegs(RegGroup.gp, support.bitMask(regId));
-            } else {
-              arg.assignStackOffset(stackOffset);
-              stackOffset += 8;
-            }
-          } else if (typeId.isFloat || typeId.isVec) {
-            var regId = Reg.kIdBad;
-            if (argIndex < CallConv.kMaxRegArgsPerGroup) {
-              regId = cc.passedOrder(RegGroup.vec)[argIndex];
-            }
-
-            if (regId != Reg.kIdBad &&
-                (typeId.isFloat ||
-                    cc.strategy == CallConvStrategy.x64VectorCall)) {
-              arg.assignRegData(vecTypeIdToRegType(typeId), regId);
-              func.addUsedRegs(RegGroup.vec, support.bitMask(regId));
-            } else {
+              // Passed via stack if the argument is float/double or
+              // indirectly. The trap is - if the argument is passed
+              // indirectly, the address can be passed via register, if the
+              // argument's index has GP one.
               if (typeId.isFloat) {
                 arg.assignStackOffset(stackOffset);
               } else {
-                final gpId = argIndex < CallConv.kMaxRegArgsPerGroup
-                    ? cc.passedOrder(RegGroup.gp)[argIndex]
-                    : Reg.kIdBad;
-                if (gpId != Reg.kIdBad) {
-                  arg.assignRegData(RegType.gp64, gpId);
-                  func.addUsedRegs(RegGroup.gp, support.bitMask(gpId));
+                final gpRegId = cc.passedOrder(RegGroup.gp)[argIndex];
+                if (gpRegId != Reg.kIdBad) {
+                  arg.assignRegData(RegType.gp64, gpRegId);
                 } else {
                   arg.assignStackOffset(stackOffset);
                 }
                 arg.addFlags(FuncValueBits.kFlagIsIndirect);
               }
+
+              // Always 8 bytes (float/double/pointer).
               stackOffset += 8;
+              continue;
             }
           }
         }
-        argIndex++;
-      }
+
+      default:
+        var gpzPos = 0;
+        var vecPos = 0;
+
+        for (var argIndex = 0; argIndex < argCount; argIndex++) {
+          unpackValues(func, func.args[argIndex]);
+
+          for (var valueIndex = 0;
+              valueIndex < Globals.kMaxValuePack;
+              valueIndex++) {
+            final arg = func.args[argIndex][valueIndex];
+
+            // Terminate if there are no more arguments in the pack.
+            if (!arg.isInitialized) break;
+
+            final typeId = arg.typeId;
+
+            if (typeId.isInt) {
+              var regId = Reg.kIdBad;
+
+              if (gpzPos < CallConv.kMaxRegArgsPerGroup) {
+                regId = cc.passedOrder(RegGroup.gp)[gpzPos];
+              }
+
+              if (regId != Reg.kIdBad) {
+                final regType = typeId.value <= TypeId.uint32.value
+                    ? RegType.gp32
+                    : RegType.gp64;
+                arg.assignRegData(regType, regId);
+                func.addUsedRegs(RegGroup.gp, support.bitMask(regId));
+                gpzPos++;
+              } else {
+                final size = support.max<int>(typeId.sizeInBytes, registerSize);
+                arg.assignStackOffset(stackOffset);
+                stackOffset += size;
+              }
+              continue;
+            }
+
+            if (typeId.isFloat || typeId.isVec) {
+              var regId = Reg.kIdBad;
+
+              if (vecPos < CallConv.kMaxRegArgsPerGroup) {
+                regId = cc.passedOrder(RegGroup.vec)[vecPos];
+              }
+
+              if (typeId.isFloat) {
+                // If this is a float, but `kFlagPassFloatsByVec` is false, we
+                // have to use stack instead. This should be only used by
+                // 32-bit calling conventions.
+                if (!cc.hasFlag(CallConvFlags.kPassFloatsByVec)) {
+                  regId = Reg.kIdBad;
+                }
+              } else {
+                // Pass vector registers via stack if this is a variable
+                // arguments function. This should be only used by 32-bit
+                // calling conventions.
+                if (signature.hasVarArgs &&
+                    cc.hasFlag(CallConvFlags.kPassVecByStackIfVA)) {
+                  regId = Reg.kIdBad;
+                }
+              }
+
+              if (regId != Reg.kIdBad) {
+                arg.initTypeId(typeId);
+                arg.assignRegData(vecTypeIdToRegType(typeId), regId);
+                func.addUsedRegs(RegGroup.vec, support.bitMask(regId));
+                vecPos++;
+              } else {
+                final size = typeId.sizeInBytes;
+                arg.assignStackOffset(stackOffset);
+                stackOffset += size;
+              }
+              continue;
+            }
+          }
+        }
     }
 
     func.setArgStackSize(stackOffset);

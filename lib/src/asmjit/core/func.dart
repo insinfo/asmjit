@@ -1200,7 +1200,6 @@ class FuncFrame {
         ? returnAddressSize + registerSize
         : returnAddressSize + _pushPopSaveSize;
 
-    addAttributes(FuncAttributes.kIsFinalized);
     return AsmJitError.ok;
   }
 }
