@@ -759,7 +759,7 @@ void getCubicInflectionParameter(Float64List c, int ci, Float64List out) {
     tc = -0.5 *
         (dc.cx * dc.by - dc.cy * dc.bx) /
         (dc.cx * dc.ay - dc.cy * dc.ax);
-    tl = double.nan;
+    tl = Math.nan;
   }
   out[0] = tc;
   out[1] = tl;

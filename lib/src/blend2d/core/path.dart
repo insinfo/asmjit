@@ -1328,8 +1328,8 @@ BLResult _appendBoxInternal(
   v[o + 5] = y1;
   v[o + 6] = x0;
   v[o + 7] = y1;
-  v[o + 8] = double.nan;
-  v[o + 9] = double.nan;
+  v[o + 8] = Math.nan;
+  v[o + 9] = Math.nan;
   c[index] = BLPathCmd.kMove;
   c[index + 1] = BLPathCmd.kOn;
   c[index + 2] = BLPathCmd.kOn;
@@ -1566,7 +1566,7 @@ BLResult blPathConicTo(
   v[o] = x1;
   v[o + 1] = y1;
   v[o + 2] = w;
-  v[o + 3] = double.nan;
+  v[o + 3] = Math.nan;
   v[o + 4] = x2;
   v[o + 5] = y2;
 
@@ -1939,8 +1939,8 @@ BLResult blPathClose(BLPath self) {
   final index = _prepareAdd(self, 1);
   final impl = self._impl;
 
-  impl.vertexData[index * 2] = double.nan;
-  impl.vertexData[index * 2 + 1] = double.nan;
+  impl.vertexData[index * 2] = Math.nan;
+  impl.vertexData[index * 2 + 1] = Math.nan;
   impl.commandData[index] = BLPathCmd.kClose;
 
   return BLResultCode.kSuccess;
@@ -2965,7 +2965,7 @@ BLResult blPathGetClosestVertex(BLPath self, BLPoint p, double maxDistance,
   final size = selfImpl.size;
 
   indexOut[0] = blSizeMax;
-  distanceOut[0] = double.nan;
+  distanceOut[0] = Math.nan;
 
   if (size == 0) return BLResultCode.kErrorNoMatchingVertex;
 
@@ -3015,7 +3015,7 @@ BLResult blPathGetClosestVertex(BLPath self, BLPoint p, double maxDistance,
   }
 
   if (bestIndex == blSizeMax) {
-    bestDistance = double.nan;
+    bestDistance = Math.nan;
   } else {
     bestDistance = blSqrt(bestDistanceSq);
   }
@@ -3614,8 +3614,8 @@ final class PathAppender {
     assert(remainingSize >= 1);
 
     _cmdData[cmd] = BLPathCmd.kClose;
-    _vtxData[cmd * 2] = double.nan;
-    _vtxData[cmd * 2 + 1] = double.nan;
+    _vtxData[cmd * 2] = Math.nan;
+    _vtxData[cmd * 2 + 1] = Math.nan;
 
     cmd++;
   }
@@ -3640,8 +3640,8 @@ final class PathAppender {
     v[o + 5] = y1;
     v[o + 6] = x0;
     v[o + 7] = y1;
-    v[o + 8] = double.nan;
-    v[o + 9] = double.nan;
+    v[o + 8] = Math.nan;
+    v[o + 9] = Math.nan;
 
     if (dir != BLGeometryDirection.kCW) {
       v[o + 2] = x0;

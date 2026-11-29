@@ -544,7 +544,7 @@ void runVar(StringBuffer out) {
     BLVar.fromDouble(-9223372036854775808.0),
     BLVar.fromDouble(1e20),
     BLVar.fromDouble(-1e20),
-    BLVar.fromDouble(double.nan),
+    BLVar.fromDouble(Math.nan),
     BLVar.fromDouble(double.infinity),
     BLVar.fromDouble(double.negativeInfinity),
     BLVar.fromRgba32(BLRgba32(0xFF102030)),
@@ -578,7 +578,7 @@ void runVar(StringBuffer out) {
   ];
   final List<int> uints = <int>[0, 1, 2, 4294967296, 1 << 63, (1 << 53) + 1];
   final List<double> dbls = <double>[
-    0.0, -0.0, 1.0, 0.5, 2.0, 2147483648.0, double.nan, //
+    0.0, -0.0, 1.0, 0.5, 2.0, 2147483648.0, Math.nan, //
   ];
   for (int i = 0; i < values.length; i++) {
     final BLVar v = values[i];

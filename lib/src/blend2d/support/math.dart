@@ -525,7 +525,13 @@ abstract final class Math {
   }
 
   static const double inf = double.infinity;
-  static const double nan = double.nan;
+
+  /// `Math::nan<double>()` (`std::numeric_limits<double>::quiet_NaN()`):
+  /// the positive quiet NaN 0x7FF8000000000000 on every host. Dart's
+  /// `double.nan` is computed as 0/0, which gives the negative default NaN
+  /// (0xFFF8...) on x86 and RISC-V, so it can't be used where the bits are
+  /// observable.
+  static final double nan = f64FromBits(0x7FF8000000000000);
 
   /// `epsilon<float>()`.
   static const double epsilonF32 = 1e-8;
@@ -697,7 +703,7 @@ abstract final class Math {
     x = x.abs();
     y = y.abs();
     if (x.isInfinite || y.isInfinite) return double.infinity;
-    if (x.isNaN || y.isNaN) return double.nan;
+    if (x.isNaN || y.isNaN) return nan;
     if (x < y) {
       final double t = x;
       x = y;
