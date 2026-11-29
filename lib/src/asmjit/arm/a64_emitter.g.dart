@@ -2435,7 +2435,7 @@ mixin A64EmitterExplicit<This extends A64EmitterExplicit<This>> {
 
   void dup(A64Vec o0, Operand o1) {
     assert(_checkOverloads('dup', const ['VG', 'VV'], [o0, o1]));
-    emit(A64InstId.kDup_mov, [o0, o1]);
+    emit(A64InstId.kDup, [o0, o1]);
   }
 
   void ext(A64Vec o0, A64Vec o1, A64Vec o2, Object o3) {
@@ -2820,7 +2820,7 @@ mixin A64EmitterExplicit<This extends A64EmitterExplicit<This>> {
 
   void ins(A64Vec o0, Operand o1) {
     assert(_checkOverloads('ins', const ['VG', 'VV'], [o0, o1]));
-    emit(A64InstId.kIns_mov, [o0, o1]);
+    emit(A64InstId.kIns, [o0, o1]);
   }
 
   void ld1(A64Vec o0, Operand o1, [Operand? o2, Operand? o3, A64Mem? o4]) {
@@ -2885,7 +2885,7 @@ mixin A64EmitterExplicit<This extends A64EmitterExplicit<This>> {
 
   void not_(A64Vec o0, A64Vec o1) {
     assert(_checkOverloads('not_', const ['VV'], [o0, o1]));
-    emit(A64InstId.kNot_mvn, [o0, o1]);
+    emit(A64InstId.kNot, [o0, o1]);
   }
 
   void pmul(A64Vec o0, A64Vec o1, A64Vec o2) {

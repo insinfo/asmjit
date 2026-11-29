@@ -13,6 +13,7 @@ import '../runtime/cpuinfo.dart' show CpuFeatures;
 import 'a64.dart';
 import 'a64_emit.dart';
 import 'a64_encoding_data.g.dart';
+import 'a64_inst_db.g.dart';
 import 'a64_instdb.dart';
 
 /// `a64::InstInternal::validate()`.
@@ -22,6 +23,34 @@ AsmJitError a64Validate(int instId, List<Object?> operands,
     {int options = 0, BaseReg? extraReg, int validationFlags = 0}) {
   return AsmJitError.ok;
 }
+
+/// Ids of the port's instructions that upstream defines (scalar or vector
+/// `_v`), by name.
+final Map<String, int> _a64InstIdsByName = () {
+  final upstream = {
+    for (final (i, n) in kA64UpInstNames.indexed)
+      if (i != 0) n
+  };
+  return {
+    for (final info in kA64InstDb)
+      if (upstream.contains(info.name) || upstream.contains('${info.name}_v'))
+        info.name: info.id
+  };
+}();
+
+/// `a64::InstInternal::string_to_inst_id()`: the id of the instruction
+/// named [s] (lowercase, as upstream stores the names), or
+/// [InstAPI.kIdNone]. The port's id covers the scalar and the vector (`_v`)
+/// upstream instruction of the name, selected by the operands.
+///
+/// Deviation from upstream: `InstNameUtils::find_instruction()`
+/// binary-searches the ids of the first letter by name, but the AArch64 ids
+/// are not sorted by name (the scalar instructions come first, then the
+/// `_v` ones). Executing upstream (tool/upstream_core), 219 of its 775
+/// instruction names are not found (`ret`, `rev`, `dup`, `ins`, `not`,
+/// `addv`...) and `rev64` gives `kIdRev64_v`; here every upstream name is
+/// found.
+int a64StringToInstId(String s) => _a64InstIdsByName[s] ?? InstAPI.kIdNone;
 
 /// `a64::InstInternal::query_features()`.
 ///

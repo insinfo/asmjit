@@ -188,12 +188,12 @@ abstract final class InstAPI {
 
   /// `InstAPI::string_to_inst_id()`: the id of the instruction named [s] in
   /// the database of [arch], or [kIdNone].
-  ///
-  /// Only x86 is supported: the port's AArch64 database merges upstream
-  /// instructions (`asr|asrv`), so its ids are not upstream's.
   static int stringToInstId(Arch arch, String s) {
     if (arch == Arch.x86 || arch == Arch.x64) {
       return x86StringToInstId(s);
+    }
+    if (arch == Arch.aarch64) {
+      return a64StringToInstId(s);
     }
     return kIdNone;
   }

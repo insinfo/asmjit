@@ -108,17 +108,19 @@ class A64DbGenerator {
   }
 
   /// The instructions a mnemonic of isa_aarch64.json names: `asr|asrv` is
-  /// both `asr` and `asrv`, which upstream keeps as separate instructions
-  /// with the same encoding (`Inst::kIdAsr` and `Inst::kIdAsrv`, both
-  /// `BaseShift`; the formatter prints each name), so the form belongs to
-  /// each of them. The other alternative names (`dup|mov`, `rev|rev64`...)
-  /// are aliases of a different upstream encoding and stay one instruction.
+  /// both `asr` and `asrv`, `rev|rev64` both `rev` and `rev64`, `dup|mov`
+  /// both `dup` and `mov`... Upstream keeps each name as an instruction of
+  /// its own (`Inst::kIdAsr` and `Inst::kIdAsrv`, `Inst::kIdDup_v` and
+  /// `Inst::kIdMov_v`; the formatter prints each name), so the form belongs
+  /// to each of them when all the names are upstream instructions (scalar
+  /// or vector `_v`).
   List<String> _mnemonicsOf(String mnemonic) {
     final names = mnemonic.split('|');
     if (names.length < 2) return [mnemonic];
-    final encodings = {for (final n in names) _upstreamEncodings[n]};
-    if (encodings.length == 1 && encodings.first != null) return names;
-    return [mnemonic];
+    final upstream = names.every((n) =>
+        _upstreamEncodings.containsKey(n) ||
+        _upstreamEncodings.containsKey('${n}_v'));
+    return upstream ? names : [mnemonic];
   }
 
   /// Adds the instructions of the upstream table (assets/db/a64_instdb.txt,
