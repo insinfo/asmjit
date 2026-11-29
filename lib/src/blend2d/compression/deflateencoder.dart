@@ -1335,12 +1335,6 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
   os.ptr = ptr;
 }
 
-/// `choose_literal()`.
-@pragma('vm:prefer-inline')
-void _chooseLiteral(EncoderImpl impl, int literal) {
-  impl.freqs.litlen[literal]++;
-}
-
 /// `finish_sequence()`.
 @pragma('vm:prefer-inline')
 void _finishSequence(GreedyEncoderImpl impl, int seq, int litrunlen) {
@@ -1557,7 +1551,7 @@ int _compressGreedy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
       } else {
         // No match found.
         final lit = inp[inNext];
-        _chooseLiteral(impl, lit);
+        litlenFreqs[lit]++; // choose_literal()
         litrunlen++;
         _observeLiteral(splitStats, lit);
         inNext++;
@@ -1642,7 +1636,7 @@ int _compressLazy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
       if (curLen < kMinMatchLen) {
         // No match found. Choose a literal.
         final lit = inp[inNext - 1];
-        _chooseLiteral(impl, lit);
+        litlenFreqs[lit]++; // choose_literal()
         litrunlen++;
         _observeLiteral(splitStats, lit);
         continue;
@@ -1691,7 +1685,7 @@ int _compressLazy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
         if (nextLen > curLen) {
           // Found a longer match at the next position. Output a literal. Then
           // the next match becomes the current match.
-          _chooseLiteral(impl, inp[inNext - 2]);
+          litlenFreqs[inp[inNext - 2]]++; // choose_literal()
           litrunlen++;
           curLen = nextLen;
           curOffset = nextOffset;
