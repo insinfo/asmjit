@@ -116,3 +116,19 @@ and v1.16b, v1.16b, v0.16b
 str q1, [x0]
 L0:
 ret x30
+=== labels
+.section .text {#0}
+L1:
+mov w2, 0
+tst w1, w1
+b.eq L4@done
+loop:
+add w2, w2, w1
+b loop.next
+loop.next:
+subs w1, w1, 1
+b.ne loop
+L4@done:
+str w2, [x0]
+L0:
+ret x30

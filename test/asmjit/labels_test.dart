@@ -134,4 +134,40 @@ void main() {
               (e) => e.code, 'code', AsmJitError.expressionLabelNotBound)));
     });
   });
+  // BaseBuilder::new_named_label() and the helpers of BaseEmitter
+  // (new_anonymous_label(), new_external_label(), label_by_name()), which
+  // the compilers and the UniCompiler use.
+  group('Builder named labels', () {
+    test('named, local, anonymous and external labels', () {
+      final code = CodeHolder(env: Environment.x64SysV());
+      final cc = X86Compiler(env: code.env, labelManager: code.labelManager);
+      final uc = UniCompiler(cc);
+      final loop = uc.newNamedLabel('loop');
+      final next =
+          uc.newNamedLabel('next', type: LabelType.local, parentId: loop.id);
+      final anon = uc.newAnonymousLabel('done');
+      final ext = cc.newExternalLabel('puts');
+      expect(cc.labelByName('loop'), loop);
+      expect(cc.labelByName('next', loop.id), next);
+      expect(cc.labelByName('next'), Label.invalid);
+      expect(cc.labelByName('done'), Label.invalid);
+      expect(cc.labelByName('puts'), ext);
+      expect(code.labelEntryOf(anon).labelType, LabelType.anonymous);
+      expect(code.labelEntryOf(ext).labelType, LabelType.external);
+      expect(
+          () => cc.newNamedLabel('loop'),
+          throwsA(isA<AsmJitException>()
+              .having((e) => e.code, 'code', AsmJitError.labelAlreadyDefined)));
+      expect(
+          () => cc.newNamedLabel(''),
+          throwsA(isA<AsmJitException>()
+              .having((e) => e.code, 'code', AsmJitError.invalidLabelName)));
+    });
+
+    test('a builder without a label manager', () {
+      final b = BaseBuilder();
+      expect(b.newNamedLabel('a'), Label.invalid);
+      expect(b.labelByName('a'), Label.invalid);
+    });
+  });
 }

@@ -116,3 +116,19 @@ pand xmm1, xmm0
 movups xmmword ptr [rdi], xmm1
 L0:
 ret
+=== labels
+.section .text {#0}
+L1:
+xor eax, eax
+test esi, esi
+jz L4@done
+loop:
+add eax, esi
+jmp loop.next
+loop.next:
+sub esi, 1
+short jnz loop
+L4@done:
+mov dword ptr [rdi], eax
+L0:
+ret

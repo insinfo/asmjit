@@ -112,6 +112,59 @@ String compileUjitCase(String config, String name) {
   final uc = UniCompiler(cc, features: _ujitFeatures[config]);
   uc.initVecWidth(VecWidth.k128);
 
+  BaseMem memPtr(BaseReg ptr) =>
+      ptr is A64Gp ? A64Mem.baseOffset(ptr, 0) : X86Mem.baseDisp(ptr, 0);
+
+  if (name == 'labels') {
+    _ujitLabels(uc, memPtr);
+  } else {
+    _ujitVVV(uc, name, memPtr);
+  }
+
+  uc.endFunc();
+  String? error;
+  try {
+    cc.finalize();
+    if (cc is A64Compiler) {
+      cc.serializeToAssembler(A64Assembler(code));
+    } else if (cc is X86Compiler) {
+      cc.serializeToAssembler(X86Assembler(code));
+    }
+  } on AsmJitException catch (e) {
+    error = 'ERROR ${e.code.name.toLowerCase()}\n';
+  }
+  return normalizeCompilerLog(logger.data()) + (error ?? '');
+}
+
+/// `=== labels` of ujit_logs.cpp: the label helpers of the UniCompiler
+/// (`new_named_label()` global and local, `new_anonymous_label()`).
+void _ujitLabels(UniCompiler uc, BaseMem Function(BaseReg) memPtr) {
+  uc.addFunc(
+      FuncSignature.build([TypeId.uintPtr, TypeId.uint32], TypeId.void_));
+  final dstPtr = uc.newGpz('dst_ptr');
+  final count = uc.newGp32('count');
+  final acc = uc.newGp32('acc');
+  uc.setArg(0, dstPtr);
+  uc.setArg(1, count);
+
+  final loop = uc.newNamedLabel('loop');
+  final next =
+      uc.newNamedLabel('next', type: LabelType.local, parentId: loop.id);
+  final done = uc.newAnonymousLabel('done');
+
+  uc.mov(acc, Imm(0));
+  uc.j(LabelOp(done), UniCondition.test_z(count));
+  uc.bind(loop);
+  uc.add(acc, acc, count);
+  uc.j(LabelOp(next));
+  uc.bind(next);
+  uc.j(LabelOp(loop), UniCondition.sub_nz(count, Imm(1)));
+  uc.bind(done);
+  uc.storeU32(memPtr(dstPtr), acc);
+}
+
+/// `=== vvv <op> v<variation>` of ujit_logs.cpp.
+void _ujitVVV(UniCompiler uc, String name, BaseMem Function(BaseReg) memPtr) {
   final parts = name.split(' ');
   final op = _ujitVVVOps[parts[1]]!;
   final variation = int.parse(parts[2].substring(1));
@@ -124,9 +177,6 @@ String compileUjitCase(String config, String name) {
   uc.setArg(0, dstPtr);
   uc.setArg(1, src1Ptr);
   uc.setArg(2, src2Ptr);
-
-  BaseMem memPtr(BaseReg ptr) =>
-      ptr is A64Gp ? A64Mem.baseOffset(ptr, 0) : X86Mem.baseDisp(ptr, 0);
   void loaduvec(BaseReg dst, BaseMem src) =>
       uc.emitVM(UniOpVM.loadNU32, dst, src, alignment: Alignment.byte1);
   void storeuvec(BaseMem dst, BaseReg src) =>
@@ -149,20 +199,6 @@ String compileUjitCase(String config, String name) {
     uc.emit3v(op, src1Vec, src1Vec, src2Vec);
     storeuvec(memPtr(dstPtr), src1Vec);
   }
-
-  uc.endFunc();
-  String? error;
-  try {
-    cc.finalize();
-    if (cc is A64Compiler) {
-      cc.serializeToAssembler(A64Assembler(code));
-    } else if (cc is X86Compiler) {
-      cc.serializeToAssembler(X86Assembler(code));
-    }
-  } on AsmJitException catch (e) {
-    error = 'ERROR ${e.code.name.toLowerCase()}\n';
-  }
-  return normalizeCompilerLog(logger.data()) + (error ?? '');
 }
 
 /// Upstream prints `ERROR <code>: <message>` when `finalize()` fails; the

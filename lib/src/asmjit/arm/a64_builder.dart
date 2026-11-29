@@ -24,8 +24,9 @@ class A64Builder extends BaseBuilder with A64EmitterExplicit<A64Builder> {
   /// The code holder the builder is attached to.
   final CodeHolder code;
 
-  /// Creates a builder attached to [code] (`Builder(CodeHolder*)`).
-  A64Builder(this.code);
+  /// Creates a builder attached to [code] (`Builder(CodeHolder*)`); its
+  /// labels are the labels of [code].
+  A64Builder(this.code) : super(labelManager: code.labelManager);
 
   @override
   Environment get environment => code.env;

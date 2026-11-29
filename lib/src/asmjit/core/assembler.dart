@@ -64,6 +64,15 @@ abstract class BaseAssembler extends BaseEmitter {
           int parentId = Globals.kInvalidId}) =>
       code.newNamedLabel(name, type: type, parentId: parentId);
 
+  /// A new anonymous label with a [name], which is only used for debugging
+  /// (`new_anonymous_label()`).
+  Label newAnonymousLabel(String name) =>
+      newNamedLabel(name, type: LabelType.anonymous);
+
+  /// A new external label (`new_external_label()`).
+  Label newExternalLabel(String name) =>
+      newNamedLabel(name, type: LabelType.external);
+
   /// The named label [name] of the label [parentId] (`label_by_name()`), or
   /// [Label.invalid] if there is no such label.
   Label labelByName(String name, [int parentId = Globals.kInvalidId]) {

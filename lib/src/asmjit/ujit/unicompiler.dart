@@ -18,6 +18,7 @@ import '../core/condcode.dart';
 import '../core/environment.dart';
 import '../core/error.dart';
 import '../core/func.dart';
+import '../core/globals.dart' show Globals;
 import '../core/labels.dart';
 import '../core/reg_type.dart';
 import '../core/reg_utils.dart';
@@ -352,8 +353,25 @@ abstract class UniCompilerBase {
   // [Labels]
   // ============================================================================
 
+  /// Creates a new anonymous label (`new_label()`).
   Label newLabel() => cc.newLabel();
 
+  /// Creates a new named label of [type]; a local label belongs to the
+  /// label [parentId] (`new_named_label()`, see
+  /// [BaseBuilder.newNamedLabel]).
+  Label newNamedLabel(String name,
+          {LabelType type = LabelType.global,
+          int parentId = Globals.kInvalidId}) =>
+      cc.newNamedLabel(name, type: type, parentId: parentId);
+
+  /// Creates a new anonymous label with a [name], which is only used for
+  /// debugging (`new_anonymous_label()`).
+  Label newAnonymousLabel(String name) => cc.newAnonymousLabel(name);
+
+  /// Creates a new external label (`new_external_label()`).
+  Label newExternalLabel(String name) => cc.newExternalLabel(name);
+
+  /// Binds [label] to the current position (`bind()`).
   void bind(Label label) => cc.bind(label);
 
   // Implemented by UniCompiler.

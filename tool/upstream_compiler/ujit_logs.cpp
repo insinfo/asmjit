@@ -116,5 +116,47 @@ int main(int argc, char* argv[]) {
         printf("ERROR %u\n", unsigned(err));
     }
   }
+
+  // The label helpers of UniCompiler: a named global label, a local label
+  // of it and an anonymous label with a name (new_named_label(),
+  // new_anonymous_label()), in a loop that sums `count`, `count - 1`, ...
+  {
+    CodeHolder code;
+    StringLogger logger;
+    code.init(env, features);
+    code.set_logger(&logger);
+
+    BackendCompiler cc(&code);
+    UniCompiler uc(&cc, features, CpuHints::kNone);
+    uc.init_vec_width(VecWidth::k128);
+
+    FuncNode* node = uc.add_func(FuncSignature::build<void, void*, uint32_t>());
+    Gp dst_ptr = uc.new_gpz("dst_ptr");
+    Gp count = uc.new_gp32("count");
+    Gp acc = uc.new_gp32("acc");
+    node->set_arg(0, dst_ptr);
+    node->set_arg(1, count);
+
+    Label loop = uc.new_named_label("loop");
+    Label next = uc.new_named_label("next", SIZE_MAX, LabelType::kLocal, loop.id());
+    Label done = uc.new_anonymous_label("done");
+
+    uc.mov(acc, Imm(0));
+    uc.j(done, test_z(count));
+    uc.bind(loop);
+    uc.add(acc, acc, count);
+    uc.j(next);
+    uc.bind(next);
+    uc.j(loop, sub_nz(count, Imm(1)));
+    uc.bind(done);
+    uc.store_u32(mem_ptr(dst_ptr), acc);
+
+    uc.end_func();
+    Error err = cc.finalize();
+
+    printf("=== labels\n%s", logger.data());
+    if (err != Error::kOk)
+      printf("ERROR %u\n", unsigned(err));
+  }
   return 0;
 }

@@ -9,7 +9,6 @@ import '../core/environment.dart';
 import '../core/error.dart';
 import '../core/func.dart';
 import '../core/inst_api.dart';
-import '../core/labels.dart';
 import 'x86_assembler.dart';
 import 'x86_emit_helper.dart';
 import 'x86_emitter.dart';
@@ -26,15 +25,12 @@ class X86Builder extends BaseBuilder
   /// The code holder the builder is attached to.
   final CodeHolder code;
 
-  /// Creates a builder attached to [code] (`Builder(CodeHolder*)`).
-  X86Builder(this.code);
+  /// Creates a builder attached to [code] (`Builder(CodeHolder*)`); its
+  /// labels are the labels of [code].
+  X86Builder(this.code) : super(labelManager: code.labelManager);
 
   @override
   Environment get environment => code.env;
-
-  /// Labels are the labels of [code] (`new_label()`).
-  @override
-  Label newLabel() => code.newLabel();
 
   /// `InstAPI::validate()` of the target architecture (used with
   /// `DiagnosticOptions.kValidateIntermediate`).

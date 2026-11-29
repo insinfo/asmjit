@@ -622,6 +622,37 @@ class BaseBuilder {
     return Label(_labelCounter++);
   }
 
+  /// Creates a new named label of [type] (`BaseBuilder::new_named_label()`);
+  /// a local label belongs to the label [parentId]. An invalid name or
+  /// parent throws [AsmJitException] with the upstream error (the port
+  /// throws where upstream reports the error and returns an invalid label).
+  /// Named labels live in the [labelManager] (upstream's CodeHolder); a
+  /// builder without one returns [Label.invalid], as upstream without a
+  /// CodeHolder.
+  Label newNamedLabel(String name,
+      {LabelType type = LabelType.global, int parentId = Globals.kInvalidId}) {
+    final lm = labelManager;
+    if (lm == null) return Label.invalid;
+    return lm.newNamedLabel(name, type: type, parentId: parentId);
+  }
+
+  /// A new anonymous label with a [name], which is only used for debugging
+  /// (`new_anonymous_label()`).
+  Label newAnonymousLabel(String name) =>
+      newNamedLabel(name, type: LabelType.anonymous);
+
+  /// A new external label (`new_external_label()`).
+  Label newExternalLabel(String name) =>
+      newNamedLabel(name, type: LabelType.external);
+
+  /// The named label [name] of the label [parentId] (`label_by_name()`), or
+  /// [Label.invalid] if there is no such label.
+  Label labelByName(String name, [int parentId = Globals.kInvalidId]) {
+    final id =
+        labelManager?.labelIdByName(name, parentId) ?? Globals.kInvalidId;
+    return id == Globals.kInvalidId ? Label.invalid : Label(id);
+  }
+
   /// The logger (`_logger`), used by the passes (the register allocator
   /// logs its debug output there, see `DiagnosticOptions.kRADebugAll`).
   /// Upstream's builder uses the logger of the CodeHolder it is attached
