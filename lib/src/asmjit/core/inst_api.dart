@@ -113,6 +113,17 @@ class OpRWInfo {
   int writeByteMask = 0;
   int extendByteMask = 0;
 
+  /// The state of a new object.
+  void _init() {
+    opFlags = 0;
+    physId = _kIdBad;
+    rmSize = 0;
+    consecutiveLeadCount = 0;
+    readByteMask = 0;
+    writeByteMask = 0;
+    extendByteMask = 0;
+  }
+
   /// `reset()`.
   void clear() {
     opFlags = 0;
@@ -168,6 +179,22 @@ class InstRWInfo {
   int writeFlags = 0;
   final OpRWInfo extraReg = OpRWInfo();
   final List<OpRWInfo> operands = List.generate(6, (_) => OpRWInfo());
+
+  /// Resets this object to the state of a new one (the register
+  /// allocator's CFG builders query every instruction into one object, as
+  /// upstream's `InstRWInfo` on the stack, instead of allocating one with
+  /// its seven operand infos per instruction).
+  void reset() {
+    instFlags = 0;
+    opCount = 0;
+    rmFeature = '';
+    readFlags = 0;
+    writeFlags = 0;
+    extraReg._init();
+    for (final op in operands) {
+      op._init();
+    }
+  }
 
   bool hasInstFlag(int flag) => (instFlags & flag) != 0;
   OpRWInfo operand(int i) => operands[i];

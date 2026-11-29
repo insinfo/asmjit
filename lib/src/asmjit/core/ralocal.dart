@@ -10,13 +10,9 @@ import 'globals.dart';
 import 'raassignment.dart';
 import 'rapass.dart';
 
+/// The index of the lowest set bit of [v] (not 0).
 int _ctz(int v) {
-  var n = 0;
-  while ((v & 1) == 0) {
-    v >>= 1;
-    n++;
-  }
-  return n;
+  return (v & -v).bitLength - 1;
 }
 
 /// Indexes of the set bits of a register mask, lowest first
@@ -212,7 +208,10 @@ class RALocalAllocator {
       //   - KILL all registers that are not live at `dst`,
       //   - SPILL all registers that are not assigned at `dst`.
       if (!tryMode) {
-        for (final physId in _bits(cur.assigned(group))) {
+        for (var bits1 = (cur.assigned(group)) & 0xFFFFFFFF;
+            bits1 != 0;
+            bits1 &= bits1 - 1) {
+          final physId = _ctz(bits1);
           final workId = cur.physToWorkId(group, physId);
 
           // Must be true as we iterate over assigned registers.
@@ -257,7 +256,10 @@ class RALocalAllocator {
           break;
         }
 
-        for (final physId in _bits(affectedRegs)) {
+        for (var bits2 = affectedRegs & 0xFFFFFFFF;
+            bits2 != 0;
+            bits2 &= bits2 - 1) {
+          final physId = _ctz(bits2);
           final physMask = 1 << physId;
 
           final curWorkId = cur.physToWorkId(group, physId);
@@ -387,7 +389,10 @@ class RALocalAllocator {
       // ------
       //
       //   - Load registers specified by `will_load_regs`.
-      for (final physId in _bits(willLoadRegs)) {
+      for (var bits3 = willLoadRegs & 0xFFFFFFFF;
+          bits3 != 0;
+          bits3 &= bits3 - 1) {
+        final physId = _ctz(bits3);
         if (!cur.isPhysAssigned(group, physId)) {
           final workId = dst.physToWorkId(group, physId);
 
@@ -428,7 +433,8 @@ class RALocalAllocator {
   /// `spill_scratch_gp_regs_before_entry()`.
   AsmJitError spillScratchGpRegsBeforeEntry(int scratchRegs) {
     const group = RegGroup.gp;
-    for (final physId in _bits(scratchRegs)) {
+    for (var bits4 = scratchRegs & 0xFFFFFFFF; bits4 != 0; bits4 &= bits4 - 1) {
+      final physId = _ctz(bits4);
       if (curAssignment.isPhysAssigned(group, physId)) {
         final workId = curAssignment.physToWorkId(group, physId);
         final err = onSpillReg(group, workRegById(workId), workId, physId);
@@ -600,7 +606,10 @@ class RALocalAllocator {
                 group, consecutiveRegs[i]!.workReg.workId);
           }
 
-          for (final regIndex in _bits(lead.useRegMask)) {
+          for (var bits5 = lead.useRegMask & 0xFFFFFFFF;
+              bits5 != 0;
+              bits5 &= bits5 - 1) {
+            final regIndex = _ctz(bits5);
             if ((lead.useRegMask >> regIndex) & 1 != 0) {
               var score = 15;
 
@@ -761,7 +770,10 @@ class RALocalAllocator {
       if (willFree != 0) {
         var allocableRegs = _availableRegs[group] &
             ~(curAssignment.assigned(group) | willFree | willUse | willOut);
-        for (final assignedId in _bits(willFree)) {
+        for (var bits6 = willFree & 0xFFFFFFFF;
+            bits6 != 0;
+            bits6 &= bits6 - 1) {
+          final assignedId = _ctz(bits6);
           if (curAssignment.isPhysAssigned(group, assignedId)) {
             final workId = curAssignment.physToWorkId(group, assignedId);
             final workReg = workRegById(workId);
@@ -947,7 +959,8 @@ class RALocalAllocator {
       // SPILL registers that will be CLOBBERed. Since OUT and KILL were
       // already processed this is used mostly to handle function CALLs.
       if (willOut != 0) {
-        for (final physId in _bits(willOut)) {
+        for (var bits7 = willOut & 0xFFFFFFFF; bits7 != 0; bits7 &= bits7 - 1) {
+          final physId = _ctz(bits7);
           final workId = curAssignment.physToWorkId(group, physId);
           if (workId == kBadWorkId) continue;
 
@@ -965,7 +978,10 @@ class RALocalAllocator {
         final workReg = tiedReg.workReg;
         final srcId = tiedReg.useId;
 
-        for (final dstId in _bits(tiedReg.useRegMask)) {
+        for (var bits8 = tiedReg.useRegMask & 0xFFFFFFFF;
+            bits8 != 0;
+            bits8 &= bits8 - 1) {
+          final dstId = _ctz(bits8);
           if (dstId == srcId) continue;
           final err = _pass.emitMove(workReg, dstId, srcId);
           if (err != AsmJitError.ok) return err;
@@ -983,7 +999,10 @@ class RALocalAllocator {
             cc.preservedRegs(group) & curAssignment.assigned(group);
         if (maybeClobberedRegs != 0) {
           final saveRestoreVecSize = cc.saveRestoreRegSize(group);
-          for (final physId in _bits(maybeClobberedRegs)) {
+          for (var bits9 = maybeClobberedRegs & 0xFFFFFFFF;
+              bits9 != 0;
+              bits9 &= bits9 - 1) {
+            final physId = _ctz(bits9);
             final workId = curAssignment.physToWorkId(group, physId);
             final workReg = workRegById(workId);
             final virtSize = workReg.virtReg.virtSize;
@@ -1023,7 +1042,10 @@ class RALocalAllocator {
             final allocableRegs =
                 _availableRegs[group] & ~(outRegs | avoidRegs);
 
-            for (final regIndex in _bits(lead.outRegMask)) {
+            for (var bits10 = lead.outRegMask & 0xFFFFFFFF;
+                bits10 != 0;
+                bits10 &= bits10 - 1) {
+              final regIndex = _ctz(bits10);
               if ((lead.outRegMask >> regIndex) & 1 != 0) {
                 var score = 15;
 

@@ -60,14 +60,10 @@ class RAStackAllocator {
     return slot;
   }
 
+  /// The index of the lowest set bit of [v] (not 0).
   static int _ctz(int v) {
     if (v & 0xFFFFFFFF == 0) return 32;
-    var n = 0;
-    while ((v & 1) == 0) {
-      v >>= 1;
-      n++;
-    }
-    return n;
+    return (v & -v).bitLength - 1;
   }
 
   /// `calculate_stack_frame()`.

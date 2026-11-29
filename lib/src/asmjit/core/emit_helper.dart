@@ -416,12 +416,8 @@ abstract class BaseEmitHelper {
     return AsmJitError.ok;
   }
 
+  /// The index of the lowest set bit of [v] (not 0).
   static int _ctz(int v) {
-    var n = 0;
-    while ((v & 1) == 0) {
-      v >>= 1;
-      n++;
-    }
-    return n;
+    return (v & -v).bitLength - 1;
   }
 }

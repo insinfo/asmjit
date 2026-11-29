@@ -74,13 +74,9 @@ int _raMemBaseRWFlags(int flags) => _raUseOutFlagsFromRWFlags(
 int _raMemIndexRWFlags(int flags) => _raUseOutFlagsFromRWFlags(
     (flags >> _ctz(OpRWFlags.kMemIndexRW)) & OpRWFlags.kRW);
 
+/// The index of the lowest set bit of [v] (not 0).
 int _ctz(int v) {
-  var n = 0;
-  while ((v & 1) == 0) {
-    v >>= 1;
-    n++;
-  }
-  return n;
+  return (v & -v).bitLength - 1;
 }
 
 /// The rewrite index of the register (or memory base) of operand
@@ -160,10 +156,14 @@ class X86RACFGBuilder extends RACFGBuilderT {
   // x86::RACFGBuilder - OnInst
   // ==========================
 
+  /// The RW information of the instruction being processed (reused, see
+  /// [InstRWInfo.reset]).
+  final InstRWInfo _rwInfo = InstRWInfo();
+
   @override
   int onInstruction(InstNode inst, RAInstBuilder ib) {
     final instId = inst.instId;
-    final rwInfo = InstRWInfo();
+    final rwInfo = _rwInfo..reset();
     var cf = InstControlFlow.kRegular;
 
     if (instId >= 0 && instId < kX86InstDb.length) {

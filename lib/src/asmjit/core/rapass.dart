@@ -33,32 +33,12 @@ export 'rainst.dart';
 export 'rareg.dart';
 export 'rastack.dart';
 
+/// The index of the lowest set bit of [v] (not 0).
 int _ctz(int v) {
-  var n = 0;
-  while ((v & 1) == 0) {
-    v >>= 1;
-    n++;
-  }
-  return n;
+  return (v & -v).bitLength - 1;
 }
 
-int _clz32(int v) {
-  var n = 0;
-  for (var bit = 31; bit >= 0; bit--) {
-    if ((v >> bit) & 1 != 0) break;
-    n++;
-  }
-  return n;
-}
-
-Iterable<int> _bits(int mask) sync* {
-  var m = mask & 0xFFFFFFFF;
-  while (m != 0) {
-    final bit = _ctz(m);
-    m &= m - 1;
-    yield bit;
-  }
-}
+int _clz32(int v) => 32 - (v & 0xFFFFFFFF).bitLength;
 
 /// `RAConsecutiveReg`.
 class _RAConsecutiveReg {
@@ -161,8 +141,8 @@ abstract class BaseRAPass extends CompilerPass {
   final RALiveCount globalLiveMaxCount = RALiveCount();
 
   /// Global live spans per register group.
-  final List<List<RALiveSpans>?> _globalLiveSpans =
-      List<List<RALiveSpans>?>.filled(kNumVirtGroups, null);
+  final List<List<RAPhysLiveSpans>?> _globalLiveSpans =
+      List<List<RAPhysLiveSpans>?>.filled(kNumVirtGroups, null);
 
   /// Temporary stack slot.
   BaseMem? temporaryMem;
@@ -1317,10 +1297,13 @@ abstract class BaseRAPass extends CompilerPass {
       final maxLiveCount = RALiveCount();
 
       // Process LIVE-IN.
-      for (final workIndex in RABits.setBits(block.liveIn)) {
-        final workReg = workRegs[workIndex];
-        curLiveCount[workReg.group]++;
-        workReg.liveSpans.openAt(position, endPosition);
+      final liveIn = block.liveIn;
+      for (var w = 0; w < liveIn.length; w++) {
+        for (var word = liveIn[w]; word != 0; word &= word - 1) {
+          final workReg = workRegs[(w << 5) + _ctz(word)];
+          curLiveCount[workReg.group]++;
+          workReg.liveSpans.openAt(position, endPosition);
+        }
       }
 
       for (;;) {
@@ -1502,10 +1485,10 @@ abstract class BaseRAPass extends CompilerPass {
   AsmJitError initGlobalLiveSpans() {
     for (final group in raVirtGroups) {
       final physCount = physRegCount.get(group);
-      List<RALiveSpans>? liveSpans;
+      List<RAPhysLiveSpans>? liveSpans;
 
       if (physCount != 0) {
-        liveSpans = List.generate(physCount, (_) => RALiveSpans());
+        liveSpans = List.generate(physCount, (_) => RAPhysLiveSpans());
       }
 
       _globalLiveSpans[group.index] = liveSpans;
@@ -1529,7 +1512,7 @@ abstract class BaseRAPass extends CompilerPass {
     final physCount = physRegCount.get(group);
 
     final consecutiveRegs = <_RAConsecutiveReg>[];
-    final tmpSpans = RALiveSpans();
+    final tmpSpans = RAPhysLiveSpans();
 
     final workRegs = [...workRegsOf(group)];
     supportSort<RAWorkReg>(
@@ -1749,13 +1732,13 @@ abstract class BaseRAPass extends CompilerPass {
   }
 
   /// `RAPass_dump_spans()`.
-  static void _dumpSpans(StringBuffer sb, int index, RALiveSpans liveSpans) {
+  static void _dumpSpans(
+      StringBuffer sb, int index, RAPhysLiveSpans liveSpans) {
     sb.write('  ${index.toString().padLeft(2, '0')}: ');
 
     for (var i = 0; i < liveSpans.size; i++) {
-      final liveSpan = liveSpans.data[i];
       if (i != 0) sb.write(', ');
-      sb.write('[${liveSpan.a}:${liveSpan.b}]');
+      sb.write('[${liveSpans.a(i)}:${liveSpans.b(i)}]');
     }
 
     sb.write('\n');
@@ -2146,14 +2129,18 @@ abstract class BaseRAPass extends CompilerPass {
 
     // It's possible that `from_block` has LIVE-OUT regs that `block` doesn't
     // have in LIVE-IN, these have to be unassigned.
-    for (final workId in RABits.setBitsAndNot(liveOut, liveIn)) {
-      final workReg = workRegById(workId);
+    for (var w = 0; w < liveOut.length; w++) {
+      for (var word = liveOut[w] & ~liveIn[w]; word != 0; word &= word - 1) {
+        final workId = (w << 5) + _ctz(word);
+        final workReg = workRegById(workId);
 
-      final group = workReg.group;
-      final physId = fromAssignment.workToPhysId(group, workId);
+        final group = workReg.group;
+        final physId = fromAssignment.workToPhysId(group, workId);
 
-      if (physId != RAAssignment.kPhysNone) {
-        physToWorkMap.unassign(group, physId, physRegIndex.get(group) + physId);
+        if (physId != RAAssignment.kPhysNone) {
+          physToWorkMap.unassign(
+              group, physId, physRegIndex.get(group) + physId);
+        }
       }
     }
 
@@ -2191,7 +2178,10 @@ abstract class BaseRAPass extends CompilerPass {
           sharedAssigned[group.index] |= entryPhysToWorkMap.assigned[group];
 
           final physBaseIndex = physRegIndex.get(group);
-          for (final physId in _bits(entryPhysToWorkMap.assigned[group])) {
+          for (var bits1 = (entryPhysToWorkMap.assigned[group]) & 0xFFFFFFFF;
+              bits1 != 0;
+              bits1 &= bits1 - 1) {
+            final physId = _ctz(bits1);
             final workId = entryPhysToWorkMap.workIds[physBaseIndex + physId];
 
             // Should not happen as a register that only lives in a single
@@ -2209,8 +2199,11 @@ abstract class BaseRAPass extends CompilerPass {
 
     for (final group in raVirtGroups) {
       final physBaseIndex = physRegIndex.get(group);
-      for (final physId
-          in _bits(availableRegs[group] & ~sharedAssigned[group.index])) {
+      for (var bits2 = (availableRegs[group] & ~sharedAssigned[group.index]) &
+              0xFFFFFFFF;
+          bits2 != 0;
+          bits2 &= bits2 - 1) {
+        final physId = _ctz(bits2);
         if ((physToWorkMap.assigned[group] >> physId) & 1 != 0) {
           physToWorkMap.unassign(group, physId, physBaseIndex + physId);
         }
@@ -2228,7 +2221,10 @@ abstract class BaseRAPass extends CompilerPass {
       if (!strategy[group.index].isComplex) continue;
 
       final physBaseIndex = physRegIndex.get(group);
-      for (final physId in _bits(physToWorkMap.assigned[group])) {
+      for (var bits3 = (physToWorkMap.assigned[group]) & 0xFFFFFFFF;
+          bits3 != 0;
+          bits3 &= bits3 - 1) {
+        final physId = _ctz(bits3);
         final workId = physToWorkMap.workIds[physBaseIndex + physId];
         final workReg = workRegById(workId);
         workReg.addAllocatedMask(1 << physId);

@@ -132,9 +132,13 @@ class A64RACFGBuilder extends RACFGBuilderT {
 
   void _emit(int instId, List<Operand> ops) => cc.inst(instId, ops);
 
+  /// The RW information of the instruction being processed (reused, see
+  /// [InstRWInfo.reset]).
+  final InstRWInfo _rwInfo = InstRWInfo();
+
   @override
   int onInstruction(InstNode inst, RAInstBuilder ib) {
-    final rwInfo = InstRWInfo();
+    final rwInfo = _rwInfo..reset();
     var controlType = InstControlFlow.kRegular;
 
     final instId = inst.instId;

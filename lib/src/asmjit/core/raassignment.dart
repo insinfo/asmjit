@@ -7,6 +7,21 @@ import 'operand.dart';
 import 'radefs.dart';
 import 'rareg.dart';
 
+/// Bytes of `Reg::kIdBad` (0xFF) copied by [_fillPhysNone].
+Uint8List _physNoneBytes = Uint8List(0);
+
+/// `memset(physIds, 0xFF, count)`: typed-data `setRange` from a buffer of
+/// 0xFF bytes is a memory copy, while a loop stores byte by byte (the work
+/// to physical map is reset at every block switch and has one byte per
+/// work register).
+void _fillPhysNone(Uint8List physIds, int count) {
+  if (_physNoneBytes.length < count) {
+    _physNoneBytes = Uint8List(count + (count >> 1))
+      ..fillRange(0, count + (count >> 1), 0xFF);
+  }
+  physIds.setRange(0, count, _physNoneBytes);
+}
+
 /// `RAAssignment::Layout`.
 class RAAssignmentLayout {
   final RARegIndex physIndex = RARegIndex();
@@ -66,11 +81,7 @@ class WorkToPhysMap {
 
   WorkToPhysMap(int count) : physIds = Uint8List(count);
 
-  void reset(int count) {
-    for (var i = 0; i < count; i++) {
-      physIds[i] = RAAssignment.kPhysNone;
-    }
-  }
+  void reset(int count) => _fillPhysNone(physIds, count);
 
   void copyFrom(WorkToPhysMap other) => physIds.setAll(0, other.physIds);
 }
@@ -250,9 +261,7 @@ class RAAssignment {
 
   void assignWorkIdsFromPhysIds() {
     final w2p = _workToPhysMap!;
-    for (var i = 0; i < layout.workCount; i++) {
-      w2p.physIds[i] = kRegIdBad;
-    }
+    _fillPhysNone(w2p.physIds, layout.workCount);
     final map = _physToWorkMap!;
     for (final group in raVirtGroups) {
       final physBaseIndex = layout.physIndex.get(group);
@@ -308,13 +317,9 @@ class RAAssignment {
         _physToWorkMap!.dirty == other._physToWorkMap!.dirty;
   }
 
+  /// The index of the lowest set bit of [v] (not 0).
   static int _ctz(int v) {
-    var n = 0;
-    while ((v & 1) == 0) {
-      v >>= 1;
-      n++;
-    }
-    return n;
+    return (v & -v).bitLength - 1;
   }
 }
 

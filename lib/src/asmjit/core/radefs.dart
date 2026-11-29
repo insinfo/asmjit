@@ -348,10 +348,12 @@ class RALiveSpans {
   /// first overlap. The bin packing tries every work register against the
   /// spans of every physical register, so the port first looks for an
   /// overlap (most tries fail; [intersectsSpans] is the same walk) and only
-  /// merges, with upstream's loop, when there is none, sharing the span
-  /// objects (they are not modified after the liveness analysis): a new list
-  /// of copies per try made the large functions of asmjit_bench_regalloc
-  /// several times slower. The result is the same.
+  /// merges when there is none, sharing the span objects (they are not
+  /// modified after the liveness analysis): a new list of copies per try
+  /// made the large functions of asmjit_bench_regalloc several times
+  /// slower. The merge is upstream's loop, except that the runs of spans
+  /// that come from one side are found by [_skipEndingBy] and copied with
+  /// `setRange`. The result is the same.
   bool nonOverlappingUnionOf(RALiveSpans x, RALiveSpans y) {
     if (intersectsSpans(x, y)) return false;
 
@@ -367,31 +369,62 @@ class RALiveSpans {
 
     if (xi != xEnd && yi != yEnd) {
       var xa = xs[xi].a;
-      outer:
       for (;;) {
-        while (ys[yi].b <= xa) {
-          dst[n++] = ys[yi];
-          if (++yi == yEnd) break outer;
-        }
-        final ya = ys[yi].a;
-        while (xs[xi].b <= ya) {
-          dst[n++] = xs[xi];
-          if (++xi == xEnd) break outer;
-        }
+        // while (y_span->b <= x_span->a) *dst++ = *y_span++;
+        var j = _skipEndingBy(ys, yi, xa);
+        dst.setRange(n, n + j - yi, ys, yi);
+        n += j - yi;
+        yi = j;
+        if (yi == yEnd) break;
+
+        // while (x_span->b <= y_span->a) *dst++ = *x_span++;
+        j = _skipEndingBy(xs, xi, ys[yi].a);
+        dst.setRange(n, n + j - xi, xs, xi);
+        n += j - xi;
+        xi = j;
+        if (xi == xEnd) break;
+
         // We know that `x_span->b > y_span->a` and, as the spans do not
         // overlap, `y_span->b <= x_span->a`.
         xa = xs[xi].a;
       }
     }
 
-    while (xi != xEnd) {
-      dst[n++] = xs[xi++];
-    }
-    while (yi != yEnd) {
-      dst[n++] = ys[yi++];
-    }
+    dst.setRange(n, n + xEnd - xi, xs, xi);
+    n += xEnd - xi;
+    dst.setRange(n, n + yEnd - yi, ys, yi);
     data = dst;
     return true;
+  }
+
+  /// The index of the first span of [spans] at or after [from] whose end
+  /// is after [pos] (`spans.length` if none): upstream's `while (span->b <=
+  /// pos) span++` loops, as a galloping search (the spans are sorted and do
+  /// not overlap, so their ends increase). The spans of a physical register
+  /// grow with every work register the bin packing gives it, and a work
+  /// register lives in a few of them: a linear walk made the bin packing of
+  /// large functions quadratic.
+  static int _skipEndingBy(List<RALiveSpan> spans, int from, int pos) {
+    final end = spans.length;
+    if (from == end || spans[from].b > pos) return from;
+    // spans[lo].b <= pos; find hi with spans[hi].b > pos (or hi == end).
+    var lo = from, step = 1, hi = from + 1;
+    while (hi < end && spans[hi].b <= pos) {
+      lo = hi;
+      step <<= 1;
+      hi = lo + step;
+    }
+    if (hi > end) hi = end;
+    // Invariant: spans[lo].b <= pos, and hi == end or spans[hi].b > pos.
+    while (hi - lo > 1) {
+      final mid = (lo + hi) >> 1;
+      if (spans[mid].b <= pos) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return hi;
   }
 
   static bool intersectsSpans(RALiveSpans x, RALiveSpans y) {
@@ -403,18 +436,137 @@ class RALiveSpans {
 
     var xa = xs[xi].a;
     for (;;) {
-      while (ys[yi].b <= xa) {
-        if (++yi == yEnd) return false;
-      }
-      final ya = ys[yi].a;
-      while (xs[xi].b <= ya) {
-        if (++xi == xEnd) return false;
-      }
+      // while (y_span->b <= x_span->a) y_span++;
+      yi = _skipEndingBy(ys, yi, xa);
+      if (yi == yEnd) return false;
+      // while (x_span->b <= y_span->a) x_span++;
+      xi = _skipEndingBy(xs, xi, ys[yi].a);
+      if (xi == xEnd) return false;
       // We know that `x_span->b > y_span->a`, so check if
       // `y_span->b > x_span->a`.
       xa = xs[xi].a;
       if (ys[yi].b > xa) return true;
     }
+  }
+}
+
+/// The live spans of a physical register in the bin packing
+/// (`_global_live_spans` of `BaseRAPass`, which upstream keeps as
+/// `RALiveSpans`): the ends of the spans in two typed arrays, so that the
+/// merge of a work register's spans ([nonOverlappingUnionOf], upstream's
+/// `RALiveSpans::non_overlapping_union_of()` into the reused `tmp_spans`)
+/// copies the runs of this register's spans as blocks into a reused buffer.
+/// The list of a physical register grows with every work register the bin
+/// packing gives it and is merged again for the next one, which made the
+/// bin packing of large functions quadratic with a list of span objects.
+/// The spans, and so the allocation, are the same as upstream's.
+class RAPhysLiveSpans {
+  Uint32List _a = Uint32List(0);
+  Uint32List _b = Uint32List(0);
+  int _size = 0;
+
+  bool get isEmpty => _size == 0;
+  int get size => _size;
+
+  /// The start and the end of the span [index].
+  NodePosition a(int index) => _a[index];
+  NodePosition b(int index) => _b[index];
+
+  void swap(RAPhysLiveSpans other) {
+    final a = _a, b = _b, size = _size;
+    _a = other._a;
+    _b = other._b;
+    _size = other._size;
+    other._a = a;
+    other._b = b;
+    other._size = size;
+  }
+
+  /// The index of the first span at or after [from] whose end is after
+  /// [pos] ([size] if none), as `RALiveSpans._skipEndingBy`.
+  int _skipEndingBy(int from, NodePosition pos) {
+    final bs = _b, end = _size;
+    if (from == end || bs[from] > pos) return from;
+    var lo = from, step = 1, hi = from + 1;
+    while (hi < end && bs[hi] <= pos) {
+      lo = hi;
+      step <<= 1;
+      hi = lo + step;
+    }
+    if (hi > end) hi = end;
+    while (hi - lo > 1) {
+      final mid = (lo + hi) >> 1;
+      if (bs[mid] <= pos) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return hi;
+  }
+
+  /// Whether a span of [y] overlaps a span of this register
+  /// (`RALiveSpans::intersects()`).
+  bool intersects(RALiveSpans y) {
+    final ys = y.data;
+    final xEnd = _size, yEnd = ys.length;
+    var xi = 0, yi = 0;
+    if (xi == xEnd || yi == yEnd) return false;
+
+    var xa = _a[xi];
+    for (;;) {
+      // while (y_span->b <= x_span->a) y_span++;
+      yi = RALiveSpans._skipEndingBy(ys, yi, xa);
+      if (yi == yEnd) return false;
+      // while (x_span->b <= y_span->a) x_span++;
+      xi = _skipEndingBy(xi, ys[yi].a);
+      if (xi == xEnd) return false;
+      // We know that `x_span->b > y_span->a`, so check if
+      // `y_span->b > x_span->a`.
+      xa = _a[xi];
+      if (ys[yi].b > xa) return true;
+    }
+  }
+
+  void _reserve(int n) {
+    if (_a.length >= n) return;
+    final capacity = n < 16 ? 16 : n + (n >> 1);
+    _a = Uint32List(capacity)..setRange(0, _size, _a);
+    _b = Uint32List(capacity)..setRange(0, _size, _b);
+  }
+
+  /// `non_overlapping_union_of()`: this becomes the union of [x] and [y],
+  /// or false (`Error::kByPass`) when they overlap (this is then
+  /// unchanged).
+  bool nonOverlappingUnionOf(RAPhysLiveSpans x, RALiveSpans y) {
+    if (x.intersects(y)) return false;
+
+    final ys = y.data;
+    final xEnd = x._size, yEnd = ys.length;
+    _size = 0;
+    _reserve(xEnd + yEnd);
+    final xa = x._a, xb = x._b, da = _a, db = _b;
+    var xi = 0, yi = 0, n = 0;
+
+    void copyX(int to) {
+      da.setRange(n, n + to - xi, xa, xi);
+      db.setRange(n, n + to - xi, xb, xi);
+      n += to - xi;
+      xi = to;
+    }
+
+    while (yi != yEnd) {
+      final span = ys[yi++];
+      // The spans of `x` that end before `span` starts; as nothing
+      // overlaps, the next one starts after `span` ends.
+      copyX(x._skipEndingBy(xi, span.a));
+      da[n] = span.a;
+      db[n] = span.b;
+      n++;
+    }
+    copyX(xEnd);
+    _size = n;
+    return true;
   }
 }
 

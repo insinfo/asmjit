@@ -948,7 +948,18 @@ abstract class SerializerContext {
 
 /// Serialize a node list to a context.
 void serializeNodes(NodeList nodes, SerializerContext ctx) {
-  for (final node in nodes.nodes) {
+  // The nodes of [nodes] (as [NodeList.nodes], walked without its iterator).
+  final BaseNode? first, last;
+  if (nodes is NodeRange) {
+    first = nodes.rangeFirst;
+    last = nodes.rangeLast;
+  } else {
+    first = nodes.first;
+    last = null;
+  }
+  for (var node = first;
+      node != null;
+      node = identical(node, last) ? null : node.next) {
     ctx.onInlineComment(node.comment);
     switch (node.nodeType) {
       case NodeType.label:
