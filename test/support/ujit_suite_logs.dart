@@ -135,6 +135,12 @@ String ujitSuiteRunCase(JitContext ctx, VecWidth vw, String group,
   return ctx.loggerContent();
 }
 
+/// The addresses of the constant tables in this process: on a 32-bit host
+/// they are below 2^32, so they are replaced by value as well.
+final Set<String> _tableAddresses = {
+  for (final t in [VecConstTable.x86, VecConstTable.a64]) '${t.address}',
+};
+
 /// The normalization of the logs: no comments (upstream annotates the code
 /// with kRAAnnotate, the port doesn't), no trailing spaces, absolute
 /// addresses (the constant table) as `<addr>`.
@@ -144,9 +150,11 @@ String ujitSuiteNormalize(String log) {
     final c = line.indexOf(';');
     if (c >= 0) line = line.substring(0, c);
     line = line.trimRight();
-    line = line.replaceAllMapped(RegExp(r'\b[0-9]{10,}\b'), (m) {
+    line = line.replaceAllMapped(RegExp(r'\b[0-9]{6,}\b'), (m) {
       final v = BigInt.parse(m.group(0)!);
-      return v >= BigInt.one << 32 ? '<addr>' : m.group(0)!;
+      return v >= BigInt.one << 32 || _tableAddresses.contains(m.group(0))
+          ? '<addr>'
+          : m.group(0)!;
     });
     if (line.isEmpty) continue;
     out.writeln(line);
