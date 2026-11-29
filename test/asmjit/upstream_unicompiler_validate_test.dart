@@ -12,28 +12,32 @@ import 'package:test/test.dart';
 
 import '../support/upstream_unicompiler_suite.dart';
 
-/// Every feature named by the profiles of `test_x86_ops()` that
-/// [CpuFeatures] models.
-final CpuFeatures _allProfileFeatures = featuresFromSet({
-  'CMOV', 'FPU', 'SSE', 'SSE2', 'SSE3', 'SSSE3', 'SSE4_1', 'SSE4_2', //
-  'ADX', 'BMI', 'BMI2', 'LZCNT', 'POPCNT', 'PCLMULQDQ', 'AVX', 'AVX2',
-  'F16C', 'FMA', 'VAES', 'VPCLMULQDQ', 'AVX512_F', 'AVX512_BW', 'AVX512_DQ',
-  'AVX512_CD', 'AVX512_VL', 'AVX512_VNNI', 'X64',
-});
+/// Every feature named by the profiles 0..13 of `test_x86_ops()` (the union
+/// of the profiles filtered by a host that has every x86 feature).
+final CpuFeatures _allProfileFeatures = () {
+  final every = CpuFeatures();
+  for (var id = 0; id <= X86Feature.kMaxValue; id++) {
+    every.add(id);
+  }
+  final union = CpuFeatures();
+  for (final profile in x86SimdProfiles(every)) {
+    if (profile.index <= 13) union.addAll(profile.features.ids.toList());
+  }
+  return union;
+}();
 
 void main() {
   for (final profile in x86SimdProfiles(_allProfileFeatures)) {
-    final f = profile.filtered;
     group('x86-64 #${profile.index} [${profile.name}] (compiled only)', () {
       group('128-bit', () {
         defineSimdOps(profile.features, VecWidth.k128, execute: false);
       });
-      if (f.contains('AVX2')) {
+      if (profile.features.has(X86Feature.kAVX2)) {
         group('256-bit', () {
           defineSimdOps(profile.features, VecWidth.k256, execute: false);
         });
       }
-      if (f.contains('AVX512_F')) {
+      if (profile.features.has(X86Feature.kAVX512_F)) {
         group('512-bit', () {
           defineSimdOps(profile.features, VecWidth.k512, execute: false);
         });
