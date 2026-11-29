@@ -57,9 +57,6 @@ Map<UniOpVM, List<int> Function(List<int> m)> _loads() {
     UniOpVM.load64U64: (m) => [...m.sublist(0, 8), ..._zeros(8)],
     UniOpVM.load64F32: (m) => [...m.sublist(0, 8), ..._zeros(8)],
     UniOpVM.load64F64: (m) => [...m.sublist(0, 8), ..._zeros(8)],
-    UniOpVM.loadDup16: (m) => [for (var i = 0; i < 8; i++) ...m.sublist(0, 2)],
-    UniOpVM.loadDup32: (m) => [for (var i = 0; i < 4; i++) ...m.sublist(0, 4)],
-    UniOpVM.loadDup64: (m) => [for (var i = 0; i < 2; i++) ...m.sublist(0, 8)],
     UniOpVM.loadCvt16U8ToU64: (m) => _widen(m, 1, 8, false, 2),
     UniOpVM.loadCvtNU8ToU64: (m) => _widen(m, 1, 8, false, 2),
   };

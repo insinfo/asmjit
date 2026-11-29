@@ -33,7 +33,6 @@ Future<void> _runWorker(int id, int iterations, {bool dumpOnce = false}) async {
 
     final cc = UniCompiler.auto(
       code: code,
-      ctRef: const VecConstTableRef(null, VecConstTable.kSize),
     );
 
     cc.addFunc(

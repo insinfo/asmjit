@@ -63,7 +63,7 @@ void main() {
     ];
     final out = _materialize(consts);
     for (int i = 0; i < consts.length; i++) {
-      expect(out.sublist(i * 16, i * 16 + 16), consts[i].data.sublist(0, 16),
+      expect(out.sublist(i * 16, i * 16 + 16), consts[i].lane,
           reason: 'constant #$i');
     }
   }, skip: skipUnlessJitHost);

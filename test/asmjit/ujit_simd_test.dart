@@ -31,9 +31,9 @@ void main() {
       final v64 = cc.newXmm("v64");
       final mem = X86Mem.abs(0x1000, size: 8); // Dummy address
 
-      cc.emitVM(UniOpVM.loadDup16, v16, mem); // pinsrw+pshuflw+punpcklqdq
-      cc.emitVM(UniOpVM.loadDup32, v32, mem); // movd+pshufd
-      cc.emitVM(UniOpVM.loadDup64, v64, mem); // movq+punpcklqdq
+      cc.vBroadcastU16(v16, mem);
+      cc.vBroadcastU32(v32, mem);
+      cc.vBroadcastU64(v64, mem);
 
       cc.ret();
       cc.endFunc();

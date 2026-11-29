@@ -425,6 +425,20 @@ const List<X86UniOpVInfo> kX86OpcodeInfo3v = [
       0, 0, 0x00, 4, 0, 0, 0), // swizzlevU8
 ];
 
+/// The X86-only entries of `opcode_info_3v` that follow kSwizzlev_U8
+/// upstream (kPermuteU8..kPermuteU64); the shared Dart enum places them after
+/// the AArch64-only operations ([UniOpVVV.permuteU8]..).
+const List<X86UniOpVInfo> kX86OpcodeInfo3vPermute = [
+  _V(-1, 0, SSEExt.kIntrin, X86InstId.kVpermb, AVXExt.kAVX512_VBMI, 0, 0, 0, 0,
+      0x00, 4, 0, 0, 0), // permuteU8
+  _V(-1, 0, SSEExt.kIntrin, X86InstId.kVpermw, AVXExt.kAVX512, 0, 0, 0, 0, 0x00,
+      4, 1, 0, 0), // permuteU16
+  _V(-1, 0, SSEExt.kIntrin, X86InstId.kVpermd, AVXExt.kAVX512, 0, 0, 0, 0, 0x00,
+      4, 2, 0, 0), // permuteU32
+  _V(-1, 0, SSEExt.kIntrin, X86InstId.kVpermq, AVXExt.kAVX512, 0, 0, 0, 0, 0x00,
+      4, 3, 0, 0), // permuteU64
+];
+
 /// `opcode_info_2vs`: one entry per [UniOpVR] value.
 const List<X86UniOpVInfo> kX86OpcodeInfo2vs = [
   _V(-1, 0, SSEExt.kIntrin, -1, AVXExt.kIntrin, 0, 0, 0, 0, 0x00, 4, 0, 0,

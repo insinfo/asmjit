@@ -20,7 +20,6 @@ void main() {
     final calleeCode = CodeHolder(env: rt.environment);
     final calleeCc = UniCompiler.auto(
       code: calleeCode,
-      ctRef: const VecConstTableRef(null, VecConstTable.kSize),
     );
     calleeCc.initVecWidth(VecWidth.k128);
     calleeCc

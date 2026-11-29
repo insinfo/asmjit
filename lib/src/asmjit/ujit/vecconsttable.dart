@@ -1,200 +1,269 @@
 /// Vector Constants Table
 ///
-/// Ported from asmjit/ujit/vecconsttable.h
+/// Ported from asmjit/ujit/vecconsttable.h and vecconsttable.cpp.
+library;
 
+import 'dart:ffi';
 import 'dart:typed_data';
-import 'dart:ffi'; // For Pointer, Uint8
-import 'package:ffi/ffi.dart'; // For calloc
 
-/// A vector constant.
+import 'package:ffi/ffi.dart';
+
+/// A field of [VecConstTable] (`VecConstNative<T>` or `VecConst128<T>` of
+/// upstream).
 ///
-/// Represents data that can be embedded into the instruction stream or constant pool.
+/// Upstream identifies a constant by its address inside the table; the port
+/// identifies it by this descriptor, and [VecConstTable.offsetOf] gives its
+/// place in a table.
 class VecConst {
-  final int width; // Width in bytes (16 for 128-bit, 32 for 256-bit)
-  final Uint8List data;
+  /// The name of the field in upstream's `VecConstTable`.
+  final String name;
 
-  const VecConst(this.width, this.data);
+  /// The first 16 bytes of the constant (a 128-bit lane, little endian).
+  final Uint8List lane;
 
-  // Helper to create 128-bit constant from 64-bit values (repeated 2 times)
-  factory VecConst.u64x2(int v0, int v1) {
-    final data = ByteData(16);
-    data.setUint64(0, v0, Endian.little);
-    data.setUint64(8, v1, Endian.little);
-    return VecConst(16, data.buffer.asUint8List());
+  /// Whether the constant is `VecConstNative` (32 bytes on x86, 16 bytes on
+  /// AArch64: the 128-bit lane repeated); otherwise it is `VecConst128`.
+  final bool native;
+
+  VecConst._(this.name, this.lane, this.native);
+
+  /// `make_const<VecConstNative<uint64_t>>(v)`: [v] in every 64-bit element.
+  factory VecConst.native64(String name, int v) {
+    final d = ByteData(16)
+      ..setUint64(0, v, Endian.little)
+      ..setUint64(8, v, Endian.little);
+    return VecConst._(name, d.buffer.asUint8List(), true);
   }
 
-  // Repeated value
-  factory VecConst.splat64(int v) {
-    // For 256-bit (32 bytes)
-    final data = ByteData(32);
-    for (int i = 0; i < 4; i++) {
-      data.setUint64(i * 8, v, Endian.little);
-    }
-    // Defaulting to 256 for "Native" on x86/64
-    return VecConst(32, data.buffer.asUint8List());
+  /// `make_const<VecConstNative<uint32_t|float>>(v)`: the 32-bit pattern [v]
+  /// in every 32-bit element.
+  factory VecConst.native32(String name, int v) =>
+      VecConst.native64(name, (v << 32) | (v & 0xFFFFFFFF));
+
+  /// `make_const<VecConst128<uint64_t>>(h, l)`.
+  factory VecConst.v128x64(String name, int h, int l) {
+    final d = ByteData(16)
+      ..setUint64(0, l, Endian.little)
+      ..setUint64(8, h, Endian.little);
+    return VecConst._(name, d.buffer.asUint8List(), false);
   }
 
-  factory VecConst.splat64_128(int v) {
-    final data = ByteData(16);
-    data.setUint64(0, v, Endian.little);
-    data.setUint64(8, v, Endian.little);
-    return VecConst(16, data.buffer.asUint8List());
-  }
+  /// The size of the constant in a table whose native width is
+  /// [nativeWidth] bytes.
+  int sizeIn(int nativeWidth) => native ? nativeWidth : 16;
 
-  /// Constants are compared by content, so a constant built at emit time
-  /// (e.g. a TBL predicate) is shared like upstream's `simd_const_16b()`.
-  @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) return true;
-    if (other is! VecConst || other.width != width) return false;
-    for (var i = 0; i < data.length; i++) {
-      if (data[i] != other.data[i]) return false;
+  /// The bytes of the constant in a table whose native width is
+  /// [nativeWidth] bytes.
+  Uint8List bytesIn(int nativeWidth) {
+    final n = sizeIn(nativeWidth);
+    final out = Uint8List(n);
+    for (var i = 0; i < n; i += 16) {
+      out.setRange(i, i + 16, lane);
     }
-    return true;
-  }
-
-  @override
-  int get hashCode => Object.hash(width, Object.hashAll(data));
-}
-
-/// A table of common vector constants.
-class VecConstTable {
-  /// Room for 32 constants of 32 bytes. The 21 constants below take 672
-  /// bytes; with 512 the table overflowed once enough of them had been used
-  /// in one isolate (upstream's UniCompiler test suite reaches that).
-  static const int kSize = 1024;
-  static Pointer<Uint8>? _memory;
-  static int _alignedAddress = 0;
-
-  static final Map<VecConst, int> _offsets = {};
-
-  // Standard constants
-  static final VecConst p_0000000000000000 = _register(VecConst.splat64(0));
-  static final VecConst p_FFFFFFFFFFFFFFFF = _register(VecConst.splat64(-1));
-
-  // Sign bits of 8/16-bit elements and integer helpers.
-  static final VecConst p_8080808080808080 =
-      _register(VecConst.splat64(0x8080808080808080));
-  static final VecConst p_8000800080008000 =
-      _register(VecConst.splat64(0x8000800080008000));
-  static final VecConst p_0000800000008000 =
-      _register(VecConst.splat64(0x0000800000008000));
-  static final VecConst p_0F0F0F0F0F0F0F0F =
-      _register(VecConst.splat64(0x0F0F0F0F0F0F0F0F));
-  static final VecConst p_1010101010101010 =
-      _register(VecConst.splat64(0x1010101010101010));
-  static final VecConst p_0100010001000100 =
-      _register(VecConst.splat64(0x0100010001000100));
-
-  // Sign bit of the scalar (lane 0) f32 / f64 only.
-  static final VecConst sign32_scalar =
-      _register(VecConst.u64x2(0x0000000080000000, 0));
-  static final VecConst sign64_scalar =
-      _register(VecConst.u64x2(0x8000000000000000, 0));
-
-  // Float32 Neg/Abs
-  static final VecConst p_8000000080000000 =
-      _register(VecConst.splat64(0x8000000080000000));
-  static final VecConst p_7FFFFFFF7FFFFFFF =
-      _register(VecConst.splat64(0x7FFFFFFF7FFFFFFF));
-
-  // Float64 Neg/Abs
-  static final VecConst p_8000000000000000 =
-      _register(VecConst.splat64(0x8000000000000000));
-  static final VecConst p_7FFFFFFFFFFFFFFF =
-      _register(VecConst.splat64(0x7FFFFFFFFFFFFFFF));
-  static final VecConst p_FFFFFFFF00000000 =
-      _register(VecConst.splat64(0xFFFFFFFF00000000));
-
-  // 1.0 and the rounding magic numbers (2^23 / 2^52): adding and
-  // subtracting them rounds to an integer in the current rounding mode.
-  static final VecConst f32_1 = _register(VecConst.splat64(0x3F8000003F800000));
-  static final VecConst f32_round_magic =
-      _register(VecConst.splat64(0x4B0000004B000000));
-  static final VecConst f64_1 = _register(VecConst.splat64(0x3FF0000000000000));
-  static final VecConst f64_round_magic =
-      _register(VecConst.splat64(0x4330000000000000));
-
-  // 0.5 minus one ulp: floor(x + this) rounds halves up without rounding
-  // values just below .5 up (used by roundHalfUp).
-  static final VecConst f32_0_5_minus_1ulp =
-      _register(VecConst.splat64(0x3EFFFFFF3EFFFFFF));
-  static final VecConst f64_0_5_minus_1ulp =
-      _register(VecConst.splat64(0x3FDFFFFFFFFFFFFF));
-
-  static int _currentOffset = 0;
-
-  static VecConst _register(VecConst vc) {
-    if (_currentOffset + vc.width > kSize) {
-      throw StateError('VecConstTable overflow');
-    }
-    _offsets[vc] = _currentOffset;
-    // Constants are registered lazily (static finals); keep an already
-    // materialized global table in sync.
-    if (_memory != null) {
-      Pointer<Uint8>.fromAddress(_alignedAddress)
-          .asTypedList(kSize)
-          .setRange(_currentOffset, _currentOffset + vc.width, vc.data);
-    }
-    _currentOffset += vc.width;
-    // Align next to 32 bytes to be safe/perf friendly
-    if (_currentOffset % 32 != 0) {
-      _currentOffset = (_currentOffset + 31) & ~31;
-    }
-    return vc;
-  }
-
-  /// Returns the offset of the constant in the table.
-  static int getOffset(VecConst c) {
-    if (!_offsets.containsKey(c)) {
-      // Ideally we should support ad-hoc registration, but for now specific constants only
-      throw ArgumentError('VecConst not registered in table');
-    }
-    return _offsets[c]!;
-  }
-
-  /// Contents of the table (every constant registered so far at its offset),
-  /// padded to [kSize]; embedded by UniCompiler as a function-local table.
-  static Uint8List image() {
-    final out = Uint8List(kSize);
-    _offsets.forEach(
-        (vc, offset) => out.setRange(offset, offset + vc.width, vc.data));
     return out;
   }
 
-  /// Returns the base address of the table (aligned).
-  /// Initializes memory on first call.
-  static int getAddress() {
-    if (_memory == null) {
-      // Allocate with padding for alignment (64 bytes alignment)
-      final totalSize = kSize + 64;
-      _memory = calloc.allocate<Uint8>(totalSize);
+  /// The first two 64-bit elements (`u0`, `u1` of `_new_vec_const()`).
+  int get u0 => ByteData.sublistView(lane).getUint64(0, Endian.little);
+  int get u1 => ByteData.sublistView(lane).getUint64(8, Endian.little);
 
-      int addr = _memory!.address;
-      // Align to 64 bytes
-      _alignedAddress = (addr + 63) & ~63;
+  @override
+  String toString() => 'VecConst($name)';
+}
 
-      // Populate
-      final view =
-          Pointer<Uint8>.fromAddress(_alignedAddress).asTypedList(kSize);
-      // We can't use view.setRange efficiently strictly with typed_data without copy
-      // But we can iterate.
+/// The table of vector constants used by UniCompiler (`VecConstTable`).
+///
+/// Upstream defines it as a struct whose fields are 32 bytes on x86
+/// (`VecConstNative` is `VecConst256` there) and 16 bytes on AArch64; the port
+/// has one table per layout ([x86] and [a64]) and a UniCompiler uses the one
+/// of its target. The table lives in native memory (allocated on first use of
+/// [address]) and the generated code addresses it absolutely, as upstream
+/// addresses its static `vec_const_table`.
+///
+/// A table can be extended with more constants ([VecConstTable.extend]), like
+/// a struct derived from upstream's `VecConstTable` passed as
+/// `VecConstTableRef`.
+class VecConstTable {
+  static final VecConst p_0000000000000000 =
+      VecConst.native64('p_0000000000000000', 0x0000000000000000);
+  static final VecConst p_FFFFFFFFFFFFFFFF =
+      VecConst.native64('p_FFFFFFFFFFFFFFFF', 0xFFFFFFFFFFFFFFFF);
 
-      _offsets.forEach((vc, offset) {
-        final data = vc.data;
-        for (int i = 0; i < vc.width; i++) {
-          // Safe because we registered them and checked bounds
-          view[offset + i] = data[i];
-        }
-      });
+  static final VecConst p_8080808080808080 =
+      VecConst.native64('p_8080808080808080', 0x8080808080808080);
+  static final VecConst p_8000800080008000 =
+      VecConst.native64('p_8000800080008000', 0x8000800080008000);
+  static final VecConst p_8000000080000000 =
+      VecConst.native64('p_8000000080000000', 0x8000000080000000);
+  static final VecConst p_8000000000000000 =
+      VecConst.native64('p_8000000000000000', 0x8000000000000000);
+
+  static final VecConst p_7F7F7F7F7F7F7F7F =
+      VecConst.native64('p_7F7F7F7F7F7F7F7F', 0x7F7F7F7F7F7F7F7F);
+  static final VecConst p_7FFF7FFF7FFF7FFF =
+      VecConst.native64('p_7FFF7FFF7FFF7FFF', 0x7FFF7FFF7FFF7FFF);
+  static final VecConst p_7FFFFFFF7FFFFFFF =
+      VecConst.native64('p_7FFFFFFF7FFFFFFF', 0x7FFFFFFF7FFFFFFF);
+  static final VecConst p_7FFFFFFFFFFFFFFF =
+      VecConst.native64('p_7FFFFFFFFFFFFFFF', 0x7FFFFFFFFFFFFFFF);
+
+  static final VecConst p_0100010001000100 =
+      VecConst.native64('p_0100010001000100', 0x0100010001000100);
+  static final VecConst p_00FF00FF00FF00FF =
+      VecConst.native64('p_00FF00FF00FF00FF', 0x00FF00FF00FF00FF);
+  static final VecConst p_0F0F0F0F0F0F0F0F =
+      VecConst.native64('p_0F0F0F0F0F0F0F0F', 0x0F0F0F0F0F0F0F0F);
+
+  static final VecConst p_1010101010101010 =
+      VecConst.native64('p_1010101010101010', 0x1010101010101010);
+
+  static final VecConst p_FFFFFFFF00000000 =
+      VecConst.native64('p_FFFFFFFF00000000', 0xFFFFFFFF00000000);
+
+  static final VecConst p_0000800000008000 =
+      VecConst.native64('p_0000800000008000', 0x0000800000008000);
+
+  /// `make_const<VecConst128<uint32_t>>(0u, 0u, 0u, 0x80000000u)`.
+  static final VecConst sign32_scalar =
+      VecConst.v128x64('sign32_scalar', 0, 0x0000000080000000);
+
+  /// `make_const<VecConst128<uint64_t>>(0u, 0x8000000000000000u)`.
+  static final VecConst sign64_scalar =
+      VecConst.v128x64('sign64_scalar', 0, 0x8000000000000000);
+
+  /// 0.49999997 (0.5f - 1ulp).
+  static final VecConst f32_0_5_minus_1ulp =
+      VecConst.native64('f32_0_5_minus_1ulp', 0x3EFFFFFF3EFFFFFF);
+  static final VecConst f32_0_5 = VecConst.native32('f32_0_5', 0x3F000000);
+  static final VecConst f32_1 = VecConst.native32('f32_1', 0x3F800000);
+
+  /// 8388608.0f.
+  static final VecConst f32_round_magic =
+      VecConst.native32('f32_round_magic', 0x4B000000);
+
+  /// 0.49999999999999994 (0.5 - 1ulp).
+  static final VecConst f64_0_5_minus_1ulp =
+      VecConst.native64('f64_0_5_minus_1ulp', 0x3FDFFFFFFFFFFFFF);
+  static final VecConst f64_0_5 =
+      VecConst.native64('f64_0_5', 0x3FE0000000000000);
+  static final VecConst f64_1 = VecConst.native64('f64_1', 0x3FF0000000000000);
+
+  /// 4503599627370496.0.
+  static final VecConst f64_round_magic =
+      VecConst.native64('f64_round_magic', 0x4330000000000000);
+
+  /// The fields of upstream's `VecConstTable`, in declaration order.
+  static final List<VecConst> fields = [
+    p_0000000000000000,
+    p_FFFFFFFFFFFFFFFF,
+    p_8080808080808080,
+    p_8000800080008000,
+    p_8000000080000000,
+    p_8000000000000000,
+    p_7F7F7F7F7F7F7F7F,
+    p_7FFF7FFF7FFF7FFF,
+    p_7FFFFFFF7FFFFFFF,
+    p_7FFFFFFFFFFFFFFF,
+    p_0100010001000100,
+    p_00FF00FF00FF00FF,
+    p_0F0F0F0F0F0F0F0F,
+    p_1010101010101010,
+    p_FFFFFFFF00000000,
+    p_0000800000008000,
+    sign32_scalar,
+    sign64_scalar,
+    f32_0_5_minus_1ulp,
+    f32_0_5,
+    f32_1,
+    f32_round_magic,
+    f64_0_5_minus_1ulp,
+    f64_0_5,
+    f64_1,
+    f64_round_magic,
+  ];
+
+  /// `vec_const_table` of an x86 build (`VecConstNative` = 32 bytes).
+  static final VecConstTable x86 = VecConstTable._(fields, 32);
+
+  /// `vec_const_table` of an AArch64 build (`VecConstNative` = 16 bytes).
+  static final VecConstTable a64 = VecConstTable._(fields, 16);
+
+  /// The constants of the table, in order.
+  final List<VecConst> entries;
+
+  /// The size of a `VecConstNative` field (32 on x86, 16 on AArch64).
+  final int nativeWidth;
+
+  final Map<VecConst, int> _offsets = {};
+  late final int size;
+  int _address = 0;
+
+  VecConstTable._(List<VecConst> entries, this.nativeWidth)
+      : entries = List.unmodifiable(entries) {
+    // Struct layout: every field is aligned to its size (`ASMJIT_ALIGNAS`),
+    // and so is the struct.
+    var offset = 0;
+    var align = 16;
+    for (final c in this.entries) {
+      final n = c.sizeIn(nativeWidth);
+      offset = (offset + n - 1) & ~(n - 1);
+      if (_offsets.containsKey(c)) {
+        throw ArgumentError('duplicate constant ${c.name}');
+      }
+      _offsets[c] = offset;
+      offset += n;
+      if (n > align) align = n;
     }
-    return _alignedAddress;
+    size = (offset + align - 1) & ~(align - 1);
+  }
+
+  /// A table with the constants of [base] followed by [extra] (a struct
+  /// derived from `VecConstTable`).
+  factory VecConstTable.extend(VecConstTable base, List<VecConst> extra) =>
+      VecConstTable._([...base.entries, ...extra], base.nativeWidth);
+
+  /// Whether [c] is a constant of this table.
+  bool contains(VecConst c) => _offsets.containsKey(c);
+
+  /// The offset of [c] from the start of the table.
+  int offsetOf(VecConst c) {
+    final offset = _offsets[c];
+    if (offset == null) {
+      throw ArgumentError('${c.name} is not a constant of the VecConstTable');
+    }
+    return offset;
+  }
+
+  /// The table contents.
+  Uint8List image() {
+    final out = Uint8List(size);
+    for (final c in entries) {
+      final o = _offsets[c]!;
+      out.setRange(o, o + c.sizeIn(nativeWidth), c.bytesIn(nativeWidth));
+    }
+    return out;
+  }
+
+  /// The address of the table in native memory (64-byte aligned). The table
+  /// is allocated and filled on first use and never freed, like upstream's
+  /// static `vec_const_table`.
+  int get address {
+    if (_address == 0) {
+      final mem = calloc.allocate<Uint8>(size + 64);
+      final aligned = (mem.address + 63) & ~63;
+      Pointer<Uint8>.fromAddress(aligned).asTypedList(size).setAll(0, image());
+      _address = aligned;
+    }
+    return _address;
   }
 }
 
+/// `VecConstTableRef`: the constant table a UniCompiler uses.
 class VecConstTableRef {
-  final VecConstTable? table;
-  final int size; // Size in bytes
+  final VecConstTable table;
 
-  const VecConstTableRef(this.table, this.size);
+  /// The size of the table in bytes (`sizeof(T)` upstream).
+  final int size;
+
+  VecConstTableRef(this.table) : size = table.size;
 }

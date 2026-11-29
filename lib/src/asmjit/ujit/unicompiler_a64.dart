@@ -12,12 +12,50 @@ class _A64VMInfo {
 
 /// AArch64-specific functionality for UniCompiler.
 mixin UniCompilerA64 on UniCompilerBase {
+  /// Port of `UniCompiler::_init_extensions()` (unicompiler_a64.cpp).
+  void _initExtensionsA64(CpuFeatures cpuFeatures) {
+    var gpExtMask = 0;
+    var asimdExtMask = 0;
+    final f = cpuFeatures.arm;
+
+    if (f.hasCssc) gpExtMask |= 1 << A64GPExt.kCSSC.index;
+    if (f.hasFlagm) gpExtMask |= 1 << A64GPExt.kFLAGM.index;
+    if (f.hasFlagm2) gpExtMask |= 1 << A64GPExt.kFLAGM2.index;
+    if (f.hasLs64) gpExtMask |= 1 << A64GPExt.kLS64.index;
+    if (f.hasLs64V) gpExtMask |= 1 << A64GPExt.kLS64_V.index;
+    if (f.hasLse) gpExtMask |= 1 << A64GPExt.kLSE.index;
+    if (f.hasLse128) gpExtMask |= 1 << A64GPExt.kLSE128.index;
+    if (f.hasLse2) gpExtMask |= 1 << A64GPExt.kLSE2.index;
+
+    if (f.hasAsimd) asimdExtMask |= 1 << ASIMDExt.kASIMD.index;
+    if (f.hasBf16) asimdExtMask |= 1 << ASIMDExt.kBF16.index;
+    if (f.hasDotprod) asimdExtMask |= 1 << ASIMDExt.kDOTPROD.index;
+    if (f.hasFcma) asimdExtMask |= 1 << ASIMDExt.kFCMA.index;
+    if (f.hasFhm) asimdExtMask |= 1 << ASIMDExt.kFHM.index;
+    if (f.hasFp16) asimdExtMask |= 1 << ASIMDExt.kFP16.index;
+    if (f.hasFp16conv) asimdExtMask |= 1 << ASIMDExt.kFP16CONV.index;
+    if (f.hasFp8) asimdExtMask |= 1 << ASIMDExt.kFP8.index;
+    if (f.hasFrintts) asimdExtMask |= 1 << ASIMDExt.kFRINTTS.index;
+    if (f.hasI8mm) asimdExtMask |= 1 << ASIMDExt.kI8MM.index;
+    if (f.hasJscvt) asimdExtMask |= 1 << ASIMDExt.kJSCVT.index;
+    if (f.hasPmull) asimdExtMask |= 1 << ASIMDExt.kPMULL.index;
+    if (f.hasRdm) asimdExtMask |= 1 << ASIMDExt.kRDM.index;
+    if (f.hasSha1) asimdExtMask |= 1 << ASIMDExt.kSHA1.index;
+    if (f.hasSha256) asimdExtMask |= 1 << ASIMDExt.kSHA256.index;
+    if (f.hasSha3) asimdExtMask |= 1 << ASIMDExt.kSHA3.index;
+    if (f.hasSha512) asimdExtMask |= 1 << ASIMDExt.kSHA512.index;
+    if (f.hasSm3) asimdExtMask |= 1 << ASIMDExt.kSM3.index;
+    if (f.hasSm4) asimdExtMask |= 1 << ASIMDExt.kSM4.index;
+
+    _gpExtMask = gpExtMask;
+    _asimdExtMask = asimdExtMask;
+  }
+
   // ============================================================================
   // [Vector Instructions - UniOp Information]
   // ============================================================================
 
-  /// `opcode_info_2vm` (unicompiler_a64.cpp), one entry per [UniOpVM] value
-  /// (the port's UniOpVM.loadDup* extras last).
+  /// `opcode_info_2vm` (unicompiler_a64.cpp), one entry per [UniOpVM] value.
   static final List<_A64VMInfo> _opcodeInfo2vm = [
     const _A64VMInfo(0, 1, 0), // load8
     const _A64VMInfo(0, 2, 1), // load16U16
@@ -92,10 +130,6 @@ mixin UniCompilerA64 on UniCompilerBase {
     const _A64VMInfo(0, 4, 2), // loadInsertF32
     const _A64VMInfo(0, 8, 3), // loadInsertF32x2
     const _A64VMInfo(0, 8, 3), // loadInsertF64
-    // Port extras (not upstream operations).
-    const _A64VMInfo(0, 2, 1), // loadDup16
-    const _A64VMInfo(0, 4, 2), // loadDup32
-    const _A64VMInfo(0, 8, 3), // loadDup64
   ];
 
   static _A64VMInfo _vm(UniOpVV cvt, int memSize) =>
@@ -335,7 +369,8 @@ mixin UniCompilerA64 on UniCompilerBase {
 
     final (label, offset) = cc.newConstData(ConstPoolScope.local, data16);
     final mem = A64Mem.label(label, offset);
-    _injectA64(() => _emitVMA64(UniOpVM.loadNU32, vec, mem, Alignment.none, 0));
+    _injectA64(
+        () => _emitVMA64(UniOpVM.loadNU32, vec, mem, Alignment.natural, 0));
     return _vecOf(vec);
   }
 
@@ -376,23 +411,6 @@ mixin UniCompilerA64 on UniCompilerBase {
     _emitVMA64(op, dst, src, Alignment.byte1, 0);
   }
 
-  /// `v_loadavec()` (`emit_vm(kLoadN_U32)`): used by the constant loader.
-  void _vLoadAA64(BaseReg dst, A64Mem src) =>
-      _emitVMA64(UniOpVM.loadNU32, dst, src, Alignment.none, 0);
-
-  // Hand-written helpers still called by the dispatchers of unicompiler.dart
-  // (`vMov`, `vZero`, `vXor`...); they forward to the ported operations.
-  void _vZeroA64(BaseReg dst) => _emit3vA64(UniOpVVV.xorU32, dst, dst, dst);
-  void _vMovA64(BaseReg dst, Operand src) => _vecMovA64(dst, src);
-  void _vXorA64(BaseReg dst, BaseReg a, Operand b) =>
-      _emit3vA64(UniOpVVV.xorU32, dst, a, b);
-  void _vOrA64(BaseReg dst, BaseReg a, Operand b) =>
-      _emit3vA64(UniOpVVV.orU32, dst, a, b);
-  void _vAndA64(BaseReg dst, BaseReg a, Operand b) =>
-      _emit3vA64(UniOpVVV.andU32, dst, a, b);
-  void _vAndNotA64(BaseReg dst, BaseReg a, Operand b) =>
-      _emit3vA64(UniOpVVV.bicU32, dst, a, b);
-
   // ============================================================================
   // [Vector Instructions - Emit 2V]
   // ============================================================================
@@ -420,15 +438,6 @@ mixin UniCompilerA64 on UniCompilerBase {
       case UniOpVV.movU64:
         dst = dst.d;
         final src = _asVec(src_, dst);
-        if (dst.id == src.id) {
-          // Deviation from upstream (same encoding): `mov v.8b, v.8b` is
-          // emitted as its ORR form, because the port's register allocator
-          // removes a MOV whose operands are equal (redundant move
-          // elimination in core/rapass.dart, which upstream's A64 RA doesn't
-          // have), and this move clears the upper 64 bits.
-          _a64(A64InstId.kOrr, [dst.b8, src.b8, src.b8]);
-          return;
-        }
         _a64(A64InstId.kMov, [dst.b8, src.b8]);
         return;
 
@@ -904,18 +913,6 @@ mixin UniCompilerA64 on UniCompilerBase {
         }
         return;
 
-      // Port extras (not upstream operations): broadcast loads, lowered like
-      // upstream's `v_broadcast_u16/u32/u64(dst, mem)`.
-      case UniOpVM.loadDup16:
-        _emit2vA64(UniOpVV.broadcastU16, dst, src);
-        return;
-      case UniOpVM.loadDup32:
-        _emit2vA64(UniOpVV.broadcastU32, dst, src);
-        return;
-      case UniOpVM.loadDup64:
-        _emit2vA64(UniOpVV.broadcastU64, dst, src);
-        return;
-
       default:
         // Unsupported as NEON has only 128-bit vectors.
         throw UnsupportedError(
@@ -1135,6 +1132,10 @@ mixin UniCompilerA64 on UniCompilerBase {
     final dst = _vecOf(dst_);
     var src1 = _cloneAs(src1_, dst);
 
+    if (op.index >= kA64OpcodeInfo3v.length) {
+      // kPermute* are declared only for ASMJIT_UJIT_X86 upstream.
+      throw UnsupportedError('UniCompiler A64: $op is an X86 operation');
+    }
     final opInfo = kA64OpcodeInfo3v[op.index];
     final instId = opInfo.instId;
 
@@ -1420,25 +1421,6 @@ mixin UniCompilerA64 on UniCompilerBase {
         _emit3vOpInfo(instId, dst, src1, src2_, opInfo, opInfo.reverse);
         return;
     }
-  }
-
-  void _emit5vA64(UniOpVVVVV op, Operand dst, Operand src1, Operand src2,
-      Operand src3, Operand src4) {
-    throw UnimplementedError('_emit5vA64');
-  }
-
-  void _emit9vA64(
-      UniOpVVVVVVVVV op,
-      Operand dst,
-      Operand src1,
-      Operand src2,
-      Operand src3,
-      Operand src4,
-      Operand src5,
-      Operand src6,
-      Operand src7,
-      Operand src8) {
-    throw UnimplementedError('_emit9vA64');
   }
 
   // ============================================================================
@@ -2404,11 +2386,6 @@ mixin UniCompilerA64 on UniCompilerBase {
   /// `emit_2i()`.
   void _emit2iA64(UniOpRR op, BaseReg dst_, Operand src_) {
     final dst = dst_ as A64Gp;
-    if (op == UniOpRR.mov) {
-      // Dart convenience (not an upstream op).
-      _emitMovA64(dst, src_);
-      return;
-    }
     if (src_ is! BaseReg && src_ is! A64Mem) {
       throw ArgumentError('emit_2i: $op with $src_');
     }
@@ -2440,8 +2417,6 @@ mixin UniCompilerA64 on UniCompilerBase {
       case UniOpRR.reflect:
         _a64(A64InstId.kEor,
             [dst, src, src, A64ShiftOp(A64Shift.asr, dst.sizeBits - 1)]);
-      case UniOpRR.mov:
-        break;
     }
   }
 
@@ -2658,7 +2633,7 @@ mixin UniCompilerA64 on UniCompilerBase {
   static const _uminmaxInst = [A64InstId.kUmin, A64InstId.kUmax];
 
   /// `has_cssc()`.
-  bool get _hasCsscA64 => _features.arm.hasCssc;
+  bool get _hasCsscA64 => hasA64GpExt(A64GPExt.kCSSC);
 
   // ---------------------------------------------------------------------------
   // General purpose helpers: adds_u8, inv_u8, div_255_u32, mul_257_hu16,

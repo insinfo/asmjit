@@ -2,13 +2,19 @@
 ///
 /// Ported from asmjit/ujit/ujitbase.h
 
+import 'dart:math' as math;
+
 import '../core/reg_type.dart';
 import '../core/reg_utils.dart';
 import '../core/compiler.dart';
+import '../core/type.dart';
 
-/// Data alignment.
+/// Data alignment in bytes (`enum class Alignment : uint32_t`).
+///
+/// As upstream, [natural] (0) means that the data is aligned to the size of
+/// the access (aligned loads and stores are used).
 enum Alignment {
-  none(0),
+  natural(0),
   byte1(1),
   byte2(2),
   byte4(4),
@@ -150,9 +156,25 @@ class VecWidthUtils {
     return sig;
   }
 
+  /// `vec_reg_type_from_width()`.
+  static RegType regTypeOf(VecWidth vw) =>
+      RegType.values[RegType.vec128.index + vw.id];
+
+  /// `type_id_of()` (X86; AArch64 vectors are always `kInt32x4`).
+  static TypeId typeIdOf(VecWidth vw) => switch (vw) {
+        VecWidth.k256 => TypeId.int32x8,
+        VecWidth.k512 => TypeId.int32x16,
+        _ => TypeId.int32x4,
+      };
+
   static VecWidth vecWidthOf(BaseReg reg) {
     return VecWidth.values[reg.type.index - RegType.vec128.index];
   }
+
+  /// `vec_width_of(vw, data_width, n)`: the width needed by [n] elements of
+  /// [dataWidth], at most [vw].
+  static VecWidth vecWidthOfData(VecWidth vw, DataWidth dataWidth, int n) =>
+      VecWidth.values[math.min((n << dataWidth.id) >> 5, vw.id)];
 }
 
 /// Swizzle Parameter (2 elements)
@@ -185,56 +207,3 @@ class Swizzle4 {
 // Helpers
 Swizzle2 swizzle2(int b, int a) => Swizzle2.from(b, a);
 Swizzle4 swizzle4(int d, int c, int b, int a) => Swizzle4.from(d, c, b, a);
-
-/// Provides scope-based code injection.
-class ScopedInjector {
-  final BaseCompiler cc;
-
-  // This expects the hook to be passed by reference-ish or we manage it via callback/closure
-  // Dart doesn't have pointers to pointers. We need a way to update the hook.
-  // The C++ one updates `hook` which is `BaseNode**`.
-  // We can model this by having the caller pass a "Context" object or similar.
-  // Or just manual management.
-  // The constructor `ScopedInjector(cc, &hook)` sets `prev = cc.cursor`, sets `cc.cursor = hook`.
-  // The destructor restores it.
-  // Since Dart doesn't have destructors, we must use `run()` method.
-
-  ScopedInjector._(this.cc);
-
-  static void inject(BaseCompiler cc, BaseNode hook, void Function() callback) {
-    final prev = cc.cursor;
-    cc.setCursor(hook);
-    try {
-      callback();
-    } finally {
-      // The C++ version updates the hook to be the current cursor if it wasn't valid (?)
-      // Actually:
-      // *_hook = _cc->cursor(); // Update the hook to point to the end of injected code!
-      // if (!_hook_was_cursor) { _cc->set_cursor(_prev); }
-      // This means subsequent injections will append to this one.
-
-      // We can't update 'hook' variable of the caller easily.
-      // This logic will need to be handled specifically in UniCompiler where the hook is a member.
-      cc.setCursor(prev);
-    }
-  }
-}
-
-/// Metadata about a SIMD load/store operation.
-class UniOpVMInfo {
-  final int sseInstId;
-  final int avxInstId;
-  final int asimdInstId;
-  final int narrowingOp;
-  final int memSize;
-  final int memSizeShift;
-
-  const UniOpVMInfo({
-    required this.sseInstId,
-    required this.avxInstId,
-    required this.asimdInstId,
-    required this.narrowingOp,
-    required this.memSize,
-    required this.memSizeShift,
-  });
-}

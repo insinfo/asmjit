@@ -25,30 +25,6 @@ enum UniOpM {
   storeZeroU64;
 }
 
-/// Instruction with `[mem, imm]` operands.
-enum UniOpMI {
-  addU8,
-  addU16,
-  addU32,
-  addU64,
-  subU8,
-  subU16,
-  subU32,
-  subU64,
-  andU8,
-  andU16,
-  andU32,
-  andU64,
-  orU8,
-  orU16,
-  orU32,
-  orU64,
-  xorU8,
-  xorU16,
-  xorU32,
-  xorU64;
-}
-
 /// Instruction with `[reg, mem]` operands.
 enum UniOpRM {
   loadReg,
@@ -88,8 +64,7 @@ enum UniOpRR {
   bSwap,
   clz,
   ctz,
-  reflect,
-  mov;
+  reflect;
 }
 
 /// Instruction with `[reg, reg, reg]` operands.
@@ -210,10 +185,7 @@ enum UniOpVM {
   loadInsertU64,
   loadInsertF32,
   loadInsertF32x2,
-  loadInsertF64,
-  loadDup16,
-  loadDup32,
-  loadDup64;
+  loadInsertF64;
 }
 
 /// Instruction with `[mem, vec]` operands.
@@ -605,7 +577,13 @@ enum UniOpVVV {
   mAddwLoI32,
   mAddwLoU32,
   mAddwHiI32,
-  mAddwHiU32;
+  mAddwHiU32,
+
+  // X86 only (upstream declares these instead of the AArch64 extras).
+  permuteU8,
+  permuteU16,
+  permuteU32,
+  permuteU64;
 }
 
 /// Instruction with `[vec, vec, vec, imm]` operands.
@@ -646,14 +624,4 @@ enum UniOpVVVV {
   nmSubF64S,
   nmSubF32,
   nmSubF64;
-}
-
-/// Instruction with 5 operands.
-enum UniOpVVVVV {
-  none;
-}
-
-/// Instruction with 9 operands.
-enum UniOpVVVVVVVVV {
-  none;
 }

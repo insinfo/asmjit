@@ -173,7 +173,6 @@ int _ref2(UniOpRR op, int x, int bits) {
     UniOpRR.ctz => _ctz(x, bits),
     // x ^ (x >> (bits - 1)) (arithmetic): flips all bits of negative values.
     UniOpRR.reflect => x ^ (_wrap(x, bits) >> (bits - 1)),
-    UniOpRR.mov => x,
   };
   return _wrap(r, bits);
 }

@@ -153,15 +153,13 @@ class ChaCha20AsmJitOptimized {
 
     final cc = UniCompiler.auto(
       code: code,
-      // Mantém tabela global para evitar RIP-rel/local-table quebrado.
-      ctRef: const VecConstTableRef(null, VecConstTable.kSize),
     );
 
     // Sempre XMM (128-bit).
     cc.initVecWidth(VecWidth.k128);
 
     BaseReg _asXmm(BaseReg r) {
-      if (cc.isX86Family && r is X86Vec) return r.xmm;
+      if (cc.isX86Family && r is X86Ymm) return r.xmm;
       return r;
     }
 

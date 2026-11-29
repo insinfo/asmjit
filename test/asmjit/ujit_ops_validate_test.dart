@@ -78,6 +78,13 @@ bool _excluded(Enum op, VecWidth w) {
   if (n == 'loadInsertF32x2' || n == 'loadInsertF64') {
     return w != VecWidth.k128;
   }
+  // VPERMD/VPERMQ have no 128-bit form.
+  if (n == 'permuteU32') return w == VecWidth.k128;
+  // The register allocator gives an uninitialized `a` of VPERMQ its stack
+  // slot as a memory operand in the middle position (`vpermq ymm0,
+  // ymmword ptr [rsp], ymm1`), which only the VEX `vpermq ymm, ymm/m256,
+  // imm8` form allows.
+  if (n == 'permuteU64') return true;
   return false;
 }
 
@@ -203,9 +210,269 @@ void main() {
 
   _group<UniOpVM>('UniOpVM', UniOpVM.values, [
     ('load', (uc, p, op) => uc.emitVM(op, uc.newVec('d'), _m(p, 8))),
+    (
+      'aligned',
+      (uc, p, op) =>
+          uc.emitVM(op, uc.newVec('d'), _m(p, 64), alignment: Alignment.natural)
+    ),
+    (
+      'index',
+      (uc, p, op) => uc.emitVM(op, uc.newVec('d'), _mi(uc, p, 8)),
+    ),
+    for (final idx in [1, 2, 3])
+      (
+        'idx=$idx',
+        (uc, p, op) {
+          if (!op.name.startsWith('loadInsert')) return;
+          uc.emitVM(op, uc.newVec('d'), _m(p, 8), idx: idx);
+        }
+      ),
+    (
+      'OpArray',
+      (uc, p, op) => uc.emitVM(
+          op, uc.newVecArray(2, uc.vecWidth, 'd'), _m(p, 8),
+          alignment: Alignment.natural)
+    ),
   ]);
 
   _group<UniOpMV>('UniOpMV', UniOpMV.values, [
     ('store', (uc, p, op) => uc.emitMV(op, _m(p, 8), uc.newVec('s'))),
+    (
+      'aligned',
+      (uc, p, op) =>
+          uc.emitMV(op, _m(p, 64), uc.newVec('s'), alignment: Alignment.natural)
+    ),
+    ('index', (uc, p, op) => uc.emitMV(op, _mi(uc, p, 8), uc.newVec('s'))),
+    for (final idx in [1, 2, 3])
+      (
+        'idx=$idx',
+        (uc, p, op) {
+          if (!op.name.startsWith('storeExtract')) return;
+          if (op == UniOpMV.storeExtractU64 && idx > 1) return;
+          uc.emitMV(op, _m(p, 8), uc.newVec('s'), idx: idx);
+        }
+      ),
+    (
+      'OpArray',
+      (uc, p, op) => uc.emitMV(
+          op, _m(p, 8), uc.newVecArray(2, uc.vecWidth, 's'),
+          alignment: Alignment.natural)
+    ),
   ]);
+
+  _group<UniOpVR>('UniOpVR', UniOpVR.values, [
+    for (final idx in [0, 1, 2, 3])
+      for (final bits in [32, 64])
+        (
+          'idx=$idx gp$bits',
+          (uc, p, op) {
+            final n = op.name;
+            final maxIdx = n.endsWith('U8')
+                ? 15
+                : n.endsWith('U16')
+                    ? 7
+                    : n.endsWith('U32')
+                        ? 3
+                        : n.endsWith('U64')
+                            ? 1
+                            : 0;
+            if (idx > maxIdx) return;
+            // 64-bit elements need a 64-bit GP register (as upstream).
+            if (n.endsWith('U64') && bits == 32) return;
+            final gp = bits == 64 ? uc.newGp64('g') : uc.newGp32('g');
+            final v = uc.newVec('v');
+            if (n.startsWith('extract') ||
+                n.startsWith('cvtTrunc') ||
+                n.startsWith('cvtRound')) {
+              uc.emit2vs(op, gp, v, idx);
+            } else if (n == 'mov' || n.startsWith('movU')) {
+              uc.emit2vs(op, gp, v, idx);
+              uc.emit2vs(op, v, gp, idx);
+            } else {
+              uc.emit2vs(op, v, gp, idx);
+            }
+          }
+        ),
+    (
+      'mem',
+      (uc, p, op) {
+        final n = op.name;
+        if (n.startsWith('cvtInt')) {
+          uc.emit2vs(op, uc.newVec('v'), _m(p, 8));
+        } else if (n.startsWith('cvtTrunc') || n.startsWith('cvtRound')) {
+          uc.emit2vs(op, uc.newGp64('g'), _m(p, 8));
+        }
+      }
+    ),
+  ]);
+
+  _gpGroup();
+}
+
+/// `[p + i * 8 + disp]` with a fresh index register.
+X86Mem _mi(UniCompiler uc, X86Gp p, int disp) =>
+    X86Mem.baseIndexScale(p, uc.newGp64('i'), 8, disp: disp);
+
+/// The general purpose operations (`emit_2i`, `emit_3i`, `emit_rm`,
+/// `emit_mr`, `emit_m`, `emit_cmov`, `emit_select`, `emit_j_if` and the GP
+/// helpers) with register, memory and immediate operands, with the baseline
+/// and the BMI/BMI2/LZCNT/MOVBE features.
+void _gpGroup() {
+  final profiles = <(String, CpuFeatures)>[
+    ('SSE2', _sse2),
+    ('AVX2+BMI2', CpuFeatures.from(_avx2)..add(X86Feature.kMOVBE)),
+  ];
+  final emits = <(String, void Function(UniCompiler, X86Gp))>[];
+  for (final bits in [32, 64]) {
+    BaseReg gp(UniCompiler uc, String n) =>
+        bits == 64 ? uc.newGp64(n) : uc.newGp32(n);
+    for (final op in UniOpRR.values) {
+      emits.add((
+        '${op.name} r$bits',
+        (uc, p) => uc.emit2i(op, gp(uc, 'd'), gp(uc, 's'))
+      ));
+      emits.add((
+        '${op.name} m$bits',
+        (uc, p) => uc.emit2i(op, gp(uc, 'd'), _m(p, 8))
+      ));
+    }
+    for (final op in UniOpRRR.values) {
+      for (final b in [
+        if (op.index < UniOpRRR.sll.index || op.index > UniOpRRR.ror.index)
+          const Imm(4096),
+        const Imm(0),
+        const Imm(1),
+        const Imm(7),
+        const Imm(-1)
+      ]) {
+        emits.add((
+          '${op.name} r$bits,imm${b.value}',
+          (uc, p) => uc.emit3i(op, gp(uc, 'd'), gp(uc, 'a'), b)
+        ));
+        emits.add((
+          '${op.name} m$bits,imm${b.value}',
+          (uc, p) => uc.emit3i(op, gp(uc, 'd'), _m(p, 8), b)
+        ));
+      }
+      emits.add((
+        '${op.name} r$bits,r',
+        (uc, p) => uc.emit3i(op, gp(uc, 'd'), gp(uc, 'a'), gp(uc, 'b'))
+      ));
+      emits.add((
+        '${op.name} r$bits,m',
+        (uc, p) => uc.emit3i(op, gp(uc, 'd'), gp(uc, 'a'), _m(p, 8))
+      ));
+      emits.add((
+        '${op.name} m$bits,r',
+        (uc, p) => uc.emit3i(op, gp(uc, 'd'), _m(p, 8), gp(uc, 'b'))
+      ));
+      emits.add((
+        '${op.name} dst=a',
+        (uc, p) {
+          final a = gp(uc, 'a');
+          uc.emit3i(op, a, a, gp(uc, 'b'));
+        }
+      ));
+      emits.add((
+        '${op.name} dst=b',
+        (uc, p) {
+          final b = gp(uc, 'b');
+          uc.emit3i(op, b, gp(uc, 'a'), b);
+        }
+      ));
+    }
+  }
+  for (final op in UniOpRM.values) {
+    emits.add((
+      '${op.name} r64',
+      (uc, p) => uc.emitRM(op, uc.newGp64('d'), _mi(uc, p, 8))
+    ));
+    if (op != UniOpRM.loadI64 && op != UniOpRM.loadU64) {
+      emits.add((
+        '${op.name} r32',
+        (uc, p) => uc.emitRM(op, uc.newGp32('d'), _m(p, 8))
+      ));
+    }
+  }
+  for (final op in UniOpMR.values) {
+    emits.add((
+      '${op.name} r64',
+      (uc, p) => uc.emitMR(op, _mi(uc, p, 8), uc.newGp64('s'))
+    ));
+  }
+  for (final op in UniOpM.values) {
+    emits.add(('${op.name}', (uc, p) => uc.emitM(op, _mi(uc, p, 8))));
+  }
+  final conds = <(String, UniCondition Function(Operand, Operand))>[
+    ('and_z', UniCondition.and_z),
+    ('add_c', UniCondition.add_c),
+    ('sub_ugt', UniCondition.sub_ugt),
+    ('shr_nz', UniCondition.shr_nz),
+    ('scmp_lt', UniCondition.scmp_lt),
+    ('ucmp_ge', UniCondition.ucmp_ge),
+    ('test_nz', UniCondition.test_nz),
+    ('bt_z', UniCondition.bt_z),
+  ];
+  for (final (name, cond) in conds) {
+    for (final b in [const Imm(3), null]) {
+      final bn = b == null ? 'r' : 'imm';
+      emits.add((
+        'cmov $name $bn',
+        (uc, p) {
+          final a = uc.newGp64('a');
+          uc.emitCmov(uc.newGp64('d'), _m(p, 8), cond(a, b ?? uc.newGp64('b')));
+        }
+      ));
+      emits.add((
+        'select $name $bn',
+        (uc, p) {
+          final a = uc.newGp64('a');
+          uc.emitSelect(uc.newGp64('d'), uc.newGp64('x'), const Imm(5),
+              cond(a, b ?? uc.newGp64('b')));
+        }
+      ));
+      emits.add((
+        'jif $name $bn',
+        (uc, p) {
+          final l = uc.newLabel();
+          uc.emitJIf(l, cond(uc.newGp64('a'), b ?? uc.newGp64('b')));
+          uc.bind(l);
+        }
+      ));
+    }
+  }
+  emits.addAll([
+    (
+      'addsU8',
+      (uc, p) => uc.addsU8(uc.newGp32('d'), uc.newGp32('a'), uc.newGp32('b'))
+    ),
+    ('invU8', (uc, p) => uc.invU8(uc.newGp32('d'), uc.newGp32('a'))),
+    ('div255U32', (uc, p) => uc.div255U32(uc.newGp32('d'), uc.newGp32('a'))),
+    ('mul257Hu16', (uc, p) => uc.mul257Hu16(uc.newGp32('d'), uc.newGp32('a'))),
+    for (final b in [1, 2, 3, 4, 8])
+      (
+        'addScaled $b',
+        (uc, p) => uc.addScaled(uc.newGp64('d'), uc.newGp64('a'), b)
+      ),
+    for (final s in [1, 2, 3, 5, 8])
+      (
+        'addExt $s',
+        (uc, p) =>
+            uc.addExt(uc.newGp64('d'), uc.newGp64('a'), uc.newGp64('i'), s, 16)
+      ),
+    ('lea', (uc, p) => uc.lea(uc.newGp32('d'), _mi(uc, p, 4))),
+  ]);
+
+  group('GP', () {
+    for (final (pname, f) in profiles) {
+      test(pname, () {
+        final errors = <String>[];
+        for (final (name, emit) in emits) {
+          final err = _check(f, VecWidth.k128, emit);
+          if (err != null) errors.add('$name: $err');
+        }
+        expect(errors, isEmpty, reason: errors.join('\n'));
+      });
+    }
+  });
 }

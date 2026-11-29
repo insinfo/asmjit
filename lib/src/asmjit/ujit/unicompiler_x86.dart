@@ -2,15 +2,12 @@ part of 'unicompiler.dart';
 
 /// X86-specific functionality for UniCompiler.
 mixin UniCompilerX86 on UniCompilerBase {
-  /// Updates X86 extension masks based on CpuFeatures
-  /// (`UniCompiler::_init_extensions()`).
-  void _updateX86Features() {
-    if (!isX86Family) return;
-
+  /// Port of `UniCompiler::_init_extensions()` (unicompiler_x86.cpp).
+  void _initExtensionsX86(CpuFeatures cpuFeatures) {
     var gpExtMask = 0;
     var sseExtMask = 0;
     var avxExtMask = 0;
-    final features = _features.x86;
+    final features = cpuFeatures.x86;
 
     if (features.hasAdx) gpExtMask |= 1 << GPExt.kADX.index;
     if (features.hasBmi) gpExtMask |= 1 << GPExt.kBMI.index;
@@ -92,49 +89,19 @@ mixin UniCompilerX86 on UniCompilerBase {
     }
   }
 
-  /// Gets the maximum vector width supported by CPU features.
-  VecWidth maxVecWidthFromCpuFeatures() {
-    // 512-bit SIMD only in 64-bit mode (32-bit mode doesn't have enough
-    // registers to hold 512-bit constants).
+  /// Port of `UniCompiler::max_vec_width_from_cpu_features()`
+  /// (unicompiler_x86.cpp).
+  VecWidth _maxVecWidthFromCpuFeaturesX86() {
+    // Use 512-bit SIMD width if AVX512 is available and the target is 64-bit.
+    // We never use 512-bit SIMD in 32-bit mode as it doesn't have enough
+    // registers to hold 512-bit constants and we don't store 512-bit
+    // constants in memory (they must be broadcasted to full width).
     if (hasAvx512 && is64Bit) return VecWidth.k512;
-    if (hasAvx2 || hasAvx) return VecWidth.k256;
+
+    // Use 256-bit SIMD width if AVX2 is available.
+    if (hasAvx2) return VecWidth.k256;
+
     return VecWidth.k128;
-  }
-
-  // ============================================================================
-  // [X86 Intrinsic Wrappers]
-  // ============================================================================
-
-  void _vLoadAX86(BaseReg dst, X86Mem src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovdqa, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovdqa, [dst, src]);
-    }
-  }
-
-  void _vLoadUX86(BaseReg dst, X86Mem src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovdqu, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovdqu, [dst, src]);
-    }
-  }
-
-  void _vStoreAX86(X86Mem dst, BaseReg src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovdqa, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovdqa, [dst, src]);
-    }
-  }
-
-  void _vStoreUX86(X86Mem dst, BaseReg src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovdqu, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovdqu, [dst, src]);
-    }
   }
 
   /// Port of `emit_2vs()` (ujit/unicompiler_x86.cpp): moves between GP and
@@ -322,386 +289,78 @@ mixin UniCompilerX86 on UniCompilerBase {
     }
   }
 
-  void _vMovX86(BaseReg dst, Operand src) {
-    if (src is BaseReg && dst.id == src.id) return;
-
-    // Handle GP registers
-    if (dst.isGp) {
-      if (src is BaseReg && src.isGp) {
-        cc.inst(X86InstId.kMov, [dst, src]);
-        return;
-      }
-      if (src is X86Mem) {
-        cc.inst(X86InstId.kMov, [dst, src]);
-        return;
-      }
-    }
-
-    if (src is X86Mem) {
-      // Use unaligned load by default for safety
-      final instId = hasAvx ? X86InstId.kVmovdqu : X86InstId.kMovdqu;
-      cc.inst(instId, [dst, src]);
-      return;
-    }
-
-    if (src is BaseReg) {
-      if (hasAvx) {
-        cc.inst(X86InstId.kVmovdqa, [dst, src]);
-      } else {
-        // MOVDQA ainda não está no x86Dispatch -> use MOVDQU (funciona para reg->reg)
-        cc.inst(X86InstId.kMovdqu, [dst, src]);
-      }
-      return;
-    }
-    throw ArgumentError("Invalid src operand type for vMov");
-  }
-
-  void _vZeroX86(BaseReg dst) {
-    if (hasAvx) {
-      // As upstream `avx_zero()`: VPXOR of the XMM part (VEX zeroes the
-      // upper bits; VPXOR has no ZMM form).
-      final x = X86Xmm(dst.id);
-      cc.inst(X86InstId.kVpxor, [x, x, x]);
-    } else {
-      cc.inst(X86InstId.kPxor, [dst, dst]);
-    }
-  }
-
-  void _vXorX86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpxor, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPxor, [dst, b]);
-    }
-  }
-
-  void _vOrX86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpor, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPor, [dst, b]);
-    }
-  }
-
-  void _vAndX86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpand, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPand, [dst, b]);
-    }
-  }
-
-  /// `dst = ~a & b` (PANDN semantics, UniOpVVV.andn*).
-  void _vAndNotX86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpandn, [dst, a, b]);
-    } else {
-      // PANDN dst, src computes dst = ~dst & src.
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPandn, [dst, b]);
-    }
-  }
-
-  void _vAddI8X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpaddb, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPaddb, [dst, b]);
-    }
-  }
-
-  void _vAddI16X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpaddw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPaddw, [dst, b]);
-    }
-  }
-
-  void _vAddI32X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpaddd, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPaddd, [dst, b]);
-    }
-  }
-
-  void _vSubI8X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpsubb, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPsubb, [dst, b]);
-    }
-  }
-
-  void _vSubI16X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpsubw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPsubw, [dst, b]);
-    }
-  }
-
-  void _vSubI32X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpsubd, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPsubd, [dst, b]);
-    }
-  }
-
-  void _vMulLoI16X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpmullw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPmullw, [dst, b]);
-    }
-  }
-
-  void _vMulHiI16X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpmulhw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPmulhw, [dst, b]);
-    }
-  }
-
-  void _vMulHiU16X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpmulhuw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPmulhuw, [dst, b]);
-    }
-  }
-
-  void _vShufBX86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpshufb, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPshufb, [dst, b]);
-    }
-  }
-
-  void _vPackUSWBX86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpackuswb, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPackuswb, [dst, b]);
-    }
-  }
-
-  void _vPackSSDWX86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpackssdw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPackssdw, [dst, b]);
-    }
-  }
-
-  void _vUnpackLoI8X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpunpcklbw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPunpcklbw, [dst, b]);
-    }
-  }
-
-  void _vUnpackHiI8X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpunpckhbw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPunpckhbw, [dst, b]);
-    }
-  }
-
-  void _vCmpEqI8X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpcmpeqb, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPcmpeqb, [dst, b]);
-    }
-  }
-
-  void _vCmpEqI16X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpcmpeqw, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPcmpeqw, [dst, b]);
-    }
-  }
-
-  void _vCmpGtI8X86(BaseReg dst, BaseReg a, Operand b) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpcmpgtb, [dst, a, b]);
-    } else {
-      if (dst.id != a.id) _vMovX86(dst, a);
-      cc.inst(X86InstId.kPcmpgtb, [dst, b]);
-    }
-  }
-
-  void _vSllI16X86(BaseReg dst, BaseReg src, int imm) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpsllw, [dst, src, Imm(imm)]);
-    } else {
-      if (dst.id != src.id) _vMovX86(dst, src);
-      cc.inst(X86InstId.kPsllw, [dst, Imm(imm)]);
-    }
-  }
-
-  void _vSrlI16X86(BaseReg dst, BaseReg src, int imm) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpsrlw, [dst, src, Imm(imm)]);
-    } else {
-      if (dst.id != src.id) _vMovX86(dst, src);
-      cc.inst(X86InstId.kPsrlw, [dst, Imm(imm)]);
-    }
-  }
-
-  void _vSraI16X86(BaseReg dst, BaseReg src, int imm) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpsraw, [dst, src, Imm(imm)]);
-    } else {
-      if (dst.id != src.id) _vMovX86(dst, src);
-      cc.inst(X86InstId.kPsraw, [dst, Imm(imm)]);
-    }
-  }
-
-  void _vLoad64X86(BaseReg dst, X86Mem src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovq, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovq, [dst, src]);
-    }
-  }
-
-  void _vStore64X86(X86Mem dst, BaseReg src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovq, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovq, [dst, src]);
-    }
-  }
-
-  void _vLoad32X86(BaseReg dst, X86Mem src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovd, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovd, [dst, src]);
-    }
-  }
-
-  void _vStore32X86(X86Mem dst, BaseReg src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovd, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovd, [dst, src]);
-    }
-  }
-
-  void _vStoreNTX86(X86Mem dst, BaseReg src) {
-    cc.inst(hasAvx ? X86InstId.kVmovntdq : X86InstId.kMovntdq,
-        [dst.withSize(16), src]);
-  }
-
-  void _vBlendX86(BaseReg dst, BaseReg src1, Operand src2, int imm) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpblendw, [dst, src1, src2, Imm(imm)]);
-    } else if (hasSse41) {
-      if (dst.id != src1.id) _vMovX86(dst, src1);
-      cc.inst(X86InstId.kPblendw, [dst, src2, Imm(imm)]);
-    } else {
-      throw _requiresX86('pblendw', 'SSE4.1');
-    }
-  }
-
-  void _vBlendVX86(BaseReg dst, BaseReg src1, Operand src2, BaseReg mask) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpblendvb, [dst, src1, src2, mask]);
-    } else {
-      // PBLENDVB (SSE4.1) takes its mask implicitly in XMM0, which the
-      // register allocator cannot pin, so use the SSE2 bitwise select:
-      // dst = (src1 & ~mask) | (src2 & mask).
-      final tmp = newVecWithWidth(VecWidth.k128, '@blend');
-      _vMovX86(tmp, mask);
-      cc.inst(X86InstId.kPand, [tmp, src2]);
-      final notMask = newVecWithWidth(VecWidth.k128, '@nmask');
-      _vMovX86(notMask, mask);
-      cc.inst(X86InstId.kPandn, [notMask, src1]);
-      cc.inst(X86InstId.kPor, [tmp, notMask]);
-      _vMovX86(dst, tmp);
-    }
-  }
-
-  void _sMovX86(BaseReg dst, BaseReg src) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVmovaps, [dst, src]);
-    } else {
-      cc.inst(X86InstId.kMovaps, [dst, src]);
-    }
-  }
-
-  void _sExtractU16X86(Operand dst, BaseReg src, int imm) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpextrw, [dst, src, Imm(imm)]);
-    } else {
-      cc.inst(X86InstId.kPextrw, [dst, src, Imm(imm)]);
-    }
-  }
-
-  void _sInsertU16X86(BaseReg dst, BaseReg src, Operand val, int imm) {
-    if (hasAvx) {
-      cc.inst(X86InstId.kVpinsrw, [dst, src, val, Imm(imm)]);
-    } else {
-      if (dst.id != src.id) _vMovX86(dst, src);
-      cc.inst(X86InstId.kPinsrw, [dst, val, Imm(imm)]);
-    }
-  }
-
   // ============================================================================
   // [X86 Internal Dispatchers]
   // ============================================================================
 
-  /// `Alignment` of `emit_vm()`/`emit_mv()`: upstream callers always pass it
-  /// (1 for unaligned, 16 for aligned data) and 0 selects aligned moves.
-  /// [Alignment.none], the default of the Dart API, means unknown alignment
-  /// and is treated as unaligned.
+  /// `uint32_t(alignment) == 0u || uint32_t(alignment) >= size` of
+  /// `emit_vm()`/`emit_mv()`: [Alignment.natural] (0) selects aligned moves.
   static bool _isAlignedX86(Alignment alignment, int size) =>
-      alignment.size != 0 && alignment.size >= size;
+      alignment.size == 0 || alignment.size >= size;
+
+  /// Port of `UniCompiler::emit_vm(op, OpArray dst, ...)`
+  /// (unicompiler_x86.cpp).
+  void _emitVMArrayX86(
+      UniOpVM op, OpArray dst_, X86Mem src, Alignment alignment, int idx) {
+    final opInfo = kX86OpcodeInfo2vm[op.index];
+    var memSize = opInfo.memSize;
+
+    if (memSize == 0) {
+      final memSizeShift = opInfo.memSizeShift;
+      for (var i = 0; i < dst_.size; i++) {
+        final dst = dst_[i] as BaseReg;
+        memSize = dst.size >> memSizeShift;
+
+        _emitVMX86(op, dst, src,
+            alignment.size > 0 ? alignment : _alignmentOf(memSize), idx);
+        src = src.withDisplacement(src.displacement + memSize);
+      }
+    } else {
+      if (alignment.size == 0) alignment = _alignmentOf(memSize);
+
+      for (var i = 0; i < dst_.size; i++) {
+        final dst = dst_[i] as BaseReg;
+        _emitVMX86(op, dst, src, alignment, idx);
+        src = src.withDisplacement(src.displacement + memSize);
+      }
+    }
+  }
+
+  /// Port of `UniCompiler::emit_mv(op, Mem dst, OpArray src, ...)`
+  /// (unicompiler_x86.cpp).
+  void _emitMVArrayX86(
+      UniOpMV op, X86Mem dst, OpArray src_, Alignment alignment, int idx) {
+    final opInfo = kX86OpcodeInfo2mv[op.index];
+    var memSize = opInfo.memSize;
+
+    if (memSize == 0) {
+      for (var i = 0; i < src_.size; i++) {
+        final src = src_[i] as BaseReg;
+        memSize = src.size;
+
+        _emitMVX86(op, dst, src,
+            alignment.size > 0 ? alignment : _alignmentOf(memSize), 0);
+        dst = dst.withDisplacement(dst.displacement + memSize);
+      }
+    } else {
+      if (alignment.size == 0) alignment = _alignmentOf(memSize);
+
+      for (var i = 0; i < src_.size; i++) {
+        final src = src_[i] as BaseReg;
+        _emitMVX86(op, dst, src, alignment, 0);
+        dst = dst.withDisplacement(dst.displacement + memSize);
+      }
+    }
+  }
+
+  /// `Alignment(size)`.
+  static Alignment _alignmentOf(int size) =>
+      Alignment.values.firstWhere((a) => a.size == size);
 
   /// Port of `emit_vm()` (ujit/unicompiler_x86.cpp).
   void _emitVMX86(
       UniOpVM op, BaseReg dst, X86Mem src, Alignment alignment, int idx) {
-    // Dart conveniences (not upstream ops): broadcast loads, lowered like
-    // upstream's `v_broadcast_u16/u32/u64(dst, mem)`.
     switch (op) {
-      case UniOpVM.loadDup16:
-        _emit2vX86(UniOpVV.broadcastU16, dst, src);
-        return;
-      case UniOpVM.loadDup32:
-        _emit2vX86(UniOpVV.broadcastU32, dst, src);
-        return;
-      case UniOpVM.loadDup64:
-        _emit2vX86(UniOpVV.broadcastU64, dst, src);
-        return;
       case UniOpVM.loadInsertU8:
       case UniOpVM.loadInsertU16:
       case UniOpVM.loadInsertU32:
@@ -728,12 +387,18 @@ mixin UniCompilerX86 on UniCompilerBase {
           return;
 
         case UniOpVM.load16U16:
-          // Deviation from upstream: without AVX512-FP16 it falls through
-          // after VPINSRW and also emits `op_info.avx_inst_id`, VMOVSH, an
-          // AVX512-FP16 instruction (its log shows `vpinsrw xmm0, xmm0,
-          // [rdi+32], 0; vmovsh xmm0, word ptr [rdi+32]`).
-          _avxZeroX86(xmm);
-          _emitX86(X86InstId.kVpinsrw, [xmm, xmm, src.withSize(2), Imm(0)]);
+          if (!hasAvx512Fp16) {
+            // Deviations from upstream, which sets the memory size to 1
+            // (its intermediate validation rejects `vpinsrw d@xmm, d@xmm,
+            // byte ptr [p@gpq], 0`) and falls through after VPINSRW, also
+            // emitting `op_info.avx_inst_id`, VMOVSH, an AVX512-FP16
+            // instruction (its log shows `vpinsrw xmm0, xmm0, [rdi+32], 0;
+            // vmovsh xmm0, word ptr [rdi+32]`).
+            _avxZeroX86(xmm);
+            _emitX86(X86InstId.kVpinsrw, [xmm, xmm, src.withSize(2), Imm(0)]);
+            return;
+          }
+          _emitX86(info.avxInstId, [xmm, src.withSize(info.memSize)]);
           return;
 
         case UniOpVM.load32U32:
@@ -761,11 +426,9 @@ mixin UniCompilerX86 on UniCompilerBase {
         case UniOpVM.loadNU64:
         case UniOpVM.loadNF32:
         case UniOpVM.loadNF64:
-          final d = info.memSize == 16
-              ? xmm
-              : info.memSize == 32
-                  ? X86Ymm(dst.id)
-                  : dst;
+          final d = info.memSize == 0
+              ? dst
+              : _vecOfSizeIndexX86(dst, info.memSize >> 5);
           _emitX86(
               _isAlignedX86(alignment, d.size)
                   ? X86InstId.kVmovaps
@@ -1010,11 +673,9 @@ mixin UniCompilerX86 on UniCompilerBase {
         case UniOpMV.storeNU64:
         case UniOpMV.storeNF32:
         case UniOpMV.storeNF64:
-          final s = info.memSize == 16
-              ? xmm
-              : info.memSize == 32
-                  ? X86Ymm(src.id)
-                  : src;
+          final s = info.memSize == 0
+              ? src
+              : _vecOfSizeIndexX86(src, info.memSize >> 5);
           _emitX86(
               _isAlignedX86(alignment, s.size)
                   ? X86InstId.kVmovaps
@@ -1194,15 +855,9 @@ mixin UniCompilerX86 on UniCompilerBase {
       };
 
   /// Port of `emit_2v()` (ujit/unicompiler_x86.cpp).
-  ///
-  /// As a Dart convenience `mov` also moves general purpose registers.
   void _emit2vX86(UniOpVV op, Operand dst_, Operand src_) {
     if (dst_ is! BaseReg) {
       throw ArgumentError('SIMD destination must be a register');
-    }
-    if (op == UniOpVV.mov && (dst_.isGp || (src_ is BaseReg && src_.isGp))) {
-      _vMovX86(dst_, src_);
-      return;
     }
 
     var dst = dst_;
@@ -1297,12 +952,7 @@ mixin UniCompilerX86 on UniCompilerBase {
                   Bcst.k32,
                   dstXmm);
               if (src is X86Mem) {
-                _emitX86(insertInstId, [
-                  dstXmm,
-                  pred,
-                  src.withSize(elementSize == 0 ? 1 : 2),
-                  Imm(0)
-                ]);
+                _emitX86(insertInstId, [dstXmm, pred, src, Imm(0)]);
                 _emitX86(X86InstId.kVpshufb, [dstXmm, dstXmm, pred]);
               } else {
                 _emitX86(X86InstId.kVpshufb,
@@ -1317,8 +967,7 @@ mixin UniCompilerX86 on UniCompilerBase {
                 if (dst is X86Xmm && bcstInstId == X86InstId.kVbroadcastsd) {
                   bcstInstId = X86InstId.kVmovddup;
                 }
-                _emitX86(
-                    bcstInstId, [dst, src.withSize(elementSize == 2 ? 4 : 8)]);
+                _emitX86(bcstInstId, [dst, src]);
                 return;
               }
               final srcXmm = X86Xmm((src as BaseReg).id);
@@ -1799,7 +1448,7 @@ mixin UniCompilerX86 on UniCompilerBase {
         if (src is BaseReg) {
           _emitX86(X86InstId.kPshufd, [dst, src, Imm(_shufImm4(0, 0, 0, 0))]);
         } else {
-          _emitX86(X86InstId.kMovd, [dst, (src as X86Mem).withSize(4)]);
+          _emitX86(X86InstId.kMovd, [dst, src]);
           _emitX86(X86InstId.kPshufd, [dst, dst, Imm(_shufImm4(0, 0, 0, 0))]);
         }
         return;
@@ -1811,7 +1460,6 @@ mixin UniCompilerX86 on UniCompilerBase {
           _emitX86(X86InstId.kMovq, [dst, _asGpX86(src, 64)]);
           src = dst;
         }
-        if (src is X86Mem) src = src.withSize(8);
         if (hasSse3) {
           _emitX86(X86InstId.kMovddup, [dst, src]);
         } else if (src is BaseReg) {
@@ -1924,26 +1572,26 @@ mixin UniCompilerX86 on UniCompilerBase {
         if (hi) {
           if (src is BaseReg) {
             _sseMovX86(dst, src);
-            final zero =
+            Operand zero() =>
                 _simdConstX86(VecConstTable.p_0000000000000000, Bcst.kNA, dst);
             switch (op) {
               case UniOpVV.cvtI8HiToI16:
                 _emitX86(X86InstId.kPunpckhbw, [dst, dst]);
                 _emitX86(X86InstId.kPsraw, [dst, Imm(8)]);
               case UniOpVV.cvtU8HiToU16:
-                _emitX86(X86InstId.kPunpckhbw, [dst, zero]);
+                _emitX86(X86InstId.kPunpckhbw, [dst, zero()]);
               case UniOpVV.cvtI16HiToI32:
                 _emitX86(X86InstId.kPunpckhwd, [dst, dst]);
                 _emitX86(X86InstId.kPsrad, [dst, Imm(16)]);
               case UniOpVV.cvtU16HiToU32:
-                _emitX86(X86InstId.kPunpckhwd, [dst, zero]);
+                _emitX86(X86InstId.kPunpckhwd, [dst, zero()]);
               case UniOpVV.cvtI32HiToI64:
                 final tmp = newVecWithWidth(VecWidth.k128, '@tmp');
                 _sseMovX86(tmp, dst);
                 _emitX86(X86InstId.kPsrad, [tmp, Imm(31)]);
                 _emitX86(X86InstId.kPunpckhdq, [dst, tmp]);
               default:
-                _emitX86(X86InstId.kPunpckhdq, [dst, zero]);
+                _emitX86(X86InstId.kPunpckhdq, [dst, zero()]);
             }
             return;
           }
@@ -2124,7 +1772,7 @@ mixin UniCompilerX86 on UniCompilerBase {
 
   BaseReg _copyVecX86(Operand src) {
     final t = _tmpVecX86();
-    _vMovX86(t, src);
+    _sseMovX86(t, src);
     return t;
   }
 
@@ -2246,9 +1894,9 @@ mixin UniCompilerX86 on UniCompilerBase {
     const kLT = 1, kNLT = 5, kNLE = 6;
     final maxn = _constX86(
         isF32 ? VecConstTable.f32_round_magic : VecConstTable.f64_round_magic);
-    final t1 = _tmpVecX86();
-    final t2 = _tmpVecX86();
-    final t3 = _tmpVecX86();
+    final t1 = _newSimilarRegX86(dst, '@t1');
+    final t2 = _newSimilarRegX86(dst, '@t2');
+    final t3 = _newSimilarRegX86(dst, '@t3');
 
     if (roundMode == 3 && (fm == 0 || fm == 1)) {
       final uc = this as UniCompiler;
@@ -2343,157 +1991,201 @@ mixin UniCompilerX86 on UniCompilerBase {
   }
 
   /// Port of the kLoadInsert* cases of `UniCompiler::emit_vm()`
-  /// (unicompiler_x86.cpp). Only 64-bit targets are supported.
+  /// (unicompiler_x86.cpp).
   void _loadInsertX86(UniOpVM op, BaseReg dst, X86Mem src, int idx) {
+    final opInfo = kX86OpcodeInfo2vm[op.index];
+
     if (hasAvx) {
+      // AVX Implementation
+      // ------------------
       switch (op) {
         case UniOpVM.loadInsertU8:
         case UniOpVM.loadInsertU16:
         case UniOpVM.loadInsertU32:
         case UniOpVM.loadInsertF32:
+          dst = X86Xmm(dst.id);
+          _emitX86(opInfo.avxInstId,
+              [dst, dst, src, Imm(_loadInsertImmX86(op, idx))]);
+          return;
+
         case UniOpVM.loadInsertU64:
-          final (id, size) = switch (op) {
-            UniOpVM.loadInsertU8 => (X86InstId.kVpinsrb, 1),
-            UniOpVM.loadInsertU16 => (X86InstId.kVpinsrw, 2),
-            UniOpVM.loadInsertU64 => (X86InstId.kVpinsrq, 8),
-            _ => (X86InstId.kVpinsrd, 4),
-          };
-          // As upstream: `dst = dst.as<Vec>().xmm()`.
-          final x = X86Xmm(dst.id);
-          cc.inst(id, [x, x, src.withSize(size), Imm(idx)]);
+          dst = X86Xmm(dst.id);
+          if (is64Bit) {
+            _emitX86(opInfo.avxInstId, [dst, dst, src, Imm(idx)]);
+          } else if (idx == 0) {
+            _emitX86(X86InstId.kVmovlpd, [dst, dst, src]);
+          } else {
+            _emitX86(X86InstId.kVmovhpd, [dst, dst, src]);
+          }
+          return;
+
         case UniOpVM.loadInsertF32x2:
-          cc.inst(idx == 0 ? X86InstId.kVmovlps : X86InstId.kVmovhps,
-              [dst, dst, src.withSize(8)]);
+          _emitX86(idx == 0 ? X86InstId.kVmovlps : X86InstId.kVmovhps,
+              [dst, dst, src]);
+          return;
+
         case UniOpVM.loadInsertF64:
-          cc.inst(idx == 0 ? X86InstId.kVmovlpd : X86InstId.kVmovhpd,
-              [dst, dst, src.withSize(8)]);
+          _emitX86(idx == 0 ? X86InstId.kVmovlpd : X86InstId.kVmovhpd,
+              [dst, dst, src]);
+          return;
+
         default:
-          throw UnimplementedError('_loadInsertX86: $op');
+          throw StateError('unreachable: $op');
       }
-      return;
     }
 
+    // SSE Implementation
+    // ------------------
     switch (op) {
       case UniOpVM.loadInsertU16:
-        // Upstream emits `pinsrw dst, dst, idx` here, which looks like a bug;
-        // the inserted value is the memory operand.
-        cc.inst(X86InstId.kPinsrw, [dst, src.withSize(2), Imm(idx)]);
+        // Deviation from upstream, which emits `pinsrw dst, dst, idx` (the
+        // destination instead of the memory operand); upstream's
+        // intermediate validation rejects it (`InvalidInstruction: pinsrw
+        // d@xmm, d@xmm, 0`).
+        _emitX86(opInfo.sseInstId, [dst, src, Imm(idx)]);
+        return;
+
       case UniOpVM.loadInsertF32:
       case UniOpVM.loadInsertU8:
       case UniOpVM.loadInsertU32:
       case UniOpVM.loadInsertU64:
-        final u = op == UniOpVM.loadInsertF32 ? UniOpVM.loadInsertU32 : op;
-        if (hasSse41) {
-          final (id, size) = switch (u) {
-            UniOpVM.loadInsertU8 => (X86InstId.kPinsrb, 1),
-            UniOpVM.loadInsertU64 => (X86InstId.kPinsrq, 8),
-            _ => (X86InstId.kPinsrd, 4),
-          };
-          cc.inst(id, [dst, src.withSize(size), Imm(idx)]);
+        final imm = _loadInsertImmX86(op, idx);
+        if (op == UniOpVM.loadInsertF32) op = UniOpVM.loadInsertU32;
+
+        if (hasSse41 && (op != UniOpVM.loadInsertU64 || is64Bit)) {
+          _emitX86(opInfo.sseInstId, [dst, src, Imm(imm)]);
           return;
         }
-        if (u == UniOpVM.loadInsertU8) {
-          // Upstream merges the byte through a high-byte register (AH...);
-          // those cannot be allocated freely, so merge with shifts instead.
-          final uc = this as UniCompiler;
-          final tmp = uc.newGp32('@tmp');
-          cc.inst(X86InstId.kPextrw, [tmp, dst, Imm(idx ~/ 2)]);
-          final byte = uc.newGp32('@byte');
-          cc.inst(X86InstId.kMovzx, [byte, src.withSize(1)]);
+
+        if (op == UniOpVM.loadInsertU8) {
+          final tmp = (this as UniCompiler).newGp32('@tmp') as X86Gp;
+          src = src.withSize(1);
+          _emitX86(X86InstId.kPextrw, [tmp, dst, Imm(idx ~/ 2)]);
           if (idx & 1 != 0) {
-            cc.inst(X86InstId.kShl, [byte, Imm(8)]);
-            cc.inst(X86InstId.kAnd, [tmp, Imm(0xFF)]);
+            _emitX86(X86InstId.kMov, [tmp.as8h, src]);
           } else {
-            cc.inst(X86InstId.kAnd, [tmp, Imm(0xFF00)]);
+            _emitX86(X86InstId.kMov, [tmp.as8, src]);
           }
-          cc.inst(X86InstId.kOr, [tmp, byte]);
-          cc.inst(X86InstId.kPinsrw, [dst, tmp, Imm(idx ~/ 2)]);
+          _emitX86(X86InstId.kPinsrw, [dst, tmp, Imm(idx ~/ 2)]);
           return;
         }
-        if (u == UniOpVM.loadInsertU32) {
+
+        if (op == UniOpVM.loadInsertU32) {
           if (idx == 0) {
-            final tmp = _tmpVecX86();
-            cc.inst(X86InstId.kMovd, [tmp, src.withSize(4)]);
-            cc.inst(X86InstId.kMovss, [dst, tmp]);
+            final tmp = newVecWithWidth(VecWidth.k128, '@tmp');
+            _emitX86(X86InstId.kMovd, [tmp, src]);
+            _emitX86(X86InstId.kMovss, [dst, tmp]);
           } else {
-            cc.inst(X86InstId.kPinsrw, [dst, src.withSize(2), Imm(idx * 2)]);
-            cc.inst(X86InstId.kPinsrw, [
-              dst,
-              X86Mem(
-                  base: src.base,
-                  index: src.index,
-                  scale: src.scale,
-                  displacement: src.displacement + 2,
-                  size: 2,
-                  segment: src.segment,
-                  label: src.label,
-                  regHome: src.regHome),
-              Imm(idx * 2 + 1)
-            ]);
+            _emitX86(X86InstId.kPinsrw, [dst, src, Imm(idx * 2)]);
+            src = src.withDisplacement(src.displacement + 2);
+            _emitX86(X86InstId.kPinsrw, [dst, src, Imm(idx * 2 + 1)]);
           }
           return;
         }
-        cc.inst(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd,
-            [dst, src.withSize(8)]);
+
+        assert(op == UniOpVM.loadInsertU64);
+        _emitX86(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd, [dst, src]);
+        return;
+
       case UniOpVM.loadInsertF32x2:
-        cc.inst(idx == 0 ? X86InstId.kMovlps : X86InstId.kMovhps,
-            [dst, src.withSize(8)]);
+        _emitX86(idx == 0 ? X86InstId.kMovlps : X86InstId.kMovhps, [dst, src]);
+        return;
+
       case UniOpVM.loadInsertF64:
-        cc.inst(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd,
-            [dst, src.withSize(8)]);
+        _emitX86(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd, [dst, src]);
+        return;
+
       default:
-        throw UnimplementedError('_loadInsertX86: $op');
+        throw StateError('unreachable: $op');
     }
   }
 
+  /// The immediate of the `[v]pinsr*` / `[v]insertps` of a kLoadInsert*.
+  ///
+  /// Deviation from upstream, which passes the element index to `insertps`
+  /// too, whose immediate is `count_d << 4 | zmask`: index 1 zeroes element 0
+  /// and inserts into element 0 (proven by running upstream's SSE4.1 code,
+  /// tool/upstream_repro/ujit_x86_bugs.cpp); the port uses `idx << 4`.
+  static int _loadInsertImmX86(UniOpVM op, int idx) =>
+      op == UniOpVM.loadInsertF32 ? idx << 4 : idx;
+
   /// Port of the kStoreExtract* cases of `UniCompiler::emit_mv()`
-  /// (unicompiler_x86.cpp). Only 64-bit targets are supported.
+  /// (unicompiler_x86.cpp).
   void _storeExtractX86(UniOpMV op, X86Mem dst, BaseReg src, int idx) {
-    // As upstream, the AVX path extracts from the XMM part
-    // (`src = src.xmm()`).
-    if (hasAvx) src = X86Xmm(src.id);
-    if (op == UniOpMV.storeExtractU32 && idx == 0) {
-      cc.inst(
-          hasAvx ? X86InstId.kVmovd : X86InstId.kMovd, [dst.withSize(4), src]);
-      return;
-    }
-    if (op == UniOpMV.storeExtractU64 && idx == 0) {
-      cc.inst(
-          hasAvx ? X86InstId.kVmovq : X86InstId.kMovq, [dst.withSize(8), src]);
-      return;
-    }
-    final (int pextr, int vpextr, int size) = switch (op) {
-      UniOpMV.storeExtractU16 => (X86InstId.kPextrw, X86InstId.kVpextrw, 2),
-      UniOpMV.storeExtractU32 => (X86InstId.kPextrd, X86InstId.kVpextrd, 4),
-      _ => (X86InstId.kPextrq, X86InstId.kVpextrq, 8),
-    };
+    final opInfo = kX86OpcodeInfo2mv[op.index];
+
     if (hasAvx) {
-      cc.inst(vpextr, [dst.withSize(size), src, Imm(idx)]);
+      // AVX Implementation
+      // ------------------
+      src = X86Xmm(src.id);
+
+      if (op == UniOpMV.storeExtractU32 && idx == 0) {
+        _emitX86(X86InstId.kVmovd, [dst, src]);
+        return;
+      }
+
+      if (op == UniOpMV.storeExtractU64) {
+        if (idx == 0) {
+          _emitX86(X86InstId.kVmovq, [dst, src]);
+          return;
+        } else if (!is64Bit) {
+          _emitX86(X86InstId.kVmovhpd, [dst, src]);
+          return;
+        }
+      }
+
+      _emitX86(opInfo.avxInstId, [dst, src, Imm(idx)]);
       return;
     }
-    if (op == UniOpMV.storeExtractU64 && idx == 1) {
-      cc.inst(X86InstId.kMovhps, [dst.withSize(8), src]);
+
+    // SSE Implementation
+    // ------------------
+    if (op == UniOpMV.storeExtractU32 && idx == 0) {
+      _emitX86(X86InstId.kMovd, [dst, src]);
       return;
     }
+
+    if (op == UniOpMV.storeExtractU64) {
+      if (idx == 0) {
+        _emitX86(X86InstId.kMovq, [dst, src]);
+        return;
+      }
+      if (idx == 1) {
+        _emitX86(X86InstId.kMovhps, [dst, src]);
+        return;
+      }
+    }
+
     if (hasSse41) {
-      cc.inst(pextr, [dst.withSize(size), src, Imm(idx)]);
+      _emitX86(opInfo.sseInstId, [dst, src, Imm(idx)]);
       return;
     }
-    // No SSE4.1: PEXTRW to memory and PEXTRD do not exist in SSE2.
+
+    // SSE4.1 not available - only required when extracting 16-bit and 32-bit
+    // quantities as 64-bit quantities were already handled. Additionally,
+    // there is no PEXTRW instruction in SSE2 that would extract to memory,
+    // this instruction was added by SSE4.1 as well (there are actually two
+    // forms of PEXTRW).
     if (op == UniOpMV.storeExtractU16) {
-      final tmp = (this as UniCompiler).newGp32('@pextrw_tmp');
-      cc.inst(X86InstId.kPextrw, [tmp, src, Imm(idx)]);
-      cc.inst(X86InstId.kMov, [dst.withSize(2), (tmp as X86Gp).as16]);
+      final tmp = (this as UniCompiler).newGp32('@pextrw_tmp') as X86Gp;
+      _emitX86(X86InstId.kPextrw, [tmp, src, Imm(idx)]);
+      // Deviation from upstream, which stores the 32-bit `tmp` (`mov [m],
+      // eax` writes 4 bytes; proven by running upstream's SSE2 code, which
+      // overwrites the two bytes after the element); the port stores its
+      // 16-bit part.
+      _emitX86(X86InstId.kMov, [dst, tmp.as16]);
       return;
     }
+
     if (op == UniOpMV.storeExtractU32) {
-      final tmp = _tmpVecX86();
-      cc.inst(X86InstId.kPshufd,
-          [tmp, src, Imm(idx | (idx << 2) | (idx << 4) | (idx << 6))]);
-      cc.inst(X86InstId.kMovd, [dst.withSize(4), tmp]);
+      final tmp = newVecWithWidth(VecWidth.k128, '@pextrd_tmp');
+      _emitX86(
+          X86InstId.kPshufd, [tmp, src, Imm(_shufImm4(idx, idx, idx, idx))]);
+      _emitX86(X86InstId.kMovd, [dst, tmp]);
       return;
     }
-    throw UnimplementedError('_storeExtractX86: $op');
+
+    throw StateError('unreachable: $op');
   }
 
   /// Error for an operation whose x86 lowering needs a CPU extension that is
@@ -2888,14 +2580,18 @@ mixin UniCompilerX86 on UniCompilerBase {
     if (dst_ is! BaseReg || src1_ is! BaseReg) {
       throw ArgumentError('SIMD operands must be registers');
     }
-    if (op.index >= kX86OpcodeInfo3v.length) {
+    final X86UniOpVInfo info;
+    if (op.index >= UniOpVVV.permuteU8.index) {
+      info = kX86OpcodeInfo3vPermute[op.index - UniOpVVV.permuteU8.index];
+    } else if (op.index >= kX86OpcodeInfo3v.length) {
       throw UnsupportedError('UniCompiler x86: $op is an AArch64 operation');
+    } else {
+      info = kX86OpcodeInfo3v[op.index];
     }
 
     var dst = dst_;
     var src1v = _cloneAsX86(src1_, dst);
     var src2 = src2_;
-    final info = kX86OpcodeInfo3v[op.index];
 
     if (hasAvx) {
       // AVX Implementation
@@ -3731,7 +3427,7 @@ mixin UniCompilerX86 on UniCompilerBase {
         // [D C] -> [D B]
         final tmp = _newSimilarRegX86(dst, '@tmp');
         if (src2 is X86Mem) {
-          final m = src2.withSize(8);
+          final m = src2;
           _sseMovX86(dst, src1v);
           _vSwapF64X86(tmp, dst);
           _emitX86(X86InstId.kMovhpd, [dst, m]);
@@ -3756,7 +3452,7 @@ mixin UniCompilerX86 on UniCompilerBase {
       case UniOpVVV.combineLoHiF64:
         // dst = {src1.u64[0], src2.u64[1]} (high, low).
         if (src2 is X86Mem) {
-          final m = src2.withDisplacement(src2.displacement + 8).withSize(8);
+          final m = src2.withDisplacement(src2.displacement + 8);
           _emitX86(X86InstId.kPshufd, [dst, src1v, Imm(_shufImm4(1, 0, 1, 0))]);
           _emitX86(X86InstId.kMovlpd, [dst, m]);
           return;
@@ -3783,7 +3479,7 @@ mixin UniCompilerX86 on UniCompilerBase {
         // dst = {src1.u64[1], src2.u64[0]} (high, low).
         if (src2 is X86Mem) {
           _sseMovX86(dst, src1v);
-          _emitX86(X86InstId.kMovlpd, [dst, src2.withSize(8)]);
+          _emitX86(X86InstId.kMovlpd, [dst, src2]);
         } else if (_isSameVecX86(dst, src2)) {
           // dst = {src1.u64[1], dst.u64[0]}
           _emitX86(X86InstId.kShufpd, [dst, src1v, Imm(0x2)]);
@@ -3844,27 +3540,33 @@ mixin UniCompilerX86 on UniCompilerBase {
       _emit2viX86(UniOpVVI.swizzleF64x2, dst, src, swizzle2(0, 1).value);
 
   /// SSE2 emulation of `kSwizzlev_U8` (pshufb) from `emit_3v()`: the table
-  /// and the clamped indices go through a stack buffer.
+  /// and the clamped indices go through `tmp_stack(kCustom, 64)`. This is
+  /// basically a very slow emulation as there is no way how to implement
+  /// this operation with SSE2 SIMD.
   ///
-  /// Deviations from upstream: upstream loads the 0x0F mask with `vmovaps`,
-  /// a VEX instruction, in this SSE2-only path (its log shows
-  /// `vmovaps xmm0, [rax+256]` when built with SSE2 features only), which
-  /// faults on every CPU that takes it; the port uses `movaps`. Upstream
-  /// merges the second byte through a high-byte register (`mov ah, [m]`),
-  /// which the port's allocator cannot constrain to AL..BL, so the byte is
-  /// shifted into place instead.
+  /// Deviations from upstream (both proven with upstream built with SSE2
+  /// features only and intermediate validation):
+  ///  - upstream loads the 0x0F mask with `vmovaps`, a VEX instruction
+  ///    (`vmovaps xmm0, [rax+256]`), which faults on every CPU that takes
+  ///    this path; the port uses `movaps`;
+  ///  - upstream sets the size of the byte-sized stack operand before the
+  ///    two 16-byte `movaps` stores, which its validation rejects
+  ///    (`InvalidInstruction: movaps byte ptr [&tmp_stack@gpq], a@xmm`); the
+  ///    port stores them with a 16-byte operand.
   void _swizzlevU8Sse2X86(BaseReg dst, BaseReg src1v, Operand src2) {
-    final stack = (cc as X86Compiler).newStack(64, 16, 'tmp_stack');
-    final mData = stack.withSize(1);
-    final mPred = mData.withDisplacement(mData.displacement + 32);
+    final uc = this as UniCompiler;
+    var mData = uc.tmpStack(StackId.kCustom, 64) as X86Mem;
+    var mPred = mData.withDisplacement(mData.displacement + 32);
 
-    _emitX86(X86InstId.kMovaps, [stack.withSize(16), src1v]);
+    mData = mData.withSize(1);
+    mPred = mPred.withSize(1);
+
+    _emitX86(X86InstId.kMovaps, [mData.withSize(16), src1v]);
 
     // The trick is to AND all indexes by 0x0F and then to do unsigned
     // minimum so all indexes are in [0, 17) range, where index 16 maps to
     // zero.
     final tmp = _newSimilarRegX86(dst, '@tmp');
-    final uc = this as UniCompiler;
     _emitX86(X86InstId.kMovaps, [
       tmp,
       uc.simdMemConst(VecConstTable.p_0F0F0F0F0F0F0F0F, Bcst.kNA,
@@ -3880,26 +3582,24 @@ mixin UniCompilerX86 on UniCompilerBase {
     _emitX86(X86InstId.kMov,
         [mData.withDisplacement(mData.displacement + 16), Imm(0)]);
 
-    final acc = uc.newGpz('@acc');
-    final idx = uc.newGpz('@idx');
-    final acc32 = X86Gp.r32(acc.id);
-    final idx32 = X86Gp.r32(idx.id);
+    final acc = uc.newGpz('@acc') as X86Gp;
+    final idx = uc.newGpz('@idx') as X86Gp;
 
     // Process 2 bytes at a time, then use PINSRW to merge them with the
     // destination.
     for (var i = 0; i < 8; i++) {
-      _emitX86(X86InstId.kMovzx,
-          [acc32, mPred.withDisplacement(mPred.displacement + 2 * i)]);
-      _emitX86(X86InstId.kMovzx,
-          [idx32, mPred.withDisplacement(mPred.displacement + 2 * i + 1)]);
-      _emitX86(X86InstId.kMovzx, [acc32, _withIndexX86(mData, acc)]);
-      _emitX86(X86InstId.kMovzx, [idx32, _withIndexX86(mData, idx)]);
-      _emitX86(X86InstId.kShl, [idx32, Imm(8)]);
-      _emitX86(X86InstId.kOr, [acc32, idx32]);
+      _emitX86(X86InstId.kMovzx, [acc.as32, mPred]);
+      mPred = mPred.withDisplacement(mPred.displacement + 1);
+      _emitX86(X86InstId.kMovzx, [idx.as32, mPred]);
+      mPred = mPred.withDisplacement(mPred.displacement + 1);
+
+      _emitX86(X86InstId.kMovzx, [acc, _withIndexX86(mData, acc)]);
+      _emitX86(X86InstId.kMov, [acc.as8h, _withIndexX86(mData, idx)]);
+
       if (i == 0) {
-        _emitX86(X86InstId.kMovd, [dst, acc32]);
+        _emitX86(X86InstId.kMovd, [dst, acc.as32]);
       } else {
-        _emitX86(X86InstId.kPinsrw, [dst, acc32, Imm(i)]);
+        _emitX86(X86InstId.kPinsrw, [dst, acc.as32, Imm(i)]);
       }
     }
   }
@@ -4033,8 +3733,11 @@ mixin UniCompilerX86 on UniCompilerBase {
           return;
 
         case UniOpVVI.swizzleF64x2:
-          if (imm == _swz00) {
+          // Intrinsic (AVX | AVX512).
+          if (imm == _swz00 && dst is! X86Zmm) {
             _emitX86(X86InstId.kVmovddup, [dst, src]);
+          } else if (imm == _swz00 && src is BaseReg) {
+            _emitX86(X86InstId.kVunpcklpd, [dst, src, src]);
           } else if (imm == _swz11 && src is BaseReg) {
             _emitX86(X86InstId.kVunpckhpd, [dst, src, src]);
           } else if (src is BaseReg) {
@@ -4057,25 +3760,50 @@ mixin UniCompilerX86 on UniCompilerBase {
         case UniOpVVI.extractV128I64:
         case UniOpVVI.extractV128F32:
         case UniOpVVI.extractV128F64:
-          if (imm >= 4) throw ArgumentError('extractV128 index $imm');
+          // Intrinsic (AVX | AVX512).
+          assert(imm < 4);
           dst = X86Xmm(dst.id);
+
           if (src is X86Mem) {
-            _emitX86(X86InstId.kVmovdqu, [
-              dst,
-              src.withDisplacement(src.displacement + imm * 16).withSize(16)
-            ]);
+            (this as UniCompiler).vLoadu128(
+                dst, src.withDisplacement(src.displacement + imm * 16));
             return;
           }
-          if (src is X86Ymm) {
-            if (imm >= 2) throw ArgumentError('extractV128 index $imm');
+
+          if (src is X86Zmm) {
+            assert(imm < 4);
+            _emitX86(X86InstId.kVextracti32x4, [dst, src, Imm(imm)]);
+          } else if (src is X86Ymm) {
+            assert(imm < 2);
             _emitX86(X86InstId.kVextractf128, [dst, src, Imm(imm)]);
+          } else {
+            throw UnsupportedError('UniCompiler x86: $op of a 128-bit vector');
+          }
+          return;
+
+        case UniOpVVI.extractV256I32:
+        case UniOpVVI.extractV256I64:
+        case UniOpVVI.extractV256F32:
+        case UniOpVVI.extractV256F64:
+          // Intrinsic (AVX | AVX512).
+          assert(imm < 2);
+          dst = X86Ymm(dst.id);
+
+          if (src is X86Mem) {
+            (this as UniCompiler).vLoadu256(
+                dst, src.withDisplacement(src.displacement + imm * 32));
             return;
           }
-          throw UnsupportedError('UniCompiler x86: $op of $src');
+
+          if (src is! X86Zmm) {
+            throw UnsupportedError(
+                'UniCompiler x86: $op of a ${src.runtimeType}');
+          }
+          _emitX86(X86InstId.kVextracti32x8, [dst, src, Imm(imm)]);
+          return;
 
         default:
-          // extractV256* needs a 512-bit source (AVX-512).
-          throw _requiresX86(op, info.avxExt.name.substring(1));
+          throw StateError('unreachable: $op');
       }
     }
 
@@ -4612,8 +4340,12 @@ mixin UniCompilerX86 on UniCompilerBase {
         // Deviation from upstream, which emits `v_xor_i32(dst, src2, src1)`:
         // with a memory src2 that reads an unrelated register (its SSE2
         // log shows `movaps xmm0, xmm7` and never reads the memory); XOR is
-        // commutative, so src1 (a register) goes first.
-        _emit3vX86(UniOpVVV.xorU32, dst, src1, src2);
+        // commutative, so with a memory src2 src1 (a register) goes first.
+        if (src2 is X86Mem) {
+          _emit3vX86(UniOpVVV.xorU32, dst, src1, src2);
+        } else {
+          _emit3vX86(UniOpVVV.xorU32, dst, src2, src1);
+        }
         _emit3vX86(UniOpVVV.andU32, dst, dst, src3);
         _emit3vX86(UniOpVVV.xorU32, dst, dst, src1);
       }
@@ -4673,25 +4405,6 @@ mixin UniCompilerX86 on UniCompilerBase {
     _emitX86(facc, [dst, src3]);
   }
 
-  void _emit5vX86(UniOpVVVVV op, Operand dst, Operand src1, Operand src2,
-      Operand src3, Operand src4) {
-    throw UnimplementedError('_emit5vX86: $op not implemented');
-  }
-
-  void _emit9vX86(
-      UniOpVVVVVVVVV op,
-      Operand dst,
-      Operand src1,
-      Operand src2,
-      Operand src3,
-      Operand src4,
-      Operand src5,
-      Operand src6,
-      Operand src7,
-      Operand src8) {
-    throw UnimplementedError('_emit9vX86: $op not implemented');
-  }
-
   // ---------------------------------------------------------------------------
   // General purpose instructions: port of emit_mov/emit_m/emit_rm/emit_mr/
   // emit_cmov/emit_select/emit_2i/emit_3i/emit_j_if and ConditionApplier
@@ -4728,6 +4441,108 @@ mixin UniCompilerX86 on UniCompilerBase {
     _emitX86(X86InstId.kLea, [dst, m]);
   }
 
+  /// `adds_u8()`: `dst = min(src1 + src2, 255)`.
+  void _addsU8X86(BaseReg dst, BaseReg src1, BaseReg src2) {
+    final d = dst as X86Gp;
+    if (dst.id == src1.id) {
+      _emitX86(X86InstId.kAdd, [d.as8, (src2 as X86Gp).as8]);
+    } else if (dst.id == src2.id) {
+      _emitX86(X86InstId.kAdd, [d.as8, (src1 as X86Gp).as8]);
+    } else {
+      _emitX86(X86InstId.kMov, [dst, src1]);
+      _emitX86(X86InstId.kAdd, [dst, src2]);
+    }
+
+    final u8Msk = (this as UniCompiler).newGp32('@u8_msk') as X86Gp;
+    _emitX86(X86InstId.kSbb, [u8Msk, u8Msk]);
+    _emitX86(X86InstId.kOr, [d.as8, u8Msk.as8]);
+  }
+
+  /// `inv_u8()`: `dst = src ^ 0xFF`.
+  void _invU8X86(BaseReg dst, BaseReg src) {
+    if (dst.id != src.id) _emitX86(X86InstId.kMov, [dst, src]);
+    _emitX86(X86InstId.kXor, [(dst as X86Gp).as8, Imm(0xFF)]);
+  }
+
+  /// `div_255_u32()`.
+  void _div255U32X86(BaseReg dst, BaseReg src) {
+    if (dst.id == src.id) {
+      // tmp = src + 128;
+      // dst = (tmp + (tmp >> 8)) >> 8
+      final tmp = _newSimilarGpX86(dst, '@tmp');
+      _emitX86(X86InstId.kSub, [dst, Imm(-128)]);
+      _emitX86(X86InstId.kMov, [tmp, dst]);
+      _emitX86(X86InstId.kShr, [tmp, Imm(8)]);
+      _emitX86(X86InstId.kAdd, [dst, tmp]);
+      _emitX86(X86InstId.kShr, [dst, Imm(8)]);
+    } else {
+      // dst = (src + 128 + ((src + 128) >> 8)) >> 8
+      _leaX86(dst, X86Mem.base(src, disp: 128));
+      _emitX86(X86InstId.kShr, [dst, Imm(8)]);
+      _leaX86(dst, X86Mem.baseIndexScale(dst, src, 1, disp: 128));
+      _emitX86(X86InstId.kShr, [dst, Imm(8)]);
+    }
+  }
+
+  /// `mul_257_hu16()`.
+  void _mul257Hu16X86(BaseReg dst, BaseReg src) {
+    _emitX86(X86InstId.kImul, [dst, src, Imm(257)]);
+    _emitX86(X86InstId.kShr, [dst, Imm(16)]);
+  }
+
+  /// `add_scaled()`: `dst += a * b`.
+  void _addScaledX86(BaseReg dst, BaseReg a, int b) {
+    switch (b) {
+      case 1:
+        _emitX86(X86InstId.kAdd, [dst, a]);
+      case 2:
+      case 4:
+      case 8:
+        _leaX86(dst, X86Mem.baseIndexScale(dst, a, b));
+      default:
+        final tmp = _newSimilarGpX86(dst, '@tmp');
+        _emitX86(X86InstId.kImul, [tmp, a, Imm(b)]);
+        _emitX86(X86InstId.kAdd, [dst, tmp]);
+    }
+  }
+
+  /// `add_ext()`: `dst = src + idx * scale + disp`.
+  void _addExtX86(BaseReg dst, BaseReg src_, BaseReg idx_, int scale,
+      [int disp = 0]) {
+    assert(scale != 0);
+    final bits = _gpBitsX86(dst);
+    final src = _asGpX86(src_, bits);
+    final idx = _asGpX86(idx_, bits);
+
+    switch (scale) {
+      case 1:
+      case 2:
+      case 4:
+      case 8:
+        if (scale == 1 && dst.id == src.id && disp == 0) {
+          _emitX86(X86InstId.kAdd, [dst, idx]);
+          return;
+        }
+        _leaX86(dst, X86Mem.baseIndexScale(src, idx, scale, disp: disp));
+        return;
+    }
+
+    if (src.id == idx.id) {
+      _emitX86(X86InstId.kImul, [dst, src, Imm(scale + 1)]);
+      return;
+    }
+
+    if (dst.id != idx.id && scale == 3) {
+      _leaX86(dst, X86Mem.baseIndexScale(src, idx, 2, disp: disp));
+      _emitX86(X86InstId.kAdd, [dst, idx]);
+      return;
+    }
+
+    final tmp = _newSimilarGpX86(dst);
+    _emitX86(X86InstId.kImul, [tmp, idx, Imm(scale)]);
+    _emitX86(X86InstId.kLea, [dst, X86Mem.baseIndexScale(src, tmp, 1)]);
+  }
+
   /// `emit_mov()`.
   void _emitMovX86(BaseReg dst, Operand src) {
     if (src is Imm && src.value == 0) {
@@ -4742,7 +4557,7 @@ mixin UniCompilerX86 on UniCompilerBase {
   void _emitMX86(UniOpM op, X86Mem m) {
     const sizeTable = [1, 0, 1, 2, 4, 8];
     if (op == UniOpM.prefetch) {
-      _emitX86(X86InstId.kPrefetcht0, [m.withSize(1)]);
+      _emitX86(X86InstId.kPrefetcht0, [m]);
       return;
     }
     var size = sizeTable[op.index];
@@ -4979,12 +4794,10 @@ mixin UniCompilerX86 on UniCompilerBase {
     if (reversed) cond = CondCode.negate(cond);
 
     if (sel2 is Imm) {
-      // Upstream places the value in the function's constant pool
-      // (`new_const(kLocal)`); the port uses its local constant table.
-      sel2 = (this as UniCompiler)
-          .simdMemConst(VecConst.u64x2(sel2.value, 0), Bcst.kNA, VecWidth.k128);
+      final size = _gpBitsX86(dst) ~/ 8;
+      sel2 = (cc as X86Compiler).newConst(ConstPoolScope.local,
+          [for (var i = 0; i < size; i++) (sel2.value >> (8 * i)) & 0xFF]);
     }
-    if (sel2 is X86Mem) sel2 = sel2.withSize(_gpBitsX86(dst) ~/ 8);
     _emitX86(_cmovIds[_x86Cond(CondCode.negate(cond)).code], [dst, sel2]);
   }
 
@@ -4996,11 +4809,6 @@ mixin UniCompilerX86 on UniCompilerBase {
 
   /// `emit_2i()`.
   void _emit2iX86(UniOpRR op, BaseReg dst, Operand src) {
-    if (op == UniOpRR.mov) {
-      // Dart convenience (not an upstream op).
-      _emitMovX86(dst, src);
-      return;
-    }
     final bits = _gpBitsX86(dst);
 
     // ArithOp Reg, Any
@@ -5039,15 +4847,15 @@ mixin UniCompilerX86 on UniCompilerBase {
     if (src is X86Mem) {
       if (op == UniOpRR.bSwap) {
         if (hasMovbe) {
-          _emitX86(X86InstId.kMovbe, [dst, src.withSize(bits ~/ 8)]);
+          _emitX86(X86InstId.kMovbe, [dst, src]);
         } else {
-          _emitX86(X86InstId.kMov, [dst, src.withSize(bits ~/ 8)]);
+          _emitX86(X86InstId.kMov, [dst, src]);
           _emitX86(X86InstId.kBswap, [dst]);
         }
         return;
       }
       final srcGp = _newSimilarGpX86(dst, '@src');
-      _emitX86(X86InstId.kMov, [srcGp, src.withSize(bits ~/ 8)]);
+      _emitX86(X86InstId.kMov, [srcGp, src]);
       src = srcGp;
     }
 
@@ -5084,8 +4892,9 @@ mixin UniCompilerX86 on UniCompilerBase {
     throw ArgumentError('emit_2i: $op with $src');
   }
 
-  static Operand _sized(Operand o, int bits) =>
-      o is X86Mem ? o.withSize(bits ~/ 8) : o;
+  /// The operand as emitted (upstream passes memory operands of
+  /// `emit_2i()`/`emit_3i()` through unchanged).
+  static Operand _sized(Operand o, int bits) => o;
 
   static bool _isOp3iCommutative(UniOpRRR op) =>
       op == UniOpRRR.and ||
@@ -5126,10 +4935,10 @@ mixin UniCompilerX86 on UniCompilerBase {
     // ArithOp Reg, Mem, Imm
     if (src1 is X86Mem && src2 is Imm) {
       if (op == UniOpRRR.mul) {
-        _emitX86(X86InstId.kImul, [dst, src1.withSize(size), src2]);
+        _emitX86(X86InstId.kImul, [dst, src1, src2]);
         return;
       }
-      _emitX86(X86InstId.kMov, [dst, src1.withSize(size)]);
+      _emitX86(X86InstId.kMov, [dst, src1]);
       src1 = dst;
     }
 
@@ -5257,8 +5066,16 @@ mixin UniCompilerX86 on UniCompilerBase {
 
         case UniOpRRR.rol:
           if (hasBmi2) {
-            _emitX86(
-                X86InstId.kRorx, [dst, a, Imm((bits - b.value) & (bits - 1))]);
+            // Deviation from upstream for 64-bit registers: upstream masks
+            // `reg_size - b` with `lsb_mask<uint32_t>(reg_size)`, which is
+            // 0 for 64 bits, so every 64-bit rotate emits `rorx dst, a, 0`
+            // (its listing with BMI2 shows `rorx x, y, 0` for rol(y, 1)).
+            // The port masks with `reg_size - 1`; 32-bit registers are as
+            // upstream.
+            final imm = bits == 64
+                ? (bits - b.value) & (bits - 1)
+                : (bits - b.value) & 0xFFFFFFFF;
+            _emitX86(X86InstId.kRorx, [dst, a, Imm(imm)]);
           } else {
             if (!dstIsA) _emitX86(X86InstId.kMov, [dst, a]);
             _emitX86(X86InstId.kRol, [dst, b]);
@@ -5285,7 +5102,7 @@ mixin UniCompilerX86 on UniCompilerBase {
 
     // ArithOp Reg, Mem, Reg
     if (src1 is X86Mem && src2 is BaseReg) {
-      final a = src1.withSize(size);
+      final a = src1;
       final b = src2;
       final dstIsB = dst.id == b.id;
 
@@ -5321,7 +5138,7 @@ mixin UniCompilerX86 on UniCompilerBase {
     // ArithOp Reg, Reg, Mem
     if (src1 is BaseReg && src2 is X86Mem) {
       final a = src1;
-      final b = src2.withSize(size);
+      final b = src2;
       final dstIsA = dst.id == a.id;
 
       switch (op) {
