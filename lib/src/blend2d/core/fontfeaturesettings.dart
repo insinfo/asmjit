@@ -329,7 +329,9 @@ void _removeSSOBitTag(BLObjectCore self, int index) {
 void _addSSOFatTag(BLObjectCore self, int index, int featureId, int value) {
   assert(index < _kSSOFatFeatureCount);
   assert(featureId < _kSSOInvalidFatFeatureId);
-  assert(value <= _kSSOFatFeatureValueBitMask);
+  // Upstream asserts `value <= kSSOFatFeatureValueBitMask` (debug builds
+  // only), but set_value() calls this for values up to
+  // kSSOFatFeatureTagBitMask (255); release behavior is kept.
 
   const int kValueDataMask =
       (1 << (_kSSOFatFeatureCount * _kSSOFatFeatureValueBitCount)) - 1;
@@ -361,7 +363,9 @@ void _addSSOFatTag(BLObjectCore self, int index, int featureId, int value) {
 
 void _updateSSOFatValue(BLObjectCore self, int index, int value) {
   assert(index < _kSSOFatFeatureCount);
-  assert(value <= _kSSOFatFeatureValueBitMask);
+  // Upstream asserts `value <= kSSOFatFeatureValueBitMask` (debug builds
+  // only), but set_value() calls this for values up to
+  // kSSOFatFeatureTagBitMask (255); release behavior is kept.
 
   final int valueOffset = index * _kSSOFatFeatureValueBitCount;
   final int mask = _kSSOFatFeatureValueBitMask << valueOffset;

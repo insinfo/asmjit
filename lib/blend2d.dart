@@ -76,3 +76,29 @@ export 'src/blend2d/core/rgba.dart';
 export 'src/blend2d/core/runtime.dart';
 export 'src/blend2d/core/string.dart' hide StringInternal;
 export 'src/blend2d/core/var.dart';
+export 'src/blend2d/core/font.dart'
+    show BLFont, BLFontPrivateImpl, BLPathSinkFunc;
+export 'src/blend2d/core/fontdata.dart'
+    show BLFontData, BLFontDataFlags, BLFontTable;
+export 'src/blend2d/core/fontdefs.dart';
+export 'src/blend2d/core/fontface.dart'
+    show
+        BLFontFace,
+        BLFontFaceDiagFlags,
+        BLFontFaceFlags,
+        BLFontFaceInfo,
+        BLFontOutlineType;
+export 'src/blend2d/core/fontfeaturesettings.dart'
+    show
+        BLFontFeatureItem,
+        BLFontFeatureSettings,
+        BLFontFeatureSettingsView,
+        blFontFeatureInvalidValue;
+export 'src/blend2d/core/fontvariationsettings.dart'
+    show
+        BLFontVariationItem,
+        BLFontVariationSettings,
+        BLFontVariationSettingsView;
+export 'src/blend2d/core/glyphbuffer.dart'
+    show BLDebugMessageSinkFunc, BLGlyphBuffer;
+export 'src/blend2d/core/glyphrun.dart';

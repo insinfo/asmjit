@@ -19,6 +19,15 @@
 //
 // Numbers are printed in hex, doubles/floats as their bit patterns.
 //
+// TrueType outlines: upstream selects a SIMD glyf decoder at runtime; the
+// x86_64 (SSE4.2/AVX2) and scalar decoders agree, but the arm64 ASIMD one
+// emits different vertices for degenerate contours. The port follows the
+// scalar decoder, so the data is generated from a copy of upstream whose
+// opentype/otglyf.cpp `GlyfImpl::init()` ends with
+// `ot_face_impl->funcs.get_glyph_outlines = get_glyph_outlines;` (pass the
+// copy as the third argument of build.sh); an unpatched x86_64 build gives
+// identical output.
+//
 // Build with tool/upstream_blend2d/build.sh, then
 // `dart run tool/gen_blend2d_data.dart <build-dir> font` (run from the
 // repository root, the dump opens test/data/fonts/... relatively).
