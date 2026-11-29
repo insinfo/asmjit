@@ -4739,7 +4739,7 @@ extension type const FeatureInfo(int bits) {
 /// `feature_info_table` (kFeatureIdCount + 1 entries; the last one is
 /// used for unknown features).
 final Uint8List _featureInfoData = Uint8List.fromList(const <int>[
-  252,
+  254,
   252,
   252,
   252,
@@ -4750,8 +4750,8 @@ final Uint8List _featureInfoData = Uint8List.fromList(const <int>[
   252,
   254,
   254,
-  254,
-  254,
+  255,
+  2,
   252,
   252,
   254,
