@@ -118,7 +118,7 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Resultado: arm64 **17721**, x64 Rosetta **44611**, Windows **44723** (antes das duas correções finais, que passaram isoladas).
 
 ### Pendências conhecidas
-- O RA do port não é um port fiel do upstream (alocação global por bundles + correções locais). Exemplo: no Win64 um argumento em RCX que precisa liberar CL é spillado e recarregado em vez de movido; prólogo Win64 salva todos os callee-saved (GP e XMM6–15) de forma conservadora. Avaliar port do `RALocalAllocator`/`RAPass` do upstream.
+- ~~O RA do port não é um port fiel do upstream~~ — resolvido em 2026-11-28 (port fiel de BaseRAPass/RALocalAllocator, ver seção abaixo).
 
 ### Goldens do assembler upstream (`asmjit-testing`)
 - `tool/convert_asmjit_assembler_tests.dart` extrai os `TEST_INSTRUCTION` de `asmjit_test_assembler_{x64,a64}.cpp` para `test/data/` (o `referencias/` não é versionado): 17891 casos x64 e 3992 A64.
@@ -329,6 +329,13 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 ### Varredura de validação do UJIT (2026-11-28)
 - `ujit_ops_validate_test` compila toda `UniOpVV/VVI/VVV/VVVI/VVVV/VM/MV` x86-64 com SSE2..AVX-512 a 128/256/512 bits, em vários layouts, com as duas validações e sem executar. Achou (e reproduz sem a correção) o erro que o CI AVX-512 mostrou: `vpxor zmm` no zero (o upstream zera `dst.xmm()`), e `loadInsert*`/`storeExtract*` AVX sem a parte XMM do upstream.
 - `_loadInsertX86`/`_storeExtractX86` ainda são escritos à mão (o caminho SSE2 do `loadInsertU8` usa shift+or em vez do registrador de byte alto do upstream): portar fielmente.
+
+### Alocador de registradores portado fielmente (2026-11-28)
+- Portados `radefs`, `rareg`, `rainst`, `racfgblock`, `raassignment`, `raconstraints`, `rastack`, `ralocal`, `rapass`, `racfgbuilder` e `emit_helper` (core) e `x86_rapass`/`x86_emit_helper`, `a64_rapass`/`a64_emit_helper`: o pipeline inteiro do upstream (CFG, liveness, bin packing, RALocalAllocator, frame, prólogo/epílogo, rewrite), com jump tables, trampolins e emulação float32 das estatísticas de liveness (para a mesma ordem do upstream). Registradores sujos do frame vêm do uso real (antes o Win64 salvava todos os callee-saved) e moves redundantes são removidos no rewrite. Mantidos: 32 registradores vetoriais com AVX-512, `restrict_preferred_mask`, `transform_vex_to_evex`, registradores ligados, invoke, jump annotations, `ConstPool` (agora port completo), unfollow, pilha alinhada dinamicamente. Os emit helpers funcionam com assembler, builder ou compiler.
+- Validação: o upstream compilado (`tool/upstream_compiler/`: `compiler_logs.cpp`, `ujit_logs.cpp`; dados por `tool/gen_compiler_logs.dart` em `test/data/asmjit_compiler_*.txt`) gera o assembly final de todos os testes de compiler do upstream e de funções UJIT; `upstream_compiler_logs_test` compara: **x64 SysV 145/145, x64 Win64 145/145, A64 Linux 104/104, A64 Apple 104/104, UJIT x64 SSE2 12/12, AVX2 12/12, A64 12/12 — idênticos**. O codegen do Compiler (`asmjit_bench_codegen`) também ficou idêntico ao upstream (lista `.unsupported` vazia).
+- Desvios: os testes ShlRor e FuncCallAVXClobber do upstream usam operandos que a validação do próprio upstream rejeita (o port troca só com validação ligada); `ExtendMovGpDQ` mmx32 emite instrução inválida no upstream (o port lança erro).
+- Suítes: nativo arm64 20079, Rosetta x64 47352, Windows 54032.
+- Pendentes: anotação/log de debug do RA (`kRAAnnotate`), retorno x87 (32 bits), comparação em hardware AVX-512 (só CI).
 
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
