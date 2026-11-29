@@ -1,0 +1,392 @@
+a: jmp a
+a: b: jmp b
+jmp a
+jmp a.b
+jmp .b
+a: jmp .b
+a: .b: jmp .b
+a: jmp a.b
+..a: jmp ..a
+a.: jmp a
+jmp a.
+.b: nop
+call ??0Foo@@QAE@XZ
+call $sym
+call @sym
+mov eax, [L1]
+mov eax, [L1 + 8]
+mov eax, [L1 + eax]
+mov eax, [eax + L1]
+mov eax, [, eax]
+mov eax, [eax, ecx]
+mov eax, [eax, ecx, edx]
+mov eax, [eax + ecx + edx]
+mov eax, [eax * 3]
+mov eax, [eax * 2 * 2]
+mov eax, [ecx * 4 + eax]
+mov eax, [xmm1 + eax]
+mov eax, [eax + xmm1]
+vgatherdps xmm0 {k1}, [xmm1 + eax]
+vgatherdps xmm0 {k1}, [eax + xmm1 * 4]
+mov eax, [eax - - 4]
+mov eax, [eax - + 4]
+mov eax, [eax + - 4]
+mov eax, [eax 4]
+mov eax, [eax +]
+mov eax, [-4]
+mov eax, [0xFFFFFFFF]
+mov eax, [0x100000000]
+mov eax, [eax + 0x100000000]
+mov eax, [rax + 0x80000000]
+mov eax, [rax + 0xFFFFFFFF]
+mov eax, [eax + 0xFFFFFFFF]
+mov eax, [rip]
+mov eax, [rip + rax]
+mov eax, rip
+mov rax, [abs 0x1000]
+mov rax, [rel 0x1000]
+mov rax, [abs]
+mov eax, dword [eax]
+mov eax, dword ptr eax
+mov eax, dword ptr es:[eax]
+mov eax, dword ptr es [eax]
+mov eax, dword ptr eax:[eax]
+mov eax, qword ptr [eax]
+mov eax, es:
+mov eax, es:[edi]
+mov eax, ss:[ebp]
+mov eax, ss:[esp + 4]
+mov eax, ds:[ebp]
+mov eax, ds:[eax]
+mov eax, cs:[eax]
+fld tword ptr [eax]
+fld tbyte ptr [eax]
+lgdt fword ptr [eax]
+movdqa xmm0, oword ptr [eax]
+movdqa xmm0, dqword ptr [eax]
+movq mm0, mmword ptr [eax]
+vmovdqa ymm0, qqword ptr [eax]
+vmovdqa ymm0, ymmword ptr [eax]
+vmovdqa ymm0, xmmword ptr [eax]
+movdqa xmm0, xmmword ptr [eax]
+mov al, byte ptr [eax]
+mov ax, word ptr [eax]
+mov eax, -1
+mov eax, - 1
+mov eax, --1
+mov eax, -
+mov eax, 0x
+mov eax, 0b
+mov eax, 0b2
+mov eax, 0x1g
+mov eax, 12a
+mov eax, 1Ah
+mov eax, 0Ah
+mov eax, 0ah
+mov eax, 1bh
+mov eax, 1b
+mov eax, 2b
+mov eax, 101b
+mov eax, 9o
+mov eax, 7o
+mov eax, 089
+mov eax, 0789
+mov eax, 1_000
+mov eax, $
+mov eax, $FF
+mov eax, $ff
+mov eax, $0
+mov eax, 18446744073709551615
+mov eax, 18446744073709551616
+mov rax, 0xFFFFFFFFFFFFFFFF
+mov rax, 0x10000000000000000
+mov eax, 4294967295
+mov eax, 4294967296
+mov al, 255
+mov al, -128
+mov al, -129
+.db 0
+.db 255
+.db 256
+.db 1, 2
+.db 1,
+.db
+.db a
+.dw 65535
+.dw 65536
+.dd 4294967295
+.dd 4294967296
+.dq 18446744073709551615
+.dq 1, 2
+.align 1
+.align 2
+.align 16
+.align 64
+.align 128
+.align 3
+.align 0
+.align
+.align 4294967296
+.align 8 nop
+.ALIGN 4
+.DB 1
+.foo
+.
+. nop
+nop.
+nop
+NOP
+NoP
+nop eax
+nop ; comment
+nop // comment
+nop / comment
+nop;
+nop,
+nop eax,
+nop eax,,
+nop{
+nop }
+nop
+nop (eax)
+lock
+lock lock add [eax], eax
+lock rep add [eax], eax
+rep rep movsb
+lock add [eax], eax
+xacquire lock add [eax], eax
+xrelease lock add [eax], eax
+xacquire xrelease lock add [eax], eax
+repe cmpsb
+repz cmpsb
+repne cmpsb
+repnz cmpsb
+bnd jmp eax
+bnd ret
+rex add eax, eax
+vex vaddps xmm0, xmm1, xmm2
+vex3 vaddps xmm0, xmm1, xmm2
+evex vaddps xmm0, xmm1, xmm2
+modmr add eax, ecx
+modrm add eax, ecx
+short jmp a
+jmp short a
+long jmp a
+jmp long a
+short short jmp a
+short
+foo bar
+cmpsb
+cmpsw
+cmpsd
+cmpsq
+cmpsd xmm0, xmm1, 0
+cmpsd [esi], [edi]
+cmpsd dword ptr es:[esi], dword ptr [edi]
+movsb
+movsw
+movsd
+movsq
+movsd xmm0, xmm1
+movsd [edi], [esi]
+movsd es:[edi], [esi]
+lodsb
+lodsw
+lodsd
+lodsq
+scasb
+scasw
+scasd
+scasq
+stosb
+stosw
+stosd
+stosq
+stosb es:[edi], al
+stosb byte ptr [edi], al
+jrcxz a
+jecxz a
+sal eax, 1
+SAL eax, 1
+wait
+fwait
+cmovae eax, ecx
+cmovnae eax, ecx
+cmovpe eax, ecx
+cmovpo eax, ecx
+seta al
+setnge al
+jpe a
+jnae a
+ccmpb eax, ecx
+vaddps zmm0, zmm1, zmm2 {rn-sae}
+vaddps zmm0, zmm1, zmm2, {rn-sae}
+vaddps zmm0, zmm1, zmm2, {rd-sae}
+vaddps zmm0, zmm1, zmm2, {ru-sae}
+vaddps zmm0, zmm1, zmm2, {rz-sae}
+vaddps zmm0, zmm1, zmm2, {RN-SAE}
+vaddps zmm0, zmm1, zmm2, {sae}
+vcmpps k1, zmm1, zmm2, {sae}, 0
+vcmpps k1, zmm1, zmm2, 0, {sae}
+vaddps zmm0, zmm1, zmm2, {rn-sae}, {rn-sae}
+vaddps zmm0, zmm1, zmm2, {rn-sae} {rd-sae}
+vaddps zmm0, zmm1, zmm2, {foo}
+vaddps zmm0, zmm1, zmm2, {1to16}
+vaddps zmm0, zmm1, zmm2, {k1}
+vaddps zmm0, zmm1, zmm2, {}
+vaddps zmm0, zmm1, zmm2, {rn-sae
+vaddps zmm0 {k1}, zmm1, zmm2
+vaddps zmm0 {k1} {z}, zmm1, zmm2
+vaddps zmm0 {z} {k1}, zmm1, zmm2
+vaddps zmm0 {z}, zmm1, zmm2
+vaddps zmm0 {K1}, zmm1, zmm2
+vaddps zmm0 {Z}, zmm1, zmm2
+vaddps zmm0 {k8}, zmm1, zmm2
+vaddps zmm0 {k1}{k2}, zmm1, zmm2
+vaddps zmm0 {z}{z}, zmm1, zmm2
+vaddps zmm0, zmm1 {k1}, zmm2
+vaddps zmm0, zmm1 {z}, zmm2
+vaddps zmm0, zmm1, [eax] {1to16}
+vaddps zmm0, zmm1, [eax] {1to8}
+vaddps zmm0, zmm1, [eax] {1to16} {1to16}
+vaddps zmm0, zmm1, [eax] {1To16}
+vaddps zmm0, zmm1, zmm2 {1to16}
+vaddps zmm0, [eax], zmm2 {1to16}
+vaddps zmm0, zmm1, [eax] {1to16} {rn-sae}
+vaddps zmm0 {k1} {z}, zmm1, [eax] {1to16}
+vaddpd zmm0, zmm1, [eax] {1to8}
+vaddpd xmm0, xmm1, [eax] {1to2}
+vaddpd ymm0, ymm1, [eax] {1to4}
+vpaddb zmm0, zmm1, [eax] {1to64}
+vpaddd zmm0, zmm1, [eax] {1to32}
+vaddps zmm31, zmm30, zmm29
+vaddps xmm16, xmm17, xmm18
+vaddps zmm32, zmm1, zmm2
+mov r15, r14
+mov r15d, r14d
+mov r15w, r14w
+mov r15b, r14b
+mov r16, r14
+mov r8, r9
+mov r08, r9
+mov spl, bpl
+mov sil, dil
+mov ah, al
+mov ah, sil
+mov al, bh
+mov esp, ebp
+mov sp, bp
+mov si, di
+mov cr0, eax
+mov cr8, rax
+mov cr15, rax
+mov cr16, rax
+mov dr7, eax
+mov dr8, eax
+fadd st0, st1
+fadd st(0), st(1)
+fadd fp0, fp1
+fadd st8, st1
+movq mm7, mm0
+movq mm8, mm0
+bndmov bnd0, bnd1
+bndmov bnd4, bnd1
+tilezero tmm0
+tilezero tmm7
+tilezero tmm8
+kmovw k0, k7
+kmovw k0, k8
+mov es, ax
+mov cs, ax
+mov ss, ax
+mov ds, ax
+mov fs, ax
+mov gs, ax
+mov hs, ax
+mov eax, EAX
+mov EAX, ecx
+MOV EAX, ECX
+mov eax, xmm0
+mov eax, ymm0
+mov eax, zmm0
+mov eax, xmm
+mov eax, k
+mov eax, r
+mov eax, rb
+mov eax, e
+movabs rax, 0x1122334455667788
+movabs eax, [0x1122334455667788]
+mov eax, [0x1122334455667788]
+mov rax, [0x1122334455667788]
+mov eax, abcdefghijklmnopqrstuvwxyzabcdefghijkl
+abcdefghijklmnopqrstuvwxyzabcdefgh eax
+abcdefghijklmnopqrstuvwxyzabcdef eax
+add eax, ecx, edx, ebx, esi, edi, esp
+add eax, ecx, edx, ebx, esi, edi
+mov eax ecx
+mov eax,
+mov , eax
+mov eax, ]
+mov eax, [eax
+mov eax, [eax]]
+mov eax, [eax] + 1
+mov eax, (1)
+mov eax, 1 + 2
+mov eax, *
+mov eax, "a"
+mov eax, 'a'
+mov eax, #1
+mov eax, ~1
+mov eax, é
+nop	; tab
+	nop
+nop
+  nop
+jmp eax
+call [eax]
+push 1
+push -1
+push 0x80
+push 0x7F
+ret 8
+ret -8
+int 3
+int3
+enter 1, 2
+in al, dx
+out dx, al
+in al, 0x80
+xchg eax, eax
+xchg eax, ecx
+test eax, 1
+test al, 1
+imul eax, ecx, 10
+imul eax, [ecx], 10
+shl eax, cl
+shl eax, 1
+shl eax, 2
+rol eax, cl
+bswap eax
+cpuid
+rdtsc
+syscall
+sysenter
+ud2
+pause
+mfence
+lfence
+sfence
+xgetbv
+crc32 eax, al
+popcnt eax, ecx
+lzcnt eax, ecx
+tzcnt eax, ecx
+andn eax, ecx, edx
+bextr eax, ecx, edx
+pdep eax, ecx, edx
+rorx eax, ecx, 1
+movbe eax, [ecx]
+adcx eax, ecx
+xbegin a
+xend
+xabort 1

@@ -1,3 +1,4 @@
-// ASMTK (Assembly Toolkit - Text Parser)
-export 'src/asmtk/tokenizer.dart';
-export 'src/asmtk/parser.dart';
+/// AsmTk - Assembler toolkit based on AsmJit (assembly text parser).
+library;
+
+export 'src/asmtk/asmtk.dart';

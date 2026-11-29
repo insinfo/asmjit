@@ -1,0 +1,5 @@
+SymbolHandler called on symbol 'TestA' (data 0x0)
+mov rax, rcx                                ; 4889C8
+SymbolHandler called on symbol 'TestB' (data 0x0)
+call 16384                                  ; E8F82F0000
+[SUCCESS]

@@ -1,0 +1,32 @@
+===============================================================
+AsmTk [Assembler toolkit based on AsmJit]
+  - A simple command-line based instruction encoder
+  - Architecture=x64 [select by --arch=x86|x64]
+  - Base-Address=1000 [select by --base=hex]
+---------------------------------------------------------------
+Input:
+  - Enter instruction and its operands to be encoded.
+  - Enter '.clear' to clear everything.
+  - Enter '.print' to print the current code.
+  - Enter '.exit' (or Ctrl+D) to exit.
+===============================================================
+89C8
+4889C8
+F0670118
+ERROR: 0x0000001A: InvalidInstruction
+678B448B10
+EB..
+E9........
+90
+FFC0
+6762F16CD95808
+62F16C9958CB
+A4
+F3AB
+89C84889C8F0670118678B448B10EB06E90100000090FFC00102033412909090FFFFFFFF010000
+006762F16CD9580862F16C9958CBA4F3AB
+E8FB0F0000
+648B04252C000000
+678B940880000000
+E8FB0F0000648B04252C000000678B940880000000
+ERROR: 0x00000003: InvalidState

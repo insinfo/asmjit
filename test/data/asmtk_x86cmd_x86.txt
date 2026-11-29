@@ -1,0 +1,32 @@
+===============================================================
+AsmTk [Assembler toolkit based on AsmJit]
+  - A simple command-line based instruction encoder
+  - Architecture=x86 [select by --arch=x86|x64]
+  - Base-Address=1000 [select by --base=hex]
+---------------------------------------------------------------
+Input:
+  - Enter instruction and its operands to be encoded.
+  - Enter '.clear' to clear everything.
+  - Enter '.print' to print the current code.
+  - Enter '.exit' (or Ctrl+D) to exit.
+===============================================================
+89C8
+ERROR: 0x0000003A: InvalidUseOfGpq
+F00118
+ERROR: 0x0000001A: InvalidInstruction
+8B448B10
+EB..
+E9........
+90
+40
+62F16CD95808
+62F16C9958CB
+A4
+F3AB
+89C8F001188B448B10EB06E9010000009040010203341290FFFFFFFF0100000062F16CD9580862
+F16C9958CBA4F3AB
+E8FB0F0000
+64A12C000000
+8B940880000000
+E8FB0F000064A12C0000008B940880000000
+ERROR: 0x00000003: InvalidState

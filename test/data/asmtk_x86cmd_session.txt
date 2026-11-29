@@ -1,0 +1,28 @@
+mov eax, ecx
+mov rax, rcx
+lock add [eax], ebx
+
+foo eax
+mov eax, [ebx + ecx * 4 + 0x10]
+short jmp L1
+jmp L2
+nop
+L1:
+L2: inc eax
+.db 1, 2, 3
+.dw 0x1234
+.align 8
+.dd 0xFFFFFFFF, 1
+vaddps zmm1 {k1}{z}, zmm2, dword ptr [eax] {1to16}
+vaddps zmm1 {k1}{z}, zmm2, zmm3, {rn-sae}
+movsb
+rep stosd
+  .print
+.clear
+call 0x2000
+mov eax, fs:[0x2C]
+mov edx, [eax + 128, ecx]
+.print
+.align 3
+.exit
+mov eax, eax
