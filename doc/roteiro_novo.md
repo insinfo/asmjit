@@ -319,6 +319,17 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Banco A64: `asrv/lslv/lsrv/rorv` com ids próprios; formatter A64 **3992/3992**.
 - Pendentes: anotação `kRAAnnotate` do RA; `rev|rev64` e aliases de `mov` ainda fundidos no banco A64.
 
+### API tipada de instruções do upstream (`x86emitter.h`/`a64emitter.h`) (2026-11-28)
+- Declarações vendorizadas (`tool/vendor_{x86,a64}_emitter.dart` → `assets/db/*_emitter.txt`) e geradas pelo `gen_tables.dart` como os mixins `X86EmitterExplicit`/`X86EmitterImplicit` e `A64EmitterExplicit` (3296 declarações x86 → 1676 + 108 métodos; 902 A64 → 777). Um método por conjunto de sobrecargas, com o nome do upstream (`and_`, `not_`, `in_`, `b_eq`), operandos opcionais no fim, tipo do port quando as sobrecargas concordam, checagem das sobrecargas do upstream em `assert` e tudo via `emit()`. Opções (`short_()`, `rep()`, `k()`, `z()`, `sae()`...) retornam o emitter.
+- Como no upstream: `X86Assembler` e o novo `X86Builder` com explicit + implicit, `X86Compiler` com explicit; `A64Assembler`, novo `A64Builder` e `A64Compiler` com explicit. Métodos escritos à mão com nome do upstream foram removidos (158 no `X86Assembler`, 167 no `A64Assembler`) e os chamadores migrados; `ret()` foi para os compilers como `ret(o0, o1)`; `BaseBuilder.serialize` virou `serializeTo` (SERIALIZE é instrução x86).
+- Portados `emit_prolog()`/`emit_epilog()` do EmitHelper x86/A64, `asmjit_bench_codegen_{x86,a64}.cpp` (`tool/convert_bench_codegen.dart`), `asmjit_test_emitters`, `asmjit_test_x86_sections` (imagem igual ao upstream) e o benchmark `benchmark/asmjit/codegen_bench.dart`.
+- Codegen contra o upstream (`tool/upstream_codegen`): Assembler e Builder, com e sem prólogo, **byte a byte iguais** em x86 (13/13), x64 (13/13) e A64 (1/1); o Compiler ainda difere (RA não fiel; 29 casos em `test/data/asmjit_bench_codegen.unsupported`, 3 deles com assert do RA: x86 AVX-512 reg/mem e A64 GpSequence).
+- Pendentes: `emit_reg_move`/`emit_arg_move` fiéis do `x86emithelper.cpp`; `double` como imediato no Builder.
+
+### Varredura de validação do UJIT (2026-11-28)
+- `ujit_ops_validate_test` compila toda `UniOpVV/VVI/VVV/VVVI/VVVV/VM/MV` x86-64 com SSE2..AVX-512 a 128/256/512 bits, em vários layouts, com as duas validações e sem executar. Achou (e reproduz sem a correção) o erro que o CI AVX-512 mostrou: `vpxor zmm` no zero (o upstream zera `dst.xmm()`), e `loadInsert*`/`storeExtract*` AVX sem a parte XMM do upstream.
+- `_loadInsertX86`/`_storeExtractX86` ainda são escritos à mão (o caminho SSE2 do `loadInsertU8` usa shift+or em vez do registrador de byte alto do upstream): portar fielmente.
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
