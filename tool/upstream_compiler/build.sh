@@ -1,0 +1,36 @@
+#!/bin/sh
+# Builds tool/upstream_compiler/compiler_logs against an upstream asmjit
+# checkout and prints the final assembly of the upstream compiler tests.
+#
+#   tool/upstream_compiler/build.sh <asmjit-src> <build-dir>
+#
+# <asmjit-src> is the upstream source tree (asmjit-master) and <build-dir> a
+# scratch directory (upstream is configured there as a static Release
+# library, once for x86_64 and once for arm64). The x86 logs come from the
+# x86_64 build (asmjit_test_compiler_x86.cpp only defines AllocArgsVec and
+# FuncCallSIMD on x86 hosts; on Apple Silicon it runs under Rosetta), the
+# AArch64 logs from the arm64 build. The outputs are
+# <build-dir>/compiler_<config>.txt, which tool/gen_compiler_logs.dart copies
+# to test/data/asmjit_compiler_<config>.txt.
+set -e
+
+SRC="$1"
+OUT="$2"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+build() {
+  mkdir -p "$OUT/lib-$1"
+  cmake -S "$SRC" -B "$OUT/lib-$1" -DCMAKE_BUILD_TYPE=Release -DASMJIT_STATIC=ON \
+    -DCMAKE_OSX_ARCHITECTURES="$1" > "$OUT/cmake-$1.log"
+  cmake --build "$OUT/lib-$1" -j 8 > "$OUT/build-$1.log"
+  clang++ -arch "$1" -std=c++17 -O1 -DASMJIT_STATIC -I"$SRC" \
+    "$HERE/compiler_logs.cpp" "$OUT/lib-$1/libasmjit.a" -o "$OUT/compiler_logs-$1"
+}
+
+build x86_64
+build arm64
+
+arch -x86_64 "$OUT/compiler_logs-x86_64" x64-sysv > "$OUT/compiler_x64-sysv.txt"
+arch -x86_64 "$OUT/compiler_logs-x86_64" x64-win > "$OUT/compiler_x64-win.txt"
+arch -arm64 "$OUT/compiler_logs-arm64" a64-linux > "$OUT/compiler_a64-linux.txt"
+arch -arm64 "$OUT/compiler_logs-arm64" a64-apple > "$OUT/compiler_a64-apple.txt"
