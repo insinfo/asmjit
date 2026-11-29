@@ -92,14 +92,6 @@ void generateA64Emitter(
         if (e.value.$1 == u || e.value.$2 == u) e.key
     ];
     if (candidates.isEmpty) {
-      // An upstream id the port's database folds into another one
-      // (`asr|asrv` is `asr`, whose register form encodes as ASRV): use the
-      // port's id that has the name as an alternative.
-      final folded = [
-        for (final e in portNames.entries)
-          if (e.value.split('|').skip(1).contains(plain)) e.key
-      ];
-      if (folded.length == 1) return 'A64InstId.${constOf[folded.first]}';
       errors.add('no A64InstId maps to $up');
       return 'A64InstId.kNone';
     }
