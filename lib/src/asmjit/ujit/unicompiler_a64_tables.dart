@@ -57,7 +57,9 @@ const List<A64UniOpVInfo> kA64OpcodeInfo3v = [
   _V3(A64InstId.kBic, true, 1, 1, 0, 0, 0, 0, 0, 0), // andnU64
   _V3(A64InstId.kBic, true, 0, 1, 0, 0, 0, 0, 0, 0), // bicU32
   _V3(A64InstId.kBic, true, 0, 1, 0, 0, 0, 0, 0, 0), // bicU64
-  // upstream has kIdNone here; URHADD is the unsigned rounding average.
+  // Deviation from upstream, which has kIdNone for avgrU8/avgrU16: running
+  // upstream emits `[InstId=#0]` and reports InvalidInstruction
+  // (tool/upstream_ujit). URHADD is the unsigned rounding average.
   _V3(A64InstId.kUrhadd, true, 0, 3, 0, 0, 0, 0, 0, 0), // avgrU8
   _V3(A64InstId.kUrhadd, true, 0, 3, 0, 1, 0, 1, 0, 0), // avgrU16
   _V3(A64InstId.kAdd, true, 0, 0, 0, 0, 0, 0, 0, 0), // addU8

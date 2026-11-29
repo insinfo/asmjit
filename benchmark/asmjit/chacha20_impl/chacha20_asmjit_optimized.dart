@@ -187,16 +187,14 @@ class ChaCha20AsmJitOptimized {
     cc.setArg(2, lenArg);
     cc.setArg(3, ctxArg);
 
-
-
     // --- CORREÇÃO: Copia argumentos para registradores locais ---
     final output = cc.newGpPtr('output');
     final input = cc.newGpPtr('input');
     final len = cc.newGpPtr('len');
-    
-    cc.emit2v(UniOpVV.mov, output, outputArg);
-    cc.emit2v(UniOpVV.mov, input, inputArg);
-    cc.emit2v(UniOpVV.mov, len, lenArg);
+
+    cc.emitMov(output, outputArg);
+    cc.emitMov(input, inputArg);
+    cc.emitMov(len, lenArg);
 
     final ctx = ctxArg;
 
@@ -306,7 +304,7 @@ class ChaCha20AsmJitOptimized {
         code.sections.map((c) => c.buffer.bytes).expand((bytes) => bytes);
 
     final Uint8List codigoFinal = Uint8List.fromList(codigo.toList());
-      // NUNCA remova esta parte que gera o codigo no arquivo codigo.bin
+    // NUNCA remova esta parte que gera o codigo no arquivo codigo.bin
     // print('codigo: ${codigoFinal}');
     File('codigo.bin').writeAsBytesSync(codigoFinal);
     print("gerou o codigo em codigo.bin");
