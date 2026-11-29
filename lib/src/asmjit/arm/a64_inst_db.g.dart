@@ -30,10 +30,10 @@ abstract class A64InstId {
   static const int kAnd = 6;
   static const int kAnds = 7;
   static const int kAndv = 1080;
-  static const int kAsr = 9;
+  static const int kAsr = 8;
   static const int kAsrd = 1081;
   static const int kAsrr = 1082;
-  static const int kAsr_asrv = 8;
+  static const int kAsrv = 9;
   static const int kAt = 10;
   static const int kAutda = 610;
   static const int kAutdb = 611;
@@ -623,12 +623,12 @@ abstract class A64InstId {
   static const int kLdxr = 87;
   static const int kLdxrb = 88;
   static const int kLdxrh = 89;
-  static const int kLsl = 91;
+  static const int kLsl = 90;
   static const int kLslr = 1152;
-  static const int kLsl_lslv = 90;
-  static const int kLsr = 93;
+  static const int kLslv = 91;
+  static const int kLsr = 92;
   static const int kLsrr = 1153;
-  static const int kLsr_lsrv = 92;
+  static const int kLsrv = 93;
   static const int kLuti2 = 1045;
   static const int kLuti4 = 1046;
   static const int kMad = 1154;
@@ -791,8 +791,8 @@ abstract class A64InstId {
   static const int kRevw = 1180;
   static const int kRev_rev64 = 118;
   static const int kRmif = 213;
-  static const int kRor = 122;
-  static const int kRor_rorv = 121;
+  static const int kRor = 121;
+  static const int kRorv = 122;
   static const int kRprfm = 657;
   static const int kRshrn = 847;
   static const int kRshrn2 = 848;
@@ -1377,8 +1377,8 @@ const kA64InstDb = <A64InstInfo>[
   A64InstInfo(id: 5, name: 'adrp'),
   A64InstInfo(id: 6, name: 'and'),
   A64InstInfo(id: 7, name: 'ands'),
-  A64InstInfo(id: 8, name: 'asr|asrv'),
-  A64InstInfo(id: 9, name: 'asr'),
+  A64InstInfo(id: 8, name: 'asr'),
+  A64InstInfo(id: 9, name: 'asrv'),
   A64InstInfo(id: 10, name: 'at'),
   A64InstInfo(id: 11, name: 'b'),
   A64InstInfo(id: 12, name: 'b.<cond>'),
@@ -1459,10 +1459,10 @@ const kA64InstDb = <A64InstInfo>[
   A64InstInfo(id: 87, name: 'ldxr'),
   A64InstInfo(id: 88, name: 'ldxrb'),
   A64InstInfo(id: 89, name: 'ldxrh'),
-  A64InstInfo(id: 90, name: 'lsl|lslv'),
-  A64InstInfo(id: 91, name: 'lsl'),
-  A64InstInfo(id: 92, name: 'lsr|lsrv'),
-  A64InstInfo(id: 93, name: 'lsr'),
+  A64InstInfo(id: 90, name: 'lsl'),
+  A64InstInfo(id: 91, name: 'lslv'),
+  A64InstInfo(id: 92, name: 'lsr'),
+  A64InstInfo(id: 93, name: 'lsrv'),
   A64InstInfo(id: 94, name: 'madd'),
   A64InstInfo(id: 95, name: 'mneg'),
   A64InstInfo(id: 96, name: 'mov'),
@@ -1490,8 +1490,8 @@ const kA64InstDb = <A64InstInfo>[
   A64InstInfo(id: 118, name: 'rev|rev64'),
   A64InstInfo(id: 119, name: 'rev16'),
   A64InstInfo(id: 120, name: 'rev32'),
-  A64InstInfo(id: 121, name: 'ror|rorv'),
-  A64InstInfo(id: 122, name: 'ror'),
+  A64InstInfo(id: 121, name: 'ror'),
+  A64InstInfo(id: 122, name: 'rorv'),
   A64InstInfo(id: 123, name: 'sbc'),
   A64InstInfo(id: 124, name: 'sbcs'),
   A64InstInfo(id: 125, name: 'sbfiz'),

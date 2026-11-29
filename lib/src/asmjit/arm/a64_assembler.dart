@@ -354,16 +354,20 @@ class A64Assembler extends BaseAssembler {
   void ngcs(A64Gp rd, A64Gp rm) => emit(A64InstId.kNgcs, [rd, rm]);
 
   /// ASRV - Arithmetic shift right (register).
-  void asrv(A64Gp rd, A64Gp rn, A64Gp rm) => emit(A64InstId.kAsr, [rd, rn, rm]);
+  void asrv(A64Gp rd, A64Gp rn, A64Gp rm) =>
+      emit(A64InstId.kAsrv, [rd, rn, rm]);
 
   /// LSLV - Logical shift left (register).
-  void lslv(A64Gp rd, A64Gp rn, A64Gp rm) => emit(A64InstId.kLsl, [rd, rn, rm]);
+  void lslv(A64Gp rd, A64Gp rn, A64Gp rm) =>
+      emit(A64InstId.kLslv, [rd, rn, rm]);
 
   /// LSRV - Logical shift right (register).
-  void lsrv(A64Gp rd, A64Gp rn, A64Gp rm) => emit(A64InstId.kLsr, [rd, rn, rm]);
+  void lsrv(A64Gp rd, A64Gp rn, A64Gp rm) =>
+      emit(A64InstId.kLsrv, [rd, rn, rm]);
 
   /// RORV - Rotate right (register).
-  void rorv(A64Gp rd, A64Gp rn, A64Gp rm) => emit(A64InstId.kRor, [rd, rn, rm]);
+  void rorv(A64Gp rd, A64Gp rn, A64Gp rm) =>
+      emit(A64InstId.kRorv, [rd, rn, rm]);
 
   /// CLZ - Count Leading Zeros.
   void clz(A64Gp rd, A64Gp rn) => emit(A64InstId.kClz, [rd, rn]);

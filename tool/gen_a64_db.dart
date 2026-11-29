@@ -33,6 +33,7 @@ Future<void> generateA64Db({
 
   final generator = A64DbGenerator();
   await generator.loadFromFile(jsonPath);
+  generator.loadUpstreamEncodings(instdbPath);
   generator.analyze();
   generator.addUpstreamInstructions(instdbPath);
   generator.generateInstDb(instOutputPath);
@@ -92,6 +93,32 @@ class A64DbGenerator {
     final content = await file.readAsString();
     _json = json.decode(content) as Map<String, dynamic>;
     print('Loaded JSON: ${content.length} bytes');
+  }
+
+  /// Encoding (`Encoding` column) of every instruction of the upstream
+  /// table (assets/db/a64_instdb.txt), by lower-case name.
+  final Map<String, String> _upstreamEncodings = {};
+
+  void loadUpstreamEncodings(String path) {
+    for (final line in File(path).readAsLinesSync()) {
+      if (line.startsWith('#') || line.isEmpty) continue;
+      final f = line.split(';');
+      _upstreamEncodings[f[0].toLowerCase()] = f[1];
+    }
+  }
+
+  /// The instructions a mnemonic of isa_aarch64.json names: `asr|asrv` is
+  /// both `asr` and `asrv`, which upstream keeps as separate instructions
+  /// with the same encoding (`Inst::kIdAsr` and `Inst::kIdAsrv`, both
+  /// `BaseShift`; the formatter prints each name), so the form belongs to
+  /// each of them. The other alternative names (`dup|mov`, `rev|rev64`...)
+  /// are aliases of a different upstream encoding and stay one instruction.
+  List<String> _mnemonicsOf(String mnemonic) {
+    final names = mnemonic.split('|');
+    if (names.length < 2) return [mnemonic];
+    final encodings = {for (final n in names) _upstreamEncodings[n]};
+    if (encodings.length == 1 && encodings.first != null) return names;
+    return [mnemonic];
   }
 
   /// Adds the instructions of the upstream table (assets/db/a64_instdb.txt,
@@ -157,25 +184,27 @@ class A64DbGenerator {
     final parsed = _parseSyntax(syntax);
     if (parsed == null) return;
 
-    final mnemonic = parsed.mnemonic.toLowerCase();
+    for (final mnemonic in _mnemonicsOf(parsed.mnemonic.toLowerCase())) {
+      var info = _instructions[mnemonic];
+      if (info == null) {
+        info = InstInfo(_nextId++, mnemonic);
+        _instructions[mnemonic] = info;
+      }
 
-    var info = _instructions[mnemonic];
-    if (info == null) {
-      info = InstInfo(_nextId++, mnemonic);
-      _instructions[mnemonic] = info;
+      info.forms.add(ParsedInst(
+        mnemonic: mnemonic,
+        operands: parsed.operands,
+        opcode: opcode,
+        arch: 'a64',
+        extensions: extList,
+        category: category,
+        raw: inst,
+      ));
+      if (category != null && category.isNotEmpty) {
+        info.categories.add(category);
+      }
+      info.extensions.addAll(extList);
     }
-
-    info.forms.add(ParsedInst(
-      mnemonic: mnemonic,
-      operands: parsed.operands,
-      opcode: opcode,
-      arch: 'a64',
-      extensions: extList,
-      category: category,
-      raw: inst,
-    ));
-    if (category != null && category.isNotEmpty) info.categories.add(category);
-    info.extensions.addAll(extList);
   }
 
   ({String mnemonic, String operands})? _parseSyntax(String syntax) {
