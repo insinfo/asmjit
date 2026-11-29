@@ -10,6 +10,15 @@ final bool hostIsX64 = Environment.host().arch == Arch.x64;
 final Object skipUnlessX64Host =
     hostIsX64 ? false : 'requires an x86-64 host (executes x86 JIT code)';
 
+/// True when the test process runs on an x86 host, 32-bit (ia32) or 64-bit.
+final bool hostIsX86 = hostIsX64 || Environment.host().arch == Arch.x86;
+
+/// `skip:` value for tests that execute JIT-compiled x86 machine code built
+/// for the host environment (32-bit code on an ia32 host, as upstream's
+/// compiler tests run on a 32-bit x86 host).
+final Object skipUnlessX86Host =
+    hostIsX86 ? false : 'requires an x86 host (executes x86 JIT code)';
+
 /// True when the test process runs on an AArch64 host.
 final bool hostIsA64 = Environment.host().arch == Arch.aarch64;
 

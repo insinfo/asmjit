@@ -304,7 +304,7 @@ int _blendSrcOver(int d, int s) {
   return (d20 + d31 + s) & 0xFFFFFFFF;
 }
 
-final bool _hasAvx512f = hostIsX64 && hostX86Features.hasAvx512F;
+final bool _hasAvx512f = hostIsX86 && CpuInfo.host().features.x86.hasAvx512F;
 
 void main() {
   late JitRuntime rt;
@@ -331,17 +331,17 @@ void main() {
     test('NoCode', () {
       final p = compileCase('NoCode');
       p.cast<NativeFunction<_VoidNative>>().asFunction<_VoidDart>()();
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('NoAlign', () {
       final p = compileCase('NoAlign');
       p.cast<NativeFunction<_VoidNative>>().asFunction<_VoidDart>()();
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('IndirectBranchProtection', () {
       final p = compileCase('IndirectBranchProtection');
       p.cast<NativeFunction<_VoidNative>>().asFunction<_VoidDart>()();
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
   });
 
   group('AlignBase', () {
@@ -356,7 +356,7 @@ void main() {
             final expected = argCount * (argCount + 1) ~/ 2;
             expect([result >> 28, result & 0x0FFFFFFF],
                 [expected >> 28, expected & 0x0FFFFFFF]);
-          }, skip: skipUnlessX64Host);
+          }, skip: skipUnlessX86Host);
         }
       }
     }
@@ -380,27 +380,27 @@ void main() {
       } finally {
         calloc.free(arr);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('JumpCross', () {
       final p = compileCase('JumpCross');
       p.cast<NativeFunction<_VoidNative>>().asFunction<_VoidDart>()();
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('JumpMany', () {
       final p = compileCase('JumpMany');
       expect(p.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(), 0);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('JumpUnreachable1', () {
       final p = compileCase('JumpUnreachable1');
       p.cast<NativeFunction<_VoidNative>>().asFunction<_VoidDart>()();
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('JumpUnreachable2', () {
       final p = compileCase('JumpUnreachable2');
       p.cast<NativeFunction<_VoidNative>>().asFunction<_VoidDart>()();
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     for (final name in [
       'JumpTable {Unknown Reg/Mem}',
@@ -414,7 +414,7 @@ void main() {
         // kOperatorAdd, kOperatorSub, kOperatorMul, kOperatorDiv.
         expect([f(33, 14, 0), f(33, 14, 1), f(10, 6, 2), f(80, 8, 3)],
             [47.0, 19.0, 60.0, 10.0]);
-      }, skip: skipUnlessX64Host);
+      }, skip: skipUnlessX86Host);
     }
 
     test('JumpTable {Jumping to Begin}', () {
@@ -423,13 +423,13 @@ void main() {
           .cast<NativeFunction<Int32 Function(Int32)>>()
           .asFunction<int Function(int)>();
       expect([f(0), f(1)], [0, 1]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('JumpTable {Jumping to a single label}', () {
       final p = compileCase('JumpTable {Jumping to a single label}');
       expect(
           p.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(), 1234);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('JumpTable {Jumping to a single label and multiple labels}', () {
       final p = compileCase(
@@ -438,7 +438,7 @@ void main() {
           .cast<NativeFunction<Int32 Function(Int32)>>()
           .asFunction<int Function(int)>();
       expect([f(0), f(1)], [1234, 4321]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
   });
 
   group('Alloc', () {
@@ -446,7 +446,7 @@ void main() {
       final p = compileCase('AllocBase');
       expect(p.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(),
           1 + 2 + 3 + 4);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocMany1', () {
       final p = compileCase('AllocMany1');
@@ -458,7 +458,7 @@ void main() {
       } finally {
         calloc.free(buf);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocMany2', () {
       final p = compileCase('AllocMany2');
@@ -470,7 +470,7 @@ void main() {
       } finally {
         calloc.free(buf);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocInt8', () {
       final p = compileCase('AllocInt8');
@@ -478,7 +478,7 @@ void main() {
           .cast<NativeFunction<Int32 Function(Int8)>>()
           .asFunction<int Function(int)>();
       expect(f(-13), -13);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocUnhandledArg', () {
       final p = compileCase('AllocUnhandledArg');
@@ -486,7 +486,7 @@ void main() {
           p.cast<NativeFunction<_Int3Native>>().asFunction<_Int3Dart>()(
               42, 155, 199),
           199);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocArgsIntPtr', () {
       final p = compileCase('AllocArgsIntPtr');
@@ -499,7 +499,7 @@ void main() {
       } finally {
         calloc.free(buf);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocArgsFloat', () {
       final p = compileCase('AllocArgsFloat');
@@ -511,7 +511,7 @@ void main() {
       } finally {
         calloc.free(out);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocArgsDouble', () {
       final p = compileCase('AllocArgsDouble');
@@ -523,24 +523,39 @@ void main() {
       } finally {
         calloc.free(out);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocArgsVec', () {
       final p = compileCase('AllocArgsVec');
       // `__m128i (*)(__m128i, __m128i)` cannot be called through dart:ffi
-      // (no vector types), so a SysV caller written with the assembler loads
-      // the vectors from memory, calls it and stores the result.
+      // (no vector types), so a caller written with the assembler (SysV, or
+      // cdecl with the pointers on the stack on a 32-bit host) loads the
+      // vectors from memory, calls it and stores the result.
       final code = CodeHolder(env: rt.environment);
-      X86Assembler(code)
-        ..emit(X86InstId.kPush, [rbx])
-        ..emit(X86InstId.kMov, [rbx, rdx])
-        ..emit(X86InstId.kMovdqu, [xmm0, X86Mem.base(rdi)])
-        ..emit(X86InstId.kMovdqu, [xmm1, X86Mem.base(rsi)])
-        ..emit(X86InstId.kMov, [rax, Imm(p.address)])
-        ..emit(X86InstId.kCall, [rax])
-        ..emit(X86InstId.kMovdqu, [X86Mem.base(rbx), xmm0])
-        ..emit(X86InstId.kPop, [rbx])
-        ..emit(X86InstId.kRet, []);
+      final a = X86Assembler(code);
+      if (rt.environment.is32Bit) {
+        a
+          ..emit(X86InstId.kMov, [eax, X86Mem.baseDisp(esp, 4)])
+          ..emit(X86InstId.kMovdqu, [xmm0, X86Mem.base(eax)])
+          ..emit(X86InstId.kMov, [eax, X86Mem.baseDisp(esp, 8)])
+          ..emit(X86InstId.kMovdqu, [xmm1, X86Mem.base(eax)])
+          ..emit(X86InstId.kMov, [eax, Imm(p.address)])
+          ..emit(X86InstId.kCall, [eax])
+          ..emit(X86InstId.kMov, [eax, X86Mem.baseDisp(esp, 12)])
+          ..emit(X86InstId.kMovdqu, [X86Mem.base(eax), xmm0])
+          ..emit(X86InstId.kRet, []);
+      } else {
+        a
+          ..emit(X86InstId.kPush, [rbx])
+          ..emit(X86InstId.kMov, [rbx, rdx])
+          ..emit(X86InstId.kMovdqu, [xmm0, X86Mem.base(rdi)])
+          ..emit(X86InstId.kMovdqu, [xmm1, X86Mem.base(rsi)])
+          ..emit(X86InstId.kMov, [rax, Imm(p.address)])
+          ..emit(X86InstId.kCall, [rax])
+          ..emit(X86InstId.kMovdqu, [X86Mem.base(rbx), xmm0])
+          ..emit(X86InstId.kPop, [rbx])
+          ..emit(X86InstId.kRet, []);
+      }
       final caller = rt.add(code).pointer;
       final data = calloc<Uint8>(48);
       try {
@@ -563,9 +578,9 @@ void main() {
       }
       // Not supported on Windows (upstream does not add it there).
     },
-        skip: hostIsX64 && Platform.isWindows
-            ? 'vector arguments are not supported by the Win64 ABI'
-            : skipUnlessX64Host);
+        skip: hostIsX86 && Platform.isWindows
+            ? 'not supported on Windows (upstream does not add it there)'
+            : skipUnlessX86Host);
 
     test('AllocRetFloat1', () {
       final p = compileCase('AllocRetFloat1');
@@ -573,7 +588,7 @@ void main() {
           .cast<NativeFunction<Float Function(Float)>>()
           .asFunction<double Function(double)>();
       expect(f(42), 42.0);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocRetFloat2', () {
       final p = compileCase('AllocRetFloat2');
@@ -581,7 +596,7 @@ void main() {
           .cast<NativeFunction<Float Function(Float, Float)>>()
           .asFunction<double Function(double, double)>();
       expect(f(1, 2), 1.0 + 2.0);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocRetDouble1', () {
       final p = compileCase('AllocRetDouble1');
@@ -589,7 +604,7 @@ void main() {
           .cast<NativeFunction<Double Function(Double)>>()
           .asFunction<double Function(double)>();
       expect(f(42), 42.0);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocRetDouble2', () {
       final p = compileCase('AllocRetDouble2');
@@ -597,13 +612,13 @@ void main() {
           .cast<NativeFunction<Double Function(Double, Double)>>()
           .asFunction<double Function(double, double)>();
       expect(f(1, 2), 1.0 + 2.0);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AllocStack', () {
       final p = compileCase('AllocStack');
       expect(
           p.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(), 32640);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
   });
 
   group('Instructions', () {
@@ -616,7 +631,7 @@ void main() {
       } finally {
         calloc.free(buf);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('Imul2', () {
       final p = compileCase('Imul2');
@@ -631,7 +646,7 @@ void main() {
         calloc.free(dst);
         calloc.free(src);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('Idiv1', () {
       final p = compileCase('Idiv1');
@@ -639,7 +654,7 @@ void main() {
           p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>()(
               2999, 245),
           2999 ~/ 245);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('Setz', () {
       final p = compileCase('Setz');
@@ -654,7 +669,7 @@ void main() {
       } finally {
         calloc.free(buf);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('ShlRor', () {
       final p = compileCase('ShlRor');
@@ -665,7 +680,7 @@ void main() {
       } finally {
         calloc.free(out);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('GpbLo1', () {
       const kCount = 32;
@@ -690,7 +705,7 @@ void main() {
       } finally {
         calloc.free(mem);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('GpbLo2', () {
       final p = compileCase('GpbLo2');
@@ -698,7 +713,7 @@ void main() {
           .cast<NativeFunction<Uint32 Function(Uint32)>>()
           .asFunction<int Function(int)>();
       expect(f(0x12345678), 0x123456FF);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('RepMovsb', () {
       final p = compileCase('RepMovsb');
@@ -712,31 +727,31 @@ void main() {
         calloc.free(dst);
         calloc.free(src);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('IfElse1', () {
       final p = compileCase('IfElse1');
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
       expect([f(0, 1), f(1, 0)], [1, 2]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('IfElse2', () {
       final p = compileCase('IfElse2');
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
       expect([f(0, 1), f(1, 0)], [1, 2]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('IfElse3', () {
       final p = compileCase('IfElse3');
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
       expect([f(0, 1), f(1, 0)], [1, 2]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('IfElse4', () {
       final p = compileCase('IfElse4');
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
       expect([f(0, 1), f(1, 0)], [1, 2]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('Memcpy', () {
       const kCount = 32;
@@ -754,7 +769,7 @@ void main() {
         calloc.free(dst);
         calloc.free(src);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('AlphaBlend', () {
       const kCount = 17;
@@ -822,7 +837,7 @@ void main() {
       } finally {
         calloc.free(storage);
       }
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     // Upstream adds the AVX-512 tests only when the host has AVX512_F.
     test('AVX512_KK', () {
@@ -848,8 +863,8 @@ void main() {
         calloc.free(m);
       }
     },
-        skip: !hostIsX64
-            ? skipUnlessX64Host
+        skip: !hostIsX86
+            ? skipUnlessX86Host
             : _hasAvx512f
                 ? false
                 : 'requires AVX512_F (as upstream)');
@@ -867,8 +882,8 @@ void main() {
         calloc.free(out);
       }
     },
-        skip: !hostIsX64
-            ? skipUnlessX64Host
+        skip: !hostIsX86
+            ? skipUnlessX86Host
             : _hasAvx512f
                 ? false
                 : 'requires AVX512_F (as upstream)');
@@ -877,7 +892,7 @@ void main() {
       final p = compileCase('ExtraBlock');
       final f = p.cast<NativeFunction<_Int3Native>>().asFunction<_Int3Dart>();
       expect([f(0, 4, 5), f(1, 4, 5)], [4 + 5, 4 - 5]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
   });
 
   group('FuncArgs', () {
@@ -888,7 +903,7 @@ void main() {
           p.cast<NativeFunction<_N9>>().asFunction<_D9>()(
               arg & 0xFF, arg & 0xFF, arg),
           (arg & 0xFF) * 2);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
   });
 
   group('Misc', () {
@@ -897,7 +912,7 @@ void main() {
         final p = compileCase(name);
         expect(
             p.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(), 233);
-      }, skip: skipUnlessX64Host);
+      }, skip: skipUnlessX86Host);
     }
 
     // Upstream runs it with setjmp()/longjmp(): `handler()` longjmps back
@@ -927,7 +942,7 @@ void main() {
           .cast<NativeFunction<Uint32 Function(Uint32)>>()
           .asFunction<int Function(int)>();
       expect(f(1), 2080); // 1 + 2 + 3 + ... + 64
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
 
     test('MiscMultiRet', () {
       final p = compileCase('MiscMultiRet');
@@ -936,6 +951,6 @@ void main() {
       const b = 3;
       expect([f(0, a, b), f(1, a, b), f(2, a, b), f(3, a, b)],
           [a + b, a - b, a * b, a ~/ b]);
-    }, skip: skipUnlessX64Host);
+    }, skip: skipUnlessX86Host);
   });
 }

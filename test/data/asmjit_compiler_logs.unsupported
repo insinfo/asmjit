@@ -1,26 +1,2 @@
 # Upstream compiler test cases whose final assembly the port does not reproduce yet
-# (see test/asmjit/upstream_compiler_logs_test.dart). Identical: x86-linux: 132/144, x86-win: 132/144, x64-sysv: 145/145, x64-win: 145/145, a64-linux: 104/104, a64-apple: 104/104, ujit-x64-sse2: 12/12, ujit-x64-avx2: 12/12, ujit-a64: 12/12.
-x86-linux	JumpTable {Unknown Reg/Mem}
-x86-linux	JumpTable {Annotated}
-x86-linux	AllocRetFloat1
-x86-linux	AllocRetFloat2
-x86-linux	AllocRetDouble1
-x86-linux	AllocRetDouble2
-x86-linux	FuncCallFloatAsXmmRet
-x86-linux	FuncCallDoubleAsXmmRet
-x86-linux	FuncCallVarArg2
-x86-linux	FuncCallMisc2
-x86-linux	FuncCallMisc3
-x86-linux	FuncCallMisc4
-x86-win	JumpTable {Unknown Reg/Mem}
-x86-win	JumpTable {Annotated}
-x86-win	AllocRetFloat1
-x86-win	AllocRetFloat2
-x86-win	AllocRetDouble1
-x86-win	AllocRetDouble2
-x86-win	FuncCallFloatAsXmmRet
-x86-win	FuncCallDoubleAsXmmRet
-x86-win	FuncCallVarArg2
-x86-win	FuncCallMisc2
-x86-win	FuncCallMisc3
-x86-win	FuncCallMisc4
+# (see test/asmjit/upstream_compiler_logs_test.dart). Identical: x86-linux: 144/144, x86-win: 144/144, x64-sysv: 145/145, x64-win: 145/145, a64-linux: 104/104, a64-apple: 104/104, ujit-x64-sse2: 12/12, ujit-x64-avx2: 12/12, ujit-a64: 12/12.

@@ -80,6 +80,8 @@ void main() {
   tearDown(() => rt.dispose());
 
   final isWin64 = hostIsX64 && Platform.isWindows;
+  final isWindows = hostIsX86 && Platform.isWindows;
+  final is32Bit = hostIsX86 && !hostIsX64;
 
   /// Compiles [body] for the host with the callees [fns] and adds it to the
   /// runtime.
@@ -116,7 +118,7 @@ void main() {
     final p = compileCase('FuncCallBase1',
         {'called_fn': Pointer.fromFunction<_I3N>(_base1Fn, 0).address});
     expect(p.cast<NativeFunction<_I3N>>().asFunction<_I3D>()(3, 2, 1), 36);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallBase2', () {
     // `static const char token[32]` (31 characters and the terminating NUL).
@@ -131,21 +133,37 @@ void main() {
     });
     // Must be zero, stack addresses must be different.
     expect(p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(), 0);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallStd', () {
-    final p = compileCase('FuncCallStd',
-        {'called_fn': Pointer.fromFunction<_I3N>(_stdFn, 0).address});
+    // `int __stdcall called_fn(int a, int b, int c)`: a Dart callback is
+    // cdecl, which is stdcall in 64-bit mode only; on a 32-bit host the
+    // callee is written with the assembler (it pops its arguments).
+    final calledFn = is32Bit
+        ? assemble((a) => a
+          ..emit(X86InstId.kMov, [eax, X86Mem.baseDisp(esp, 4)])
+          ..emit(X86InstId.kAdd, [eax, X86Mem.baseDisp(esp, 8)])
+          ..emit(X86InstId.kImul, [eax, X86Mem.baseDisp(esp, 12)])
+          ..emit(X86InstId.kRet, [Imm(12)]))
+        : Pointer.fromFunction<_I3N>(_stdFn, 0);
+    final p = compileCase('FuncCallStd', {'called_fn': calledFn.address});
     expect(p.cast<NativeFunction<_I3N>>().asFunction<_I3D>()(1, 42, 3),
         _stdFn(1, 42, 3));
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallFast', () {
-    final p = compileCase('FuncCallFast',
-        {'called_fn': Pointer.fromFunction<_I1N>(_fastFn, 0).address});
+    // `int __fastcall called_fn(int a)`: on a 32-bit host the callee is
+    // written with the assembler (the argument is in ECX).
+    final calledFn = is32Bit
+        ? assemble((a) => a
+          ..emit(X86InstId.kMov, [eax, ecx])
+          ..emit(X86InstId.kImul, [eax, eax])
+          ..emit(X86InstId.kRet, []))
+        : Pointer.fromFunction<_I1N>(_fastFn, 0);
+    final p = compileCase('FuncCallFast', {'called_fn': calledFn.address});
     expect(p.cast<NativeFunction<_I1N>>().asFunction<_I1D>()(9),
         (9 * 9) * (9 * 9));
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   // Upstream adds the vectorcall variant only when built by MSVC (Windows
   // hosts here).
@@ -195,9 +213,9 @@ void main() {
         calloc.free(data);
       }
     },
-        skip: useVectorCall && !isWin64
+        skip: useVectorCall && !isWindows
             ? 'vectorcall exists only on Windows (MSVC)'
-            : skipUnlessX64Host);
+            : skipUnlessX86Host);
   }
 
   test('FuncCallLight', () {
@@ -230,7 +248,7 @@ void main() {
     } finally {
       calloc.free(m);
     }
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallManyArgs', () {
     final p = compileCase('FuncCallManyArgs',
@@ -239,14 +257,14 @@ void main() {
         p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(),
         _manyArgsFn(
             0x03, 0x12, 0xA0, 0x0B, 0x2F, 0x02, 0x0C, 0x12, 0x18, 0x1E));
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallDuplicateArgs', () {
     final p = compileCase('FuncCallDuplicateArgs',
         {'called_fn': Pointer.fromFunction<_I10N>(_manyArgsFn, 0).address});
     expect(p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(),
         _manyArgsFn(3, 3, 3, 3, 3, 3, 3, 3, 3, 3));
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallImmArgs', () {
     final p = compileCase('FuncCallImmArgs',
@@ -255,13 +273,13 @@ void main() {
         p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(),
         _manyArgsFn(
             0x03, 0x12, 0xA0, 0x0B, 0x2F, 0x02, 0x0C, 0x12, 0x18, 0x1E));
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallPtrArgs', () {
     final p = compileCase('FuncCallPtrArgs',
         {'called_fn': Pointer.fromFunction<_P10N>(_ptrArgsFn, 0).address});
     expect(p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(), 55);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallRefArgs', () {
     final p = compileCase('FuncCallRefArgs',
@@ -277,19 +295,19 @@ void main() {
     } finally {
       calloc.free(m);
     }
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallFloatAsXmmRet', () {
     final p = compileCase('FuncCallFloatAsXmmRet',
         {'called_fn': Pointer.fromFunction<_F2N>(_floatMulFn, 0.0).address});
     expect(p.cast<NativeFunction<_F2N>>().asFunction<_F2D>()(15.5, 2.0), 31.0);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallDoubleAsXmmRet', () {
     final p = compileCase('FuncCallDoubleAsXmmRet',
         {'called_fn': Pointer.fromFunction<_D2N>(_doubleMulFn, 0.0).address});
     expect(p.cast<NativeFunction<_D2N>>().asFunction<_D2D>()(15.5, 2.0), 31.0);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallConditional', () {
     final p = compileCase('FuncCallConditional', {
@@ -298,14 +316,20 @@ void main() {
     });
     final f = p.cast<NativeFunction<_I3N>>().asFunction<_I3D>();
     expect([f(4, 8, 0), f(4, 8, 1)], [_addFn(4, 8), _mulFn(4, 8)]);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallMultiple', () {
-    final p = compileCase('FuncCallMultiple', {
-      'called_fn': Pointer.fromFunction<Int32 Function(Pointer<Int32>, Int32)>(
-              _multipleFn, 0)
-          .address,
-    });
+    // `int __fastcall called_fn(int* p_int, int index)`: on a 32-bit host
+    // the callee is written with the assembler (the arguments are in ECX
+    // and EDX).
+    final calledFn = is32Bit
+        ? assemble((a) => a
+          ..emit(X86InstId.kMov,
+              [eax, X86Mem(base: ecx, index: edx, scale: 4, size: 4)])
+          ..emit(X86InstId.kRet, []))
+        : Pointer.fromFunction<Int32 Function(Pointer<Int32>, Int32)>(
+            _multipleFn, 0);
+    final p = compileCase('FuncCallMultiple', {'called_fn': calledFn.address});
     final m = calloc<Int32>(4);
     try {
       for (final (i, v) in [127, 87, 23, 17].indexed) {
@@ -319,13 +343,13 @@ void main() {
     } finally {
       calloc.free(m);
     }
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallRecursive', () {
     final p = compileCase('FuncCallRecursive');
     expect(p.cast<NativeFunction<_I1N>>().asFunction<_I1D>()(5),
         1 * 2 * 3 * 4 * 5);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallVarArg1', () {
     final p = compileCase('FuncCallVarArg1', {
@@ -339,7 +363,7 @@ void main() {
             .cast<NativeFunction<Int32 Function(Int32, Int32, Int32, Int32)>>()
             .asFunction<int Function(int, int, int, int)>()(1, 2, 3, 4),
         1 + 2 + 3 + 4);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallVarArg2', () {
     final p = compileCase('FuncCallVarArg2', {
@@ -356,7 +380,7 @@ void main() {
                 .asFunction<double Function(double, double, double, double)>()(
             1, 2, 3, 4),
         1.0 + 2.0 + 3.0 + 4.0);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallInt64Arg', () {
     final p = compileCase('FuncCallInt64Arg');
@@ -365,7 +389,7 @@ void main() {
             .cast<NativeFunction<Uint64 Function(Uint64)>>()
             .asFunction<int Function(int)>()(0xFFFFFFFF),
         0x100000000);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallMisc1', () {
     final p = compileCase('FuncCallMisc1', {
@@ -373,7 +397,7 @@ void main() {
           Pointer.fromFunction<Void Function(Int32, Int32)>(_dummyFn).address,
     });
     expect(p.cast<NativeFunction<_I2N>>().asFunction<_I2D>()(44, 199), 243);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallMisc2', () {
     final p = compileCase('FuncCallMisc2',
@@ -388,7 +412,7 @@ void main() {
     } finally {
       calloc.free(m);
     }
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallMisc3', () {
     final p = compileCase('FuncCallMisc3',
@@ -403,7 +427,7 @@ void main() {
     } finally {
       calloc.free(m);
     }
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallMisc4', () {
     final p = compileCase('FuncCallMisc4', {
@@ -415,7 +439,7 @@ void main() {
             .cast<NativeFunction<Double Function()>>()
             .asFunction<double Function()>()(),
         3.14);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
   // The register allocator should clobber the register used by the `call`
   // itself.
@@ -423,8 +447,10 @@ void main() {
     final p = compileCase('FuncCallMisc5', {
       'called_fn': Pointer.fromFunction<Void Function()>(_voidFn).address,
     });
-    expect(p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(), 14);
-  }, skip: skipUnlessX64Host);
+    // `sizeof(void*) == 4 ? 6 : 14` (8 or 16 registers, minus ESP/EBP).
+    expect(
+        p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(), is32Bit ? 6 : 14);
+  }, skip: skipUnlessX86Host);
 
   test('FuncCallMisc6', () {
     final p = compileCase('FuncCallMisc6', {
@@ -436,9 +462,10 @@ void main() {
             .cast<NativeFunction<Uint32 Function(Uint32)>>()
             .asFunction<int Function(int)>()(111),
         111 + 112 + 2 + (1 + 16) * 8);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 
-  // Upstream adds this test only when the host has AVX2.
+  // Upstream adds this test only when the host has AVX2 and in 64-bit mode
+  // (it calls a CallConvId.x64Windows function).
   test('FuncCallAVXClobber', () {
     final p = compileCase('FuncCallAVXClobber');
     const aData = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -464,7 +491,7 @@ void main() {
     }
   },
       skip: !hostIsX64
-          ? skipUnlessX64Host
+          ? 'requires an x86-64 host (as upstream)'
           : hostX86Features.hasAvx2
               ? false
               : 'requires AVX2 (as upstream)');
@@ -472,5 +499,5 @@ void main() {
   test('MiscMultiFunc', () {
     final p = compileCase('MiscMultiFunc');
     expect(p.cast<NativeFunction<_I2N>>().asFunction<_I2D>()(56, 22), 56 + 22);
-  }, skip: skipUnlessX64Host);
+  }, skip: skipUnlessX86Host);
 }

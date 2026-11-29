@@ -723,9 +723,29 @@ class X86RACFGBuilder extends RACFGBuilderT {
 
           if (ret.isReg) {
             if (ret.fullRegType == RegType.x86St) {
-              // The x87 return values of the 32-bit calling conventions
-              // (`fstp` to a temporary stack slot) are not ported.
-              return AsmJitError.invalidAssignment;
+              if (workReg.group != RegGroup.vec) {
+                return AsmJitError.invalidAssignment;
+              }
+
+              final dst = x86RegOf(workReg.type, workReg.virtId);
+
+              var typeId = workReg.typeId.scalarType;
+              if (ret.hasTypeId) typeId = ret.typeId;
+
+              switch (typeId) {
+                case TypeId.float32:
+                  final mem =
+                      (pass.useTemporaryMem(4, 4) as X86Mem).withSize(4);
+                  _emit(X86InstId.kFstp, [mem]);
+                  _emit(ids.movss, [dst, mem]);
+                case TypeId.float64:
+                  final mem =
+                      (pass.useTemporaryMem(8, 4) as X86Mem).withSize(8);
+                  _emit(X86InstId.kFstp, [mem]);
+                  _emit(ids.movsd, [dst, mem]);
+                default:
+                  return AsmJitError.invalidAssignment;
+              }
             } else {
               final regGroup = workReg.group;
               final retGroup = RegUtils.groupOf(ret.fullRegType);
@@ -1181,9 +1201,33 @@ class X86RACFGBuilder extends RACFGBuilderT {
       if (op is! BaseReg) continue;
 
       if (ret.fullRegType == RegType.x86St) {
-        // The x87 return values of the 32-bit calling conventions (`fld`
-        // from a temporary stack slot) are not ported.
-        return AsmJitError.invalidAssignment;
+        final reg = op;
+
+        if (_isVirtId(reg.id)) {
+          final workReg = _workRegOf(reg.id);
+
+          if (workReg.group != RegGroup.vec) {
+            return AsmJitError.invalidAssignment;
+          }
+
+          final src = x86RegOf(workReg.type, workReg.virtId);
+
+          var typeId = workReg.typeId.scalarType;
+          if (ret.hasTypeId) typeId = ret.typeId;
+
+          switch (typeId) {
+            case TypeId.float32:
+              final mem = (pass.useTemporaryMem(4, 4) as X86Mem).withSize(4);
+              _emit(ids.movss, [mem, src]);
+              _emit(X86InstId.kFld, [mem]);
+            case TypeId.float64:
+              final mem = (pass.useTemporaryMem(8, 4) as X86Mem).withSize(8);
+              _emit(ids.movsd, [mem, src]);
+              _emit(X86InstId.kFld, [mem]);
+            default:
+              return AsmJitError.invalidAssignment;
+          }
+        }
       }
     }
 
