@@ -357,10 +357,7 @@ abstract final class Formatter {
   /// Appends a formatted label (`format_label()`).
   ///
   /// The emitter is optional, but it's required to format named labels
-  /// properly, otherwise the label is formatted as an anonymous one. The
-  /// port's labels have no parent and no type, so the upstream parent prefix
-  /// (`parent.name`) and the `L<id>@` prefix of anonymous named labels never
-  /// apply.
+  /// properly, otherwise the label is formatted as an anonymous one.
   static void formatLabel(
       StringBuffer sb, int formatFlags, Object? emitter, int labelId) {
     final lm = _labelManagerOf(emitter);
@@ -370,8 +367,24 @@ abstract final class Formatter {
         return;
       }
 
-      final name = lm.getState(Label(labelId)).name;
+      final le = lm.getState(Label(labelId));
+      final name = le.name;
       if (name != null && name.isNotEmpty) {
+        if (le.hasParent) {
+          final parentId = le.parentId;
+          final pe = lm.getState(Label(parentId));
+          final parentName = pe.name;
+          if (parentName != null && parentName.isNotEmpty) {
+            sb.write(parentName);
+          } else {
+            sb.write('L$parentId');
+          }
+          sb.write('.');
+        }
+
+        if (le.labelType == LabelType.anonymous) {
+          sb.write('L$labelId@');
+        }
         sb.write(name);
         return;
       }

@@ -55,8 +55,20 @@ abstract class BaseAssembler extends BaseEmitter {
   /// Creates a new label.
   Label newLabel() => code.newLabel();
 
-  /// Creates a new named label.
-  Label newNamedLabel(String name) => code.newNamedLabel(name);
+  /// Creates a new named label of [type] (`new_named_label()`); a local
+  /// label belongs to the label [parentId]. An invalid name or parent
+  /// throws [AsmJitException] with the upstream error.
+  Label newNamedLabel(String name,
+          {LabelType type = LabelType.global,
+          int parentId = Globals.kInvalidId}) =>
+      code.newNamedLabel(name, type: type, parentId: parentId);
+
+  /// The named label [name] of the label [parentId] (`label_by_name()`), or
+  /// [Label.invalid] if there is no such label.
+  Label labelByName(String name, [int parentId = Globals.kInvalidId]) {
+    final id = code.labelIdByName(name, parentId);
+    return id == Globals.kInvalidId ? Label.invalid : Label(id);
+  }
 
   /// Binds [label] to the current offset of [currentSection] (`bind()`);
   /// logs it as `EmitterUtils::log_label_bound()`.

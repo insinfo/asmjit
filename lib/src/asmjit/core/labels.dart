@@ -49,14 +49,29 @@ class LabelState {
   /// Optional name for named labels.
   final String? name;
 
+  /// The type of the label (`label_type()`).
+  final LabelType labelType;
+
+  /// The id of the parent label of a local label (`parent_id()`), or
+  /// `Globals.kInvalidId`.
+  final int parentId;
+
   /// The section ID where this label is bound.
   int sectionId;
 
   /// Creates a new label state.
   LabelState({
     this.name,
+    this.labelType = LabelType.anonymous,
+    this.parentId = Globals.kInvalidId,
     this.sectionId = 0,
   });
+
+  /// Whether the label has a name (`has_name()`).
+  bool get hasName => name != null;
+
+  /// Whether the label has a parent label (`has_parent()`).
+  bool get hasParent => parentId != Globals.kInvalidId;
 
   /// Whether this label has been bound.
   bool get isBound => boundOffset != null;
@@ -93,13 +108,34 @@ final class Fixup {
   Fixup(this.sectionId, this.offset, this.rel, this.format);
 }
 
+/// Type of a label (`LabelType`).
+enum LabelType {
+  /// Anonymous label: it can have a name, which is only used for debugging.
+  anonymous,
+
+  /// Local label: its name is unique within its parent label.
+  local,
+
+  /// Global label: its name is unique.
+  global,
+
+  /// External label: a global label that references an external symbol.
+  external,
+}
+
 /// Manages labels for a code holder.
 class LabelManager {
   /// All label states, indexed by label ID.
   final List<LabelState> _labels = [];
 
-  /// Map of named labels.
+  /// Named global, external and local labels by [_nameKey]
+  /// (`_named_labels`).
   final Map<String, Label> _namedLabels = {};
+
+  /// Key of the named label [name] of [parentId] (upstream hashes the name
+  /// with the parent id).
+  static String _nameKey(String name, int parentId) =>
+      parentId == Globals.kInvalidId ? name : '$parentId\x00$name';
 
   /// Creates a new label.
   Label newLabel() {
@@ -108,23 +144,76 @@ class LabelManager {
     return Label(id);
   }
 
-  /// Creates a new named label.
-  Label newNamedLabel(String name) {
-    if (_namedLabels.containsKey(name)) {
+  /// Creates a new named label of [type] (`CodeHolder::new_named_label_id()`);
+  /// a local label belongs to the label [parentId]. Throws
+  /// [AsmJitException] with the upstream error (`InvalidLabelName`,
+  /// `LabelNameTooLong`, `InvalidParentLabel`, `LabelAlreadyDefined`).
+  Label newNamedLabel(String name,
+      {LabelType type = LabelType.global, int parentId = Globals.kInvalidId}) {
+    final id = _labels.length;
+
+    if (name.isEmpty) {
+      if (type != LabelType.anonymous) {
+        throw const AsmJitException(
+            AsmJitError.invalidLabelName, 'Invalid label name: ""');
+      }
+      _labels.add(LabelState());
+      return Label(id);
+    }
+
+    if (name.length > Globals.kMaxLabelNameSize) {
+      throw AsmJitException(
+          AsmJitError.labelNameTooLong, 'Label name is too long: $name');
+    }
+
+    switch (type) {
+      case LabelType.anonymous:
+        // Anonymous labels cannot have a parent (or more specifically,
+        // parent is useless here).
+        if (parentId != Globals.kInvalidId) {
+          throw AsmJitException(AsmJitError.invalidParentLabel,
+              'Invalid parent label: $parentId');
+        }
+        _labels.add(LabelState(name: name));
+        return Label(id);
+      case LabelType.local:
+        if (parentId < 0 || parentId >= _labels.length) {
+          throw AsmJitException(AsmJitError.invalidParentLabel,
+              'Invalid parent label: $parentId');
+        }
+      case LabelType.global:
+      case LabelType.external:
+        if (parentId != Globals.kInvalidId) {
+          throw AsmJitException(AsmJitError.invalidParentLabel,
+              'Invalid parent label: $parentId');
+        }
+    }
+
+    // Don't allow to insert duplicates. Local labels allow duplicates that
+    // have different parents.
+    final key = _nameKey(name, parentId);
+    if (_namedLabels.containsKey(key)) {
       throw AsmJitException(
         AsmJitError.labelAlreadyDefined,
         'Label "$name" is already defined',
       );
     }
 
-    final id = _labels.length;
-    _labels.add(LabelState(name: name));
+    _labels.add(LabelState(name: name, labelType: type, parentId: parentId));
     final label = Label(id);
-    _namedLabels[name] = label;
+    _namedLabels[key] = label;
     return label;
   }
 
-  /// Gets a label by name.
+  /// Id of the named label [name] of the label [parentId]
+  /// (`CodeHolder::label_id_by_name()`), or `Globals.kInvalidId`. As
+  /// upstream, an empty name gives 0.
+  int labelIdByName(String name, [int parentId = Globals.kInvalidId]) {
+    if (name.isEmpty) return 0;
+    return _namedLabels[_nameKey(name, parentId)]?.id ?? Globals.kInvalidId;
+  }
+
+  /// Gets a global label by name.
   Label? getLabelByName(String name) => _namedLabels[name];
 
   /// Gets the state of a label.

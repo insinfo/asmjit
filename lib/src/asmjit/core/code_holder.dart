@@ -591,11 +591,28 @@ class CodeHolder {
   /// Creates a new label.
   Label newLabel() => _labelManager.newLabel();
 
-  /// Creates a new named label.
-  Label newNamedLabel(String name) => _labelManager.newNamedLabel(name);
+  /// Creates a new named label of [type] (`new_named_label_id()`); a local
+  /// label belongs to the label [parentId].
+  Label newNamedLabel(String name,
+          {LabelType type = LabelType.global,
+          int parentId = Globals.kInvalidId}) =>
+      _labelManager.newNamedLabel(name, type: type, parentId: parentId);
 
   /// Gets a label by name.
   Label? getLabelByName(String name) => _labelManager.getLabelByName(name);
+
+  /// Id of the named label [name] of the label [parentId]
+  /// (`label_id_by_name()`), or `Globals.kInvalidId`.
+  int labelIdByName(String name, [int parentId = Globals.kInvalidId]) =>
+      _labelManager.labelIdByName(name, parentId);
+
+  /// Whether [labelId] is the id of a label of this code holder
+  /// (`is_label_valid()`).
+  bool isLabelValid(int labelId) =>
+      labelId >= 0 && labelId < _labelManager.labelCount;
+
+  /// The entry of [label] (`label_entry_of()`).
+  LabelState labelEntryOf(Label label) => _labelManager.getState(label);
 
   /// Returns the total number of labels allocated.
   int get labelCount => _labelManager.labelCount;
