@@ -45,4 +45,11 @@ clang++ -std=c++17 -O1 -arch "$ARCH" -ffp-contract=off -fno-exceptions \
   -DASMJIT_NO_STDCXX -DASMJIT_ABI_NAMESPACE=abi_bl -DNDEBUG \
   -I"$B2D" -I"$AJ" "$HERE/raster_dump.cpp" "$OUT/lib/libblend2d.a" \
   -o "$OUT/raster_dump"
-echo "built $OUT/raster_dump ($ARCH)"
+# The benchmark is compiled with -O2 (the edge builder and the rasterizer
+# are header-only templates instantiated in this translation unit).
+clang++ -std=c++17 -O2 -arch "$ARCH" -ffp-contract=off -fno-exceptions \
+  -fno-rtti -DBL_STATIC -DASMJIT_STATIC -DASMJIT_NO_FOREIGN \
+  -DASMJIT_NO_STDCXX -DASMJIT_ABI_NAMESPACE=abi_bl -DNDEBUG \
+  -I"$B2D" -I"$AJ" "$HERE/raster_bench.cpp" "$OUT/lib/libblend2d.a" \
+  -o "$OUT/raster_bench"
+echo "built $OUT/raster_dump and $OUT/raster_bench ($ARCH)"
