@@ -18,8 +18,9 @@
 //   (`uintptr_t` upstream, see api.dart), so the shadow bit buffer is a
 //   `Uint64List` (+ word index) with one bit per
 //   [BLPipeGlobalConsts.kPixelsPerOneBit] cells in LSB order
-//   (`PrivateBitWordOps`); cells are signed 32-bit coverage accumulations in
-//   an `Int32List` (+ cell index; upstream `uint32_t*`). Strides stay in bytes
+//   (`PrivateBitWordOps`); cells are 32-bit coverage accumulations in a
+//   `Uint32List` (+ cell index, upstream `uint32_t*`; the values are signed
+//   deltas stored as `uint32_t`). Strides stay in bytes
 //   like upstream (`bit_stride` must be a multiple of 8, `cell_stride` of 4).
 // - 64-bit fixed point values (`PipeValue64`) are Dart ints (two's
 //   complement, wrapping arithmetic like `uint64_t`). `float` members are
@@ -36,6 +37,9 @@ import '../core/result.dart';
 import '../core/api.dart';
 import '../support/math.dart';
 import '../tables/tables.dart';
+
+/// `BL_PIPE_PIXELS_PER_ONE_BIT` (see [BLPipeGlobalConsts.kPixelsPerOneBit]).
+const int kBLPipePixelsPerOneBit = BLPipeGlobalConsts.kPixelsPerOneBit;
 
 /// `BLPipeGlobalConsts` - global constants used by pipeline and affecting
 /// also rasterizers.
@@ -607,23 +611,26 @@ final class FillData {
   /// All ones if NonZero or 0x01FF if EvenOdd.
   int fillRuleMask = 0;
 
-  /// Shadow bit-buffer (marks a group of cells which are non-zero) and the
-  /// word index of its top-left word.
-  Uint64List bitTopPtr = _emptyBits;
-  int bitTopIndex = 0;
+  /// Shadow bit-buffer (marks a group of cells which are non-zero).
+  Uint64List bits = _emptyBits;
+
+  /// `bit_top_ptr` (word index into [bits]).
+  int bitTopPtr = 0;
 
   /// Bit-buffer stride (in bytes).
   int bitStride = 0;
 
-  /// Cell buffer and the index of its top-left cell.
-  Int32List cellTopPtr = _emptyCells;
-  int cellTopIndex = 0;
+  /// Cell buffer.
+  Uint32List cells = _emptyCells;
+
+  /// `cell_top_ptr` (index into [cells]).
+  int cellTopPtr = 0;
 
   /// Cell stride (in bytes).
   int cellStride = 0;
 
   static final Uint64List _emptyBits = Uint64List(0);
-  static final Int32List _emptyCells = Int32List(0);
+  static final Uint32List _emptyCells = Uint32List(0);
 
   /// `reset()` - zeroes all members.
   void reset() {
@@ -636,11 +643,11 @@ final class FillData {
     maskCommandData = const <MaskCommand>[];
     maskCommandIndex = 0;
     fillRuleMask = 0;
-    bitTopPtr = _emptyBits;
-    bitTopIndex = 0;
+    bits = _emptyBits;
+    bitTopPtr = 0;
     bitStride = 0;
-    cellTopPtr = _emptyCells;
-    cellTopIndex = 0;
+    cells = _emptyCells;
+    cellTopPtr = 0;
     cellStride = 0;
   }
 
@@ -876,24 +883,17 @@ final class FillData {
   }
 
   /// `init_analytic()`.
-  bool initAnalytic(
-      int alpha,
-      int fillRule,
-      Uint64List bitTopPtr,
-      int bitTopIndex,
-      int bitStride,
-      Int32List cellTopPtr,
-      int cellTopIndex,
-      int cellStride) {
+  bool initAnalytic(int alpha, int fillRule, Uint64List bits, int bitTopPtr,
+      int bitStride, Uint32List cells, int cellTopPtr, int cellStride) {
     this.alpha = alpha;
     fillRuleMask = fillRule == BLFillRule.kNonZero
         ? FillRuleMask.kNonZeroMask
         : FillRuleMask.kEvenOddMask;
+    this.bits = bits;
     this.bitTopPtr = bitTopPtr;
-    this.bitTopIndex = bitTopIndex;
     this.bitStride = bitStride;
+    this.cells = cells;
     this.cellTopPtr = cellTopPtr;
-    this.cellTopIndex = cellTopIndex;
     this.cellStride = cellStride;
 
     return true;

@@ -27,19 +27,11 @@ import 'dart:typed_data';
 
 import '../core/geometry.dart';
 import '../core/result.dart';
+import '../pipeline/pipedefs.dart' show A8Info;
 
-/// `Pipeline::A8Info` (blend2d/pipeline/pipedefs_p.h): 8-bit alpha constants
-/// used by the pipeline and rasterizers.
-abstract final class A8Info {
-  static const int kShift = 8;
-  static const int kScale = 1 << kShift;
-  static const int kMask = kScale - 1;
-}
-
-/// `BL_PIPE_PIXELS_PER_ONE_BIT` (blend2d/pipeline/pipedefs_p.h): how many
-/// pixels are represented by a single bit of the analytic rasterizer's
-/// shadow bit-buffer.
-const int kBLPipePixelsPerOneBit = 4;
+// `A8Info` and `BL_PIPE_PIXELS_PER_ONE_BIT` are defined by the pipeline
+// (blend2d/pipeline/pipedefs_p.h); re-exported for the rasterizer users.
+export '../pipeline/pipedefs.dart' show A8Info, kBLPipePixelsPerOneBit;
 
 const int _kIntMax = 0x7FFFFFFF;
 const int _kIntMin = -0x80000000;

@@ -13,6 +13,7 @@ import 'package:asmjit/src/blend2d/core/api.dart' show BLModifyOp;
 import 'package:asmjit/src/blend2d/core/geometry.dart';
 import 'package:asmjit/src/blend2d/core/matrix.dart';
 import 'package:asmjit/src/blend2d/core/path.dart';
+import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart' show FillData;
 import 'package:asmjit/src/blend2d/raster/analyticfill.dart';
 import 'package:asmjit/src/blend2d/raster/analyticrasterizer.dart';
 import 'package:asmjit/src/blend2d/raster/edgestorage.dart';
@@ -142,7 +143,7 @@ String runFillCase(String input) {
   }
 
   final calls = <String>[];
-  void fillFunc(FillDataAnalytic fd) {
+  void fillFunc(FillData fd) {
     final hash = hashCellsAndBits(fd.bits, fd.bitTopPtr, fd.bitStride, fd.cells,
         fd.cellTopPtr, fd.cellStride, bh);
     calls.add('${fd.box.x0} ${fd.box.x1} ${fd.box.y0} ${fd.box.y1} '

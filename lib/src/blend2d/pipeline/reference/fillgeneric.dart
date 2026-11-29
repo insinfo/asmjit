@@ -183,11 +183,11 @@ void fillAnalytic(CompOpBase compOp, ContextData ctxData, FillData fillData,
   final int dstStride = ctxData.dst.stride;
   int dstPtr = ctxData.dst.pixelOffset + y * dstStride;
 
-  final Uint64List bits = fillData.bitTopPtr;
-  int bitPtr = fillData.bitTopIndex;
+  final Uint64List bits = fillData.bits;
+  int bitPtr = fillData.bitTopPtr;
   int bitPtrEnd = 0;
-  final Int32List cells = fillData.cellTopPtr;
-  int cellPtr = fillData.cellTopIndex;
+  final Uint32List cells = fillData.cells;
+  int cellPtr = fillData.cellTopPtr;
 
   final int bitStride = fillData.bitStride >> 3;
   final int cellStride = fillData.cellStride >> 2;

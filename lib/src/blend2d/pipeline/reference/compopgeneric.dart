@@ -124,6 +124,10 @@ abstract base class CompOpBaseA8 extends CompOpBase {
     _u8 = ctxData.dst.pixelData!;
   }
 
+  /// Stores the byte [v] at [dstPtr] (`*dst_ptr = v`).
+  @pragma('vm:prefer-inline')
+  void storeByte(int dstPtr, int v) => _u8[dstPtr] = v;
+
   static final Uint8List _emptyU8 = Uint8List(0);
 }
 
