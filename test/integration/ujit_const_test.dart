@@ -13,7 +13,7 @@ void main() {
           X86Compiler(env: code.env, labelManager: code.labelManager);
       final cc = UniCompiler(compiler);
 
-      cc.addFunc(FuncSignature.noArgs(cc: CallConvId.x64Windows));
+      cc.addFunc(FuncSignature.noArgs(cc: CallConvId.cdecl));
 
       final v0 = cc.newVec("v0");
       final v1 = cc.simdConst(
@@ -94,8 +94,12 @@ void main() {
           X86Compiler(env: code.env, labelManager: code.labelManager);
       final cc = UniCompiler(compiler);
 
+      // The host calling convention (cdecl): the function is called through
+      // FFI. With x64Windows on a SysV host the pointer argument would be
+      // read from RCX instead of RDI and the stores would corrupt memory
+      // (seen as a GC crash on the linux-x64 CI runner).
       cc.addFunc(FuncSignature.build(
-          [TypeId.uintPtr], TypeId.void_, CallConvId.x64Windows));
+          [TypeId.uintPtr], TypeId.void_, CallConvId.cdecl));
 
       final dstPtr = cc.newGpPtr('dst');
       cc.setArg(0, dstPtr);
