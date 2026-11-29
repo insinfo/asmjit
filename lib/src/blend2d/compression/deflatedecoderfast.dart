@@ -11,6 +11,38 @@ import 'dart:typed_data';
 import 'deflatedecoder.dart';
 import 'deflatedecoderutils.dart';
 
+/// `sizeof(CopyContext::Register)` of `ScalarCopyContext`.
+const int kCopyRegSize = 8;
+
+/// `kScalarRepeatMultiply` (deflatedecoderutils.cpp, 64-bit targets): the
+/// multipliers that repeat the first `offset` bytes of a word.
+final Int64List kScalarRepeatMultiply = Int64List.fromList(const <int>[
+  //_7_6_5_4_3_2_1_0
+  0,
+  0x0101010101010101,
+  0x0001000100010001,
+  0x0001000001000001,
+  0x0000000100000001,
+  0x0000010000000001,
+  0x0001000000000001,
+  0x0100000000000001,
+]);
+
+// Offset 1, 2, and 4 are simple rotates, offsets 3, 5, 6, 7 need special
+// care:
+//   offset=3: [BBAACCBB|AACCBBAA] (L=08 R=16) => [AACCBBAA|CCBBAACC]
+//   offset=5: [CCBBAAEE|DDCCBBAA] (L=16 R=24) => [AAEEDDCC|BBAAEEDD]
+//   offset=6: [BBAAFFEE|DDCCBBAA] (L=32 R=16) => [DDCCBBAA|FFEEDDCC]
+//   offset=7: [AAGGFFEE|DDCCBBAA] (L=48 R=08) => [BBAAGGFF|EEDDCCBB]
+
+/// `kScalarRotatePredicateL`.
+final Uint8List kScalarRotatePredicateL =
+    Uint8List.fromList(const <int>[0, 0, 0, 8, 0, 16, 32, 48]);
+
+/// `kScalarRotatePredicateR`.
+final Uint8List kScalarRotatePredicateR =
+    Uint8List.fromList(const <int>[0, 0, 0, 16, 0, 24, 16, 8]);
+
 /// `DecoderFastStatus`.
 abstract final class DecoderFastStatus {
   static const int kOk = 0;
@@ -56,10 +88,12 @@ const int kMinimumFastSrcBuffer =
 /// returned in [Decoder.fastDstPtr] and [Decoder.fastSrcPtr], the bit-buffer
 /// in [Decoder.bitWord] and [Decoder.bitLength].
 ///
-/// Upstream stores literals with unaligned 32-bit stores and copies matches
-/// with 16-byte registers, writing scratch bytes past the decoded output
-/// (the safe iteration count keeps them inside the buffer); the Dart version
-/// stores the same literal words and copies exactly the match bytes.
+/// Like upstream, literals are stored as unaligned 32-bit words and matches
+/// are copied with registers (`CopyContext`), writing scratch bytes past the
+/// decoded output (the safe iteration count keeps them inside the buffer).
+/// Upstream uses `SimdCopyContext` (16-byte vectors) on SSSE3/AArch64 and
+/// `ScalarCopyContext` (8-byte words) elsewhere; both write the same match
+/// bytes, the Dart version uses `ScalarCopyContext`.
 ///
 /// DEVIATION (upstream bug): upstream indexes the offset subtable with the
 /// 16-bit `raw_payload()` of the main offset entry. For the invalid offset
@@ -213,11 +247,55 @@ int decodeFast(Decoder ctx, Uint8List dst, int dstPtr, int dstEnd, ByteData src,
         break outer;
       }
 
-      copyMatch(dst, dstPtr, offset, length);
+      var matchPtr = dstPtr - offset;
+      var r0 = dstView.getInt64(matchPtr, Endian.little);
+
+      var copyPtr = dstPtr;
       dstPtr += length;
 
       safeIters -= (length + (kDstBytesPerIter - 1)) ~/ kDstBytesPerIter;
-      entry = litlenTable[bitWord & litlenTableMask];
+
+      // `ScalarCopyContext` (8-byte registers).
+      if (offset >= kCopyRegSize) {
+        dstView.setInt64(copyPtr, r0, Endian.little);
+
+        r0 = dstView.getInt64(matchPtr + kCopyRegSize, Endian.little);
+        entry = litlenTable[bitWord & litlenTableMask];
+        matchPtr += kCopyRegSize * 2;
+
+        dstView.setInt64(copyPtr + kCopyRegSize, r0, Endian.little);
+        copyPtr += kCopyRegSize * 2;
+
+        while (copyPtr < dstPtr) {
+          r0 = dstView.getInt64(matchPtr, Endian.little);
+          dstView.setInt64(copyPtr, r0, Endian.little);
+
+          r0 = dstView.getInt64(matchPtr + kCopyRegSize, Endian.little);
+          matchPtr += kCopyRegSize * 2;
+
+          dstView.setInt64(copyPtr + kCopyRegSize, r0, Endian.little);
+          copyPtr += kCopyRegSize * 2;
+        }
+      } else {
+        // `init_repeat()` + `repeat()`.
+        r0 =
+            (r0 & (-1 >>> (64 - (offset * 8)))) * kScalarRepeatMultiply[offset];
+
+        // `init_rotate()`.
+        final rotateLeft = kScalarRotatePredicateL[offset];
+        final rotateRight = kScalarRotatePredicateR[offset];
+        entry = litlenTable[bitWord & litlenTableMask];
+
+        dstView.setInt64(copyPtr, r0, Endian.little);
+        copyPtr += kCopyRegSize;
+
+        while (copyPtr < dstPtr) {
+          // `rotate()`.
+          r0 = (r0 >>> rotateRight) | (r0 << rotateLeft);
+          dstView.setInt64(copyPtr, r0, Endian.little);
+          copyPtr += kCopyRegSize;
+        }
+      }
     }
   }
 

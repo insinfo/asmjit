@@ -17,10 +17,9 @@
 ///     with `fix_length_after_fast_loop()`: `bitLength &= 63`).
 ///   - `overflown()`: `bitLength > 64` as `size_t`, i.e. negative or > 64.
 ///
-/// The `ScalarCopyContext`/`SimdCopyContext` match copies (register
-/// repeat/rotate tricks that write up to 31 scratch bytes past the match)
-/// are replaced by [copyMatch], which writes exactly the match bytes; the
-/// bytes past the decoded size are scratch in upstream too.
+/// The `CopyContext` match copies of the fast loop are in
+/// deflatedecoderfast.dart; the tail loops copy matches byte by byte, here
+/// with [copyMatch] (the same bytes, fewer operations for long matches).
 library;
 
 import 'dart:typed_data';
@@ -172,8 +171,6 @@ void copyMatch(Uint8List dst, int dstPtr, int offset, int length) {
     } else {
       dst.setRange(dstPtr, dstPtr + length, dst, src);
     }
-  } else if (offset == 1) {
-    dst.fillRange(dstPtr, dstPtr + length, dst[src]);
   } else if (length <= 32) {
     final end = dstPtr + length;
     while (dstPtr != end) {
