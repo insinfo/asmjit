@@ -748,7 +748,10 @@ String dumpFeatureList(CpuFeatures features) {
   var first = true;
   for (final featureId in features.ids) {
     if (!first) sb.write(' ');
-    Formatter.formatFeature(sb, Arch.host, featureId);
+    // The profiles are x86 ones; the port also lists them on other hosts
+    // (upstream_unicompiler_validate_test), where `Arch::kHost` would have no
+    // x86 feature names (riscv64 has none: InvalidArch).
+    Formatter.formatFeature(sb, Arch.x64, featureId);
     first = false;
   }
   return sb.toString();
