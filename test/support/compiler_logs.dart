@@ -3,7 +3,14 @@
 // upstream compiler logs and their parsing/normalization.
 
 /// The configurations of tool/upstream_compiler/compiler_logs.cpp.
-const compilerLogConfigs = ['x64-sysv', 'x64-win', 'a64-linux', 'a64-apple'];
+const compilerLogConfigs = [
+  'x86-linux',
+  'x86-win',
+  'x64-sysv',
+  'x64-win',
+  'a64-linux',
+  'a64-apple',
+];
 
 /// The configurations of tool/upstream_compiler/ujit_logs.cpp (UniCompiler
 /// functions; x86-64 SysV and AArch64 Apple).

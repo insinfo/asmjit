@@ -13,6 +13,10 @@
 # functions the same way. The outputs are
 # <build-dir>/compiler_<config>.txt, which tool/gen_compiler_logs.dart copies
 # to test/data/asmjit_compiler_<config>.txt.
+#
+# The 32-bit x86 logs (x86-linux, x86-win) need a 32-bit build, which macOS
+# cannot make: run build_win32.bat (MSVC x86) on Windows and copy its
+# compiler_x86-*.txt files to <build-dir>.
 set -e
 
 SRC="$1"

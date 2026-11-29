@@ -44,18 +44,35 @@ class CaseFunctionMap implements CaseFunctions {
       addresses[name] ?? (throw ArgumentError.value(name, 'name', 'unknown'));
 }
 
-/// [CaseFunctions] returning distinct fake addresses of at least 2^32 (which
-/// `normalizeCompilerLog()` replaces by `<addr>`), for building the code
-/// without executing it.
+/// [CaseFunctions] returning distinct fake addresses, for building the code
+/// without executing it. By default they are at least 2^32 (which
+/// `normalizeCompilerLog()` replaces by `<addr>`); a 32-bit target needs
+/// 32-bit addresses ([base]), which [replaceAddresses] replaces.
 class DummyCaseFunctions implements CaseFunctions {
   final Map<String, int> _addresses = {};
+  final int base;
+
+  DummyCaseFunctions({this.base = 0x7F0012345000});
 
   @override
   bool get validated => false;
 
   @override
-  int address(String name) => _addresses.putIfAbsent(
-      name, () => 0x7F0012345000 + 0x1000 * _addresses.length);
+  int address(String name) =>
+      _addresses.putIfAbsent(name, () => base + 0x1000 * _addresses.length);
+
+  /// [log] with every address returned by [address] (decimal or `0x`
+  /// hexadecimal) replaced by `<addr>`.
+  String replaceAddresses(String log) {
+    final values = {for (final a in _addresses.values) a};
+    return log.replaceAllMapped(RegExp(r'\b(0x[0-9A-Fa-f]+|[0-9]+)\b'), (m) {
+      final s = m[1]!;
+      final v = s.startsWith('0x')
+          ? int.parse(s.substring(2), radix: 16)
+          : int.tryParse(s);
+      return values.contains(v) ? '<addr>' : s;
+    });
+  }
 }
 
 /// An upstream compiler test case.

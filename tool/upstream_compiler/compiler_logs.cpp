@@ -3,7 +3,12 @@
 // asmjit_test_compiler_a64.cpp: A64Test_*), i.e. what the Assembler logs when
 // the Compiler serializes the functions after register allocation.
 //
-//   compiler_logs x64-sysv|x64-win|a64-linux|a64-apple
+//   compiler_logs x86-linux|x86-win|x64-sysv|x64-win|a64-linux|a64-apple
+//
+// x86-linux and x86-win are the 32-bit configurations (X86TestCase uses
+// Arch::kX86 on a 32-bit x86 host, with the host environment). They need a
+// 32-bit build (MSVC x86, see build_win32.bat): the tests pass `size_t` to
+// FuncSignature::build<>(), which is a 64-bit integer in a 64-bit build.
 //
 // Every test case starts with `=== <name>`; a failing finalize() prints
 // `ERROR <code>: <message>`. See tool/upstream_compiler/build.sh and
@@ -25,7 +30,59 @@
 
 using namespace asmjit;
 
-static void add_x86_tests(TestApp& app) {
+#if ASMJIT_ARCH_X86 && !defined(_MSC_VER)
+// X86Test_FuncCallSIMD(true): upstream only adds the `__vectorcall` variant
+// when it is built by MSVC (the callee is a `__vectorcall` function), so
+// other compilers add this copy of its compile() with CallConvId::kVectorCall
+// to the Windows configurations (the callee address does not matter for the
+// log).
+class X86Test_FuncCallSIMDVectorCall : public X86TestCase {
+public:
+  X86Test_FuncCallSIMDVectorCall() : X86TestCase("FuncCallSIMD {__vectorcall}") {}
+
+  void compile(x86::Compiler& cc) override {
+    FuncNode* func_node = cc.add_func(FuncSignature::build<void, void*, const void*, const void*>());
+
+    x86::Gp result_ptr = cc.new_gp_ptr("result_ptr");
+    x86::Gp a_ptr = cc.new_gp_ptr("a_ptr");
+    x86::Gp b_ptr = cc.new_gp_ptr("b_ptr");
+    x86::Gp p_fn = cc.new_gp_ptr("p_fn");
+
+    x86::Vec xmm_a = cc.new_xmm("xmm_a");
+    x86::Vec xmm_b = cc.new_xmm("xmm_b");
+
+    func_node->set_arg(0, result_ptr);
+    func_node->set_arg(1, a_ptr);
+    func_node->set_arg(2, b_ptr);
+
+    CallConvId call_conv_id = CallConvId::kVectorCall;
+    Imm p_fn_imm = imm((void*)X86Test_FuncCallSIMD::called_fn_cdecl);
+
+    cc.mov(p_fn, p_fn_imm);
+    cc.movdqu(xmm_a, x86::ptr(a_ptr));
+    cc.movdqu(xmm_b, x86::ptr(b_ptr));
+
+    InvokeNode* invoke_node;
+    cc.invoke(Out(invoke_node), p_fn, FuncSignature::build<Type::Vec128, Type::Vec128, Type::Vec128>(call_conv_id));
+
+    invoke_node->set_arg(0, xmm_a);
+    invoke_node->set_arg(1, xmm_b);
+    invoke_node->set_ret(0, xmm_a);
+
+    cc.movdqu(x86::ptr(result_ptr), xmm_a);
+
+    cc.end_func();
+  }
+
+  bool run(void*, String&, String&) override { return true; }
+};
+#endif
+
+// `x86_32`: the 32-bit configurations, which (like upstream on a 32-bit
+// host) do not add FuncCallAVXClobber (`sizeof(void*) == 8` in its add());
+// `win`: the Windows configurations, which add FuncCallSIMD {__vectorcall}
+// and not AllocArgsVec, as upstream on a Windows host.
+static void add_x86_tests(TestApp& app, bool x86_32, bool win) {
   app.add_t<X86Test_NoCode>();
   app.add_t<X86Test_NoAlign>();
   app.add_t<X86Test_IndirectBranchProtection>();
@@ -48,7 +105,9 @@ static void add_x86_tests(TestApp& app) {
   app.add_t<X86Test_AllocArgsFloat>();
   app.add_t<X86Test_AllocArgsDouble>();
 #if ASMJIT_ARCH_X86
-  app.add_t<X86Test_AllocArgsVec>();
+  // Its add() skips it on a Windows host ("Not supported on Windows").
+  if (!win)
+    app.add(new X86Test_AllocArgsVec());
 #endif
   app.add_t<X86Test_AllocRetFloat1>();
   app.add_t<X86Test_AllocRetFloat2>();
@@ -78,7 +137,14 @@ static void add_x86_tests(TestApp& app) {
   app.add_t<X86Test_FuncCallStd>();
   app.add_t<X86Test_FuncCallFast>();
 #if ASMJIT_ARCH_X86
-  app.add_t<X86Test_FuncCallSIMD>();
+  app.add(new X86Test_FuncCallSIMD(false));
+  if (win) {
+#ifdef _MSC_VER
+    app.add(new X86Test_FuncCallSIMD(true));
+#else
+    app.add(new X86Test_FuncCallSIMDVectorCall());
+#endif
+  }
 #endif
   app.add_t<X86Test_FuncCallLight>();
   app.add_t<X86Test_FuncCallManyArgs>();
@@ -100,7 +166,8 @@ static void add_x86_tests(TestApp& app) {
   app.add_t<X86Test_FuncCallMisc4>();
   app.add_t<X86Test_FuncCallMisc5>();
   app.add_t<X86Test_FuncCallMisc6>();
-  app.add(new X86Test_FuncCallAVXClobber());
+  if (!x86_32)
+    app.add(new X86Test_FuncCallAVXClobber());
   app.add_t<X86Test_VecToScalar>();
   app.add_t<X86Test_MiscLocalConstPool>();
   app.add_t<X86Test_MiscGlobalConstPool>();
@@ -111,7 +178,7 @@ static void add_x86_tests(TestApp& app) {
 
 int main(int argc, char* argv[]) {
   if (argc < 2) {
-    fprintf(stderr, "usage: compiler_logs x64-sysv|x64-win|a64-linux|a64-apple\n");
+    fprintf(stderr, "usage: compiler_logs x86-linux|x86-win|x64-sysv|x64-win|a64-linux|a64-apple\n");
     return 1;
   }
 
@@ -119,11 +186,20 @@ int main(int argc, char* argv[]) {
   Environment env;
   CpuFeatures features;
   bool x86 = true;
+  bool x86_32 = false;
+  bool win = false;
 
   // The CPU features asmjit_test_compiler.cpp uses for a non-host architecture.
-  if (strcmp(config, "x64-sysv") == 0 || strcmp(config, "x64-win") == 0) {
-    bool win = strcmp(config, "x64-win") == 0;
-    env = Environment(Arch::kX64, SubArch::kUnknown, Vendor::kUnknown,
+  x86_32 = strcmp(config, "x86-linux") == 0 || strcmp(config, "x86-win") == 0;
+  // The test sources pass host types (`size_t`) to FuncSignature::build<>(),
+  // so a configuration must be produced by a build of the same bitness.
+  if ((x86_32 || strncmp(config, "x64", 3) == 0) && x86_32 != (sizeof(void*) == 4)) {
+    fprintf(stderr, "'%s' needs a %s build\n", config, x86_32 ? "32-bit" : "64-bit");
+    return 1;
+  }
+  if (x86_32 || strcmp(config, "x64-sysv") == 0 || strcmp(config, "x64-win") == 0) {
+    win = strcmp(config, "x64-win") == 0 || strcmp(config, "x86-win") == 0;
+    env = Environment(x86_32 ? Arch::kX86 : Arch::kX64, SubArch::kUnknown, Vendor::kUnknown,
                       win ? Platform::kWindows : Platform::kLinux,
                       win ? PlatformABI::kMSVC : PlatformABI::kGNU);
     features.add(CpuFeatures::X86::kADX, CpuFeatures::X86::kAVX, CpuFeatures::X86::kAVX2,
@@ -150,7 +226,7 @@ int main(int argc, char* argv[]) {
 
   TestApp app;
   if (x86)
-    add_x86_tests(app);
+    add_x86_tests(app, x86_32, win);
   else
     compiler_add_a64_tests(app);
 

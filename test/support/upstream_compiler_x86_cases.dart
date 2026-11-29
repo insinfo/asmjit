@@ -78,8 +78,11 @@ final List<UpstreamCompilerCase> x86CompilerCases = [
   _case('FuncCallBase2', _funcCallBase2),
   _case('FuncCallStd', _funcCallStd),
   _case('FuncCallFast', _funcCallFast),
-  // Upstream also adds `FuncCallSIMD {__vectorcall}` when built by MSVC.
   _case('FuncCallSIMD {__cdecl}', compileFuncCallSimd),
+  // Upstream only adds it when built by MSVC; tool/upstream_compiler adds it
+  // to the Windows configurations.
+  _case('FuncCallSIMD {__vectorcall}',
+      (cc, fns) => compileFuncCallSimd(cc, fns, useVectorCall: true)),
   _case('FuncCallLight', _funcCallLight),
   _case('FuncCallManyArgs', _funcCallManyArgs),
   _case('FuncCallDuplicateArgs', _funcCallDuplicateArgs),

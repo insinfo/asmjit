@@ -6,7 +6,10 @@
 // Absolute addresses of host functions (`call <address>`, `mov x2,
 // <address>`) differ from run to run, so every integer of at least 2^32 is
 // replaced by `<addr>` (see `normalizeCompilerLog()` in
-// test/support/compiler_logs.dart).
+// test/support/compiler_logs.dart). The 32-bit x86 logs come from
+// build_win32.bat, which runs two copies of the program linked at different
+// image bases (`compiler_<config>.txt` and `compiler_<config>.base2.txt`):
+// the integers that differ between them are the addresses.
 //
 // Usage: dart run tool/gen_compiler_logs.dart <build-dir>
 import 'dart:io';
@@ -18,8 +21,13 @@ void main(List<String> args) {
     stderr.writeln('usage: dart run tool/gen_compiler_logs.dart <build-dir>');
     exit(1);
   }
+  String read(String name) =>
+      File('${args[0]}/$name').readAsStringSync().replaceAll('\r\n', '\n');
   for (final config in [...compilerLogConfigs, ...ujitLogConfigs]) {
-    final text = File('${args[0]}/compiler_$config.txt').readAsStringSync();
+    var text = read('compiler_$config.txt');
+    if (config.startsWith('x86-')) {
+      text = _replaceAddresses(text, read('compiler_$config.base2.txt'));
+    }
     final cases = parseCompilerLogs(text);
     final sb = StringBuffer()
       ..writeln('# Final assembly (StringLogger, FormatFlags::kNone) of the '
@@ -38,4 +46,39 @@ void main(List<String> args) {
       ..writeAsStringSync('$sb');
     stdout.writeln('${out.path}: ${cases.length} cases');
   }
+}
+
+final _int = RegExp(r'\b(0x[0-9A-Fa-f]+|[0-9]+)\b');
+
+/// [text] with every integer that differs in [other] (the same log of a
+/// program linked at another image base) replaced by `<addr>`.
+String _replaceAddresses(String text, String other) {
+  final a = text.split('\n');
+  final b = other.split('\n');
+  if (a.length != b.length) {
+    throw StateError('the logs of the two image bases differ in length');
+  }
+  return [
+    for (var i = 0; i < a.length; i++)
+      if (a[i] == b[i]) a[i] else _replaceLine(a[i], b[i]),
+  ].join('\n');
+}
+
+String _replaceLine(String a, String b) {
+  final ma = _int.allMatches(a).toList();
+  final mb = _int.allMatches(b).toList();
+  String skeleton(String s) => s.replaceAll(_int, '#');
+  if (ma.length != mb.length || skeleton(a) != skeleton(b)) {
+    throw StateError('lines differ in more than integers:\n$a\n$b');
+  }
+  final sb = StringBuffer();
+  var pos = 0;
+  for (var i = 0; i < ma.length; i++) {
+    sb
+      ..write(a.substring(pos, ma[i].start))
+      ..write(ma[i][0] == mb[i][0] ? ma[i][0] : '<addr>');
+    pos = ma[i].end;
+  }
+  sb.write(a.substring(pos));
+  return '$sb';
 }

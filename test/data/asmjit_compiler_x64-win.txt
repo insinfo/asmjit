@@ -4457,8 +4457,6 @@ L0:
 movaps xmm6, [rsp]
 add rsp, 24
 ret
-=== AllocArgsVec
-ERROR 25: InvalidAssignment
 === AllocRetFloat1
 .section .text {#0}
 L1:
@@ -5165,6 +5163,20 @@ movdqu [rcx], xmm0
 L0:
 add rsp, 96
 pop rbx
+ret
+=== FuncCallSIMD {__vectorcall}
+.section .text {#0}
+L1:
+sub rsp, 56
+mov rax, <addr>
+movdqu xmm0, [rdx]
+movdqu xmm1, [r8]
+mov qword ptr [rsp+48], rcx
+call rax
+mov rcx, qword ptr [rsp+48]
+movdqu [rcx], xmm0
+L0:
+add rsp, 56
 ret
 === FuncCallLight
 .section .text {#0}
