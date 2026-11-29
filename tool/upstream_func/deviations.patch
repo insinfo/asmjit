@@ -1,0 +1,71 @@
+--- asmjit/core/emithelper.cpp	2026-11-02 02:16:02
++++ asmjit/core/emithelper.cpp	2026-11-29 01:15:20
+@@ -281,7 +281,19 @@
+                 if (available_regs & ~in_out_regs) {
+                   available_regs &= ~in_out_regs;
+                 }
+-                out_id = Support::ctz(available_regs);
++                if (!alt_var.out.is_initialized()) {
++                  // The stack arguments register (done, never moves) holds the destination: move it away.
++                  uint32_t scratch_id = Support::ctz(available_regs);
++                  ASMJIT_PROPAGATE(
++                    emit_arg_move(
++                      Reg(RegUtils::signature_of(alt_var.cur.reg_type()), scratch_id), alt_var.cur.type_id(),
++                      Reg(RegUtils::signature_of(alt_var.cur.reg_type()), out_id), alt_var.cur.type_id()));
++                  wd.reassign(alt_id, scratch_id, out_id);
++                  alt_var.cur.set_reg_id(scratch_id);
++                }
++                else {
++                  out_id = Support::ctz(available_regs);
++                }
+                 goto EmitMove;
+               }
+               else {
+--- asmjit/x86/x86emithelper.cpp	2026-11-02 02:16:02
++++ asmjit/x86/x86emithelper.cpp	2026-11-29 01:15:34
+@@ -241,6 +241,7 @@
+   uint32_t src_size = TypeUtils::size_of(src_type_id);
+ 
+   InstId inst_id = Inst::kIdNone;
++  bool vex_scalar_cvt = false;
+ 
+   // Not a real loop, just 'break' is nicer than 'goto'.
+   for (;;) {
+@@ -363,7 +364,7 @@
+       }
+     }
+ 
+-    if (TypeUtils::is_vec(dst_type_id)) {
++    if (TypeUtils::is_vec(dst_type_id) || dst_type_id == TypeId::kFloat32 || dst_type_id == TypeId::kFloat64) {
+       // By default set destination to XMM, will be set to YMM|ZMM if needed.
+       dst.set_signature(Reg::signature_of_t<RegType::kVec128>());
+ 
+@@ -381,7 +382,8 @@
+       if (dst_scalar_id == TypeId::kFloat32 && src_scalar_id == TypeId::kFloat64) {
+         src_size = Support::min(dst_size * 2, src_size);
+         dst_size = src_size / 2;
+-        inst_id = (src_size <= 8) ? ids().cvtss2sd() : ids().cvtps2pd();
++        inst_id = (src_size <= 8) ? ids().cvtsd2ss() : ids().cvtpd2ps();
++        vex_scalar_cvt = src_size <= 8 && _avx_enabled;
+ 
+         if (dst_size == 32) {
+           dst.set_signature(Reg::signature_of_t<RegType::kVec256>());
+@@ -395,7 +397,8 @@
+       if (dst_scalar_id == TypeId::kFloat64 && src_scalar_id == TypeId::kFloat32) {
+         src_size = Support::min(dst_size, src_size * 2) / 2;
+         dst_size = src_size * 2;
+-        inst_id = (src_size <= 4) ? ids().cvtsd2ss() : ids().cvtpd2ps();
++        inst_id = (src_size <= 4) ? ids().cvtss2sd() : ids().cvtps2pd();
++        vex_scalar_cvt = src_size <= 4 && _avx_enabled;
+ 
+         dst.set_signature(RegUtils::signature_of_vec_by_size(dst_size));
+         if (src.is_reg() && src_size >= 32) {
+@@ -442,6 +445,8 @@
+     src.as<Mem>().set_size(src_size);
+ 
+   _emitter->set_inline_comment(comment);
++  if (vex_scalar_cvt)
++    return _emitter->emit(inst_id, dst, dst, src);
+   return _emitter->emit(inst_id, dst, src);
+ }
+ 

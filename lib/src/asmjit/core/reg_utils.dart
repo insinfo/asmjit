@@ -245,6 +245,12 @@ class RegUtils {
     }
   }
 
+  // `RegUtils::signature_of_vec_by_size()` is not ported here: upstream's
+  // only user is x86 `emit_arg_move()`, and its result is wrong for every
+  // size (a proven upstream bug); the port's x86 emit helper uses
+  // `_vecTypeBySize()` (XMM/YMM/ZMM by size) instead, see
+  // x86_emit_helper.dart.
+
   static OperandRegType operandRegTypeFromGroup(RegGroup group) {
     switch (group) {
       case RegGroup.gp:

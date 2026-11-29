@@ -9,14 +9,27 @@
 // case, does the same with the port and compares the log (and the error of
 // the step that fails, if any) line by line.
 //
+// The port deviates from three proven upstream bugs (see
+// tool/upstream_repro/func_args_bugs.cpp): the AArch64 loop when the stack
+// arguments register is another argument's destination, scalar
+// `Float32`/`Float64` vector destinations (kInvalidState) and the f64<->f32
+// conversions of x86 `emit_arg_move()`. test/data/upstream_args_deviations.txt
+// holds the cases that upstream with these fixes
+// (tool/upstream_func/deviations.patch) prints differently; the port must
+// print that text for them and upstream's text for all the others.
+//
 // `ARGS_REPORT=<file>` writes the port's text of every case to a file.
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:asmjit/asmjit.dart';
 import 'package:asmjit/src/asmjit/core/reg_utils.dart' show Reg;
 import 'package:test/test.dart';
 
+import '../support/host.dart';
+
 const _dataFile = 'test/data/upstream_args.txt';
+const _deviationsFile = 'test/data/upstream_args_deviations.txt';
 
 final _envs = <String, Environment>{
   'x86-linux': const Environment(
@@ -233,8 +246,20 @@ final _vecBySize = RegExp(r'<Reg-(?:9|10)>\?(\d+)');
 String _expected(String text) =>
     text.replaceAllMapped(_vecBySize, (m) => 'xmm${m[1]}');
 
+/// What upstream prints for a case the port deviates from: the loop
+/// (`err loop`), kInvalidState of a scalar float destination (`err args 3`),
+/// kInvalidInstruction of a two-operand VEX conversion (`err args 26`) or a
+/// conversion of the wrong direction.
+final _upstreamBug = RegExp(
+    r'^(err loop|err args 3|err args 26|v?cvt(ss2sd|sd2ss|ps2pd|pd2ps) .*)$',
+    multiLine: true);
+
 void main() {
   final cases = _parse(File(_dataFile).readAsStringSync());
+  final deviations = {
+    for (final c in _parse(File(_deviationsFile).readAsStringSync()))
+      c.header: c
+  };
   final report = Platform.environment['ARGS_REPORT'];
   final reportSb = StringBuffer();
 
@@ -255,12 +280,23 @@ void main() {
             ..writeln(c.header)
             ..write(port);
         }
-        if (port != _expected(c.expected)) {
+        final deviation = deviations[c.header];
+        if (deviation != null &&
+            (deviation.frame != c.frame ||
+                deviation.assign != c.assign ||
+                !_upstreamBug.hasMatch(c.expected))) {
+          failures.add('${c.header}\nnot a case of the documented bugs');
+          continue;
+        }
+        if (port != _expected((deviation ?? c).expected)) {
           failures.add('${c.header}\n${c.frame}\n${c.assign}\n'
               '--- upstream\n${c.expected}--- port\n$port');
         }
       }
       expect(count, greaterThan(0));
+      final headers = {for (final c in cases) c.header};
+      expect(deviations.keys.where((h) => h.split(' ')[2] == env),
+          everyElement(isIn(headers)));
       expect(failures, isEmpty,
           reason: '${failures.length} of $count cases differ; the first:\n'
               '${failures.take(5).join('\n')}');
@@ -291,6 +327,121 @@ void main() {
     expect(X86Assembler(code).emitArgsAssignment(frame, args), AsmJitError.ok);
     expect(logger.data(),
         'movaps xmm2, xmm0\nmovaps xmm0, xmm1\nmovaps xmm1, xmm2\n');
+  });
+
+  // Deviation (tool/upstream_repro/func_args_bugs.cpp): upstream keeps the
+  // arguments passed by stack in x1, the destination of argument 0, and then
+  // moves argument 0 between x2 and x0 forever. The port moves the stack
+  // arguments register out of the way (upstream's A64 emit_prolog() does
+  // not set it up for a dynamically aligned frame, so the code is only
+  // compared).
+  test('a64 stack arguments register is another destination (deviation)', () {
+    final env = _envs['a64-linux']!;
+    final fd = FuncDetail()
+      ..init(
+          FuncSignature.build(List.filled(9, TypeId.int64), TypeId.void_), env);
+    final frame = FuncFrame()
+      ..init(fd)
+      ..setLocalStackSize(32)
+      ..setLocalStackAlignment(32);
+    final args = FuncArgsAssignment(fd)
+      ..assignReg(0, Reg(regType: RegType.gp64, id: 1))
+      ..assignReg(8, Reg(regType: RegType.gp64, id: 9));
+    expect(args.updateFuncFrame(frame), AsmJitError.ok);
+    expect(frame.finalize(), AsmJitError.ok);
+    final logger = _LimitLogger();
+    final code = CodeHolder(env: env)..setLogger(logger);
+    final a = A64Assembler(code);
+    expect(a.emitProlog(frame), AsmJitError.ok);
+    expect(a.emitArgsAssignment(frame, args), AsmJitError.ok);
+    expect(logger.data(),
+        'sub sp, sp, 64\nmov x2, x1\nmov x1, x0\nldr x9, [x2]\n');
+  });
+
+  // Deviations (tool/upstream_repro/func_args_bugs.cpp): upstream fails with
+  // kInvalidState for a scalar `float`/`double` vector destination, converts
+  // with the instructions of the other direction (`f(0, 2.5)` returns 0)
+  // and fails with kInvalidInstruction for the scalar AVX conversions.
+  group('x64 emit_arg_move() of scalar floats (deviation)', () {
+    late JitRuntime rt;
+    setUp(() => rt = JitRuntime());
+    tearDown(() => rt.dispose());
+
+    // A function of [sig] that returns argument [arg] assigned to xmm2
+    // with [type].
+    Pointer<Void> build(FuncSignature sig, int arg, TypeId type, bool avx,
+        StringLogger logger) {
+      final fd = FuncDetail()..init(sig, rt.environment);
+      final frame = FuncFrame()..init(fd);
+      if (avx) frame.setAvxEnabled();
+      final args = FuncArgsAssignment(fd)
+        ..assignReg(arg, Reg(regType: RegType.vec128, id: 2), type);
+      expect(args.updateFuncFrame(frame), AsmJitError.ok);
+      expect(frame.finalize(), AsmJitError.ok);
+      final code = CodeHolder(env: rt.environment)..setLogger(logger);
+      final a = X86Assembler(code);
+      expect(a.emitProlog(frame), AsmJitError.ok);
+      expect(a.emitArgsAssignment(frame, args), AsmJitError.ok);
+      a.movaps(xmm0, xmm2);
+      expect(a.emitEpilog(frame), AsmJitError.ok);
+      return rt.add(code).pointer;
+    }
+
+    final hasAvx = hostIsX64 && CpuInfo.host().features.x86.hasAvx;
+    for (final avx in [false, true]) {
+      final skip = avx && !hasAvx ? 'requires AVX' : skipUnlessX64Host;
+      final v = avx ? 'v' : '';
+      final name = avx ? 'AVX' : 'SSE';
+
+      test('$name f64 -> f32', () {
+        final logger = StringLogger();
+        final f = build(
+                FuncSignature.build(
+                    [TypeId.float32, TypeId.float64], TypeId.float32),
+                1,
+                TypeId.float32x1,
+                avx,
+                logger)
+            .cast<NativeFunction<Float Function(Float, Double)>>()
+            .asFunction<double Function(double, double)>();
+        expect(logger.data(),
+            startsWith('${v}cvtsd2ss xmm2, ${avx ? 'xmm2, ' : ''}xmm1\n'));
+        expect(f(0, 2.5), 2.5);
+        expect(f(0, -1e300), double.negativeInfinity);
+      }, skip: skip);
+
+      test('$name f32 -> f64', () {
+        final logger = StringLogger();
+        final g = build(FuncSignature.build([TypeId.float32], TypeId.float64),
+                0, TypeId.float64x1, avx, logger)
+            .cast<NativeFunction<Double Function(Float)>>()
+            .asFunction<double Function(double)>();
+        expect(logger.data(),
+            startsWith('${v}cvtss2sd xmm2, ${avx ? 'xmm2, ' : ''}xmm0\n'));
+        expect(g(2.5), 2.5);
+        expect(g(-0.125), -0.125);
+      }, skip: skip);
+
+      for (final type in [TypeId.float32, TypeId.float64]) {
+        test('$name ${type.name} destination', () {
+          final logger = StringLogger();
+          final fn = build(
+              FuncSignature.build([type, type], type), 1, type, avx, logger);
+          expect(logger.data(), startsWith('${v}movaps xmm2, xmm1\n'));
+          if (type == TypeId.float32) {
+            final f = fn
+                .cast<NativeFunction<Float Function(Float, Float)>>()
+                .asFunction<double Function(double, double)>();
+            expect(f(1, 2.5), 2.5);
+          } else {
+            final f = fn
+                .cast<NativeFunction<Double Function(Double, Double)>>()
+                .asFunction<double Function(double, double)>();
+            expect(f(1, 0.1), 0.1);
+          }
+        }, skip: skip);
+      }
+    }
   });
 
   if (report != null) {

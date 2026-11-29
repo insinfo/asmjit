@@ -29,7 +29,11 @@
 // (cases that would use it are not generated); emit_args_assignment() loops
 // forever on AArch64 when the register FuncArgsContext picks for the stack
 // arguments (dynamic alignment without a frame pointer) is the destination
-// of another argument (`err loop`).
+// of another argument (`err loop`). The port fixes the loop and the x86
+// scalar float moves and conversions (tool/upstream_repro/func_args_bugs.cpp);
+// build.sh also builds this program against upstream with those fixes
+// (deviations.patch) and records the cases that change in
+// test/data/upstream_args_deviations.txt.
 
 #include <asmjit/core.h>
 #include <asmjit/x86.h>

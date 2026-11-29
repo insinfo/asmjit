@@ -393,6 +393,7 @@ class X86EmitHelper extends BaseEmitHelper {
     var srcSize = srcTypeId.sizeInBytes;
 
     var instId = _kIdNone;
+    var vexScalarCvt = false;
 
     final srcIsReg = src is RegOperand;
     final srcIsMem = src is MemOperand;
@@ -503,7 +504,15 @@ class X86EmitHelper extends BaseEmitHelper {
         }
       }
 
-      if (dstTypeId.isVec) {
+      // Deviation from upstream (a proven upstream bug, see
+      // tool/upstream_repro/func_args_bugs.cpp): upstream only takes this
+      // branch for `TypeUtils::is_vec()` destinations, which the scalar
+      // TypeId::kFloat32/kFloat64 are not, so assigning a `float`/`double`
+      // argument to a vector register with its own type fails with
+      // kInvalidState. The port moves them as kFloat32x1/kFloat64x1.
+      if (dstTypeId.isVec ||
+          dstTypeId == TypeId.float32 ||
+          dstTypeId == TypeId.float64) {
         // By default set destination to XMM, will be set to YMM|ZMM if
         // needed.
         dst.setRegType(RegType.vec128);
@@ -519,14 +528,24 @@ class X86EmitHelper extends BaseEmitHelper {
         final dstScalarId = dstTypeId.scalarType;
         final srcScalarId = srcTypeId.scalarType;
 
+        // Deviation from upstream (a proven upstream bug, see
+        // tool/upstream_repro/func_args_bugs.cpp): upstream converts f64 to
+        // f32 with `cvtss2sd`/`cvtps2pd` and f32 to f64 with
+        // `cvtsd2ss`/`cvtpd2ps` (the instructions of the other direction:
+        // `double` 2.5 assigned as kFloat32x1 reads 0), and with AVX emits
+        // the scalar `vcvtss2sd`/`vcvtsd2ss` with two operands, which fails
+        // with kInvalidInstruction. The port uses the instructions of the
+        // conversion and gives the scalar VEX forms the destination as the
+        // first source (the upper elements are kept, as with SSE).
         if (dstScalarId == TypeId.float32 && srcScalarId == TypeId.float64) {
           srcSize = dstSize * 2 < srcSize ? dstSize * 2 : srcSize;
           dstSize = srcSize ~/ 2;
 
           if (srcSize <= 8) {
-            instId = _ids.cvtss2sd;
+            instId = _ids.cvtsd2ss;
+            vexScalarCvt = _avxEnabled;
           } else {
-            instId = _ids.cvtps2pd;
+            instId = _ids.cvtpd2ps;
           }
 
           if (dstSize == 32) dst.setRegType(RegType.vec256);
@@ -539,9 +558,10 @@ class X86EmitHelper extends BaseEmitHelper {
           dstSize = srcSize * 2;
 
           if (srcSize <= 4) {
-            instId = _ids.cvtsd2ss;
+            instId = _ids.cvtss2sd;
+            vexScalarCvt = _avxEnabled;
           } else {
-            instId = _ids.cvtpd2ps;
+            instId = _ids.cvtps2pd;
           }
 
           dst.setRegType(_vecTypeBySize(dstSize));
@@ -581,6 +601,7 @@ class X86EmitHelper extends BaseEmitHelper {
     if (srcIsMem) src.setSize(srcSize);
 
     emitter.setInlineComment(comment);
+    if (vexScalarCvt) return emitter.emit(instId, [dst, dst, src]);
     return emitter.emit(instId, [dst, src]);
   }
 

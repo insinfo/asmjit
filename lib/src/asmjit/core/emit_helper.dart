@@ -295,7 +295,34 @@ abstract class BaseEmitHelper {
                   if (availableRegs & ~inOutRegs != 0) {
                     availableRegs &= ~inOutRegs;
                   }
-                  outId = _ctz(availableRegs);
+                  if (!altVar.out.isInitialized) {
+                    // Deviation from upstream (a proven upstream bug, see
+                    // tool/upstream_repro/func_args_bugs.cpp): the only
+                    // variable without a destination is the one holding the
+                    // arguments passed by stack (`_sa_var_id`, dynamic
+                    // alignment without a frame pointer), whose register
+                    // FuncArgsContext picks by ctz() of the available
+                    // registers and can be the destination of this
+                    // variable. It is done and never moves, so upstream
+                    // moves this variable to a scratch register, then to
+                    // another one, forever (AArch64, which has no register
+                    // swap; x86 swaps them with `xchg`). The port moves the
+                    // stack arguments register to the scratch register
+                    // instead (as the swap would) and then this variable to
+                    // its destination; the stack arguments are loaded later
+                    // through the variable's current register.
+                    final scratchId = _ctz(availableRegs);
+                    err = emitArgMove(
+                        RegOperand(altVar.cur.fullRegType, scratchId),
+                        altVar.cur.typeId,
+                        RegOperand(altVar.cur.fullRegType, outId),
+                        altVar.cur.typeId);
+                    if (err != AsmJitError.ok) return err;
+                    wd.reassign(altId, scratchId, outId);
+                    altVar.cur.setRegId(scratchId);
+                  } else {
+                    outId = _ctz(availableRegs);
+                  }
                   emitMove = true;
                 } else {
                   workFlags |= kWorkPending;
