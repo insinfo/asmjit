@@ -21,46 +21,35 @@ class Reg {
       Reg(regType: regType ?? this.regType, id: id ?? this.id);
 }
 
-/// Operand Signature.
+/// Operand signature (`OperandSignature`): operand type, register type
+/// and group, memory base/index types, immediate type, predicate and size
+/// packed in 32 bits, with the layout of upstream (asmjit/core/operand.h).
 ///
-/// Encodes operand type, register type, element type, and other metadata in a single integer.
+/// Register types are stored by their upstream value ([RegType.value]);
+/// the register group is the port's [RegGroup] index.
 class OperandSignature {
   final int value;
 
   const OperandSignature(this.value);
 
-  // Constants
-  static const int kSizeShift = 24;
-  static const int kSizeMask =
-      0xFF; // 8 bits for size? C++ uses 8 bits for size (1..255)
+  // `OperandType`.
+  static const int kOpNone = 0;
+  static const int kOpReg = 1;
+  static const int kOpMem = 2;
+  static const int kOpRegList = 3;
+  static const int kOpImm = 4;
+  static const int kOpLabel = 5;
 
-  // Helpers
-  static OperandSignature fromOpType(int type) {
-    return OperandSignature((type & kOpTypeMask) << kOpTypeShift);
-  }
-
-  static OperandSignature fromRegTypeAndGroup(RegType type, RegGroup group) {
-    return OperandSignature(((type.index & kRegTypeMask) << kRegTypeShift) |
-        ((group.index & kRegGroupMask) << kRegGroupShift));
-  }
-
-  static OperandSignature fromSize(int size) {
-    return OperandSignature((size & kSizeMask) << kSizeShift);
-  }
-
-  OperandSignature operator |(OperandSignature other) {
-    return OperandSignature(value | other.value);
-  }
-
-  /// Constants for bit layout.
+  // Bit layout (shifts and masks of the field values, as upstream's
+  // `k*Shift` and `k*Mask >> k*Shift`).
   static const int kOpTypeShift = 0;
-  static const int kOpTypeMask = 0x7;
+  static const int kOpTypeMask = 0x07;
 
   static const int kRegTypeShift = 3;
   static const int kRegTypeMask = 0x1F;
 
   static const int kRegGroupShift = 8;
-  static const int kRegGroupMask = 0xF;
+  static const int kRegGroupMask = 0x0F;
 
   static const int kMemBaseTypeShift = 3;
   static const int kMemBaseTypeMask = 0x1F;
@@ -68,85 +57,113 @@ class OperandSignature {
   static const int kMemIndexTypeShift = 8;
   static const int kMemIndexTypeMask = 0x1F;
 
-  static const int kMemRegHomeFlag = 0x20000000; // Example bit
+  static const int kMemBaseIndexShift = 3;
+  static const int kMemBaseIndexMask = 0x3FF;
 
-  // Reg Groups (Consolidated here for const usage)
-  static const int kGroupGp = 0;
-  static const int kGroupVec = 1;
-  static const int kGroupMask = 2;
-  static const int kGroupMm = 3;
-  static const int kGroupExtra = 4; // Or 15?
-  // Enum RegGroup logic: gp=0, vec=1, mask=2, x86Mm=3, extra=4.
+  static const int kMemRegHomeShift = 13;
+  static const int kMemRegHomeFlag = 0x01 << kMemRegHomeShift;
 
-  // Op Types
-  static const int kOpNone = 0;
-  static const int kOpReg = 1;
-  static const int kOpMem = 2;
+  static const int kImmTypeShift = 3;
+  static const int kImmTypeMask = 0x01;
 
-  static const int kOpImm = 3;
-  static const int kOpLabel = 4;
+  static const int kPredicateShift = 20;
+  static const int kPredicateMask = 0x0F;
 
-  // Size
-  int get size => (value >> kSizeShift) & kSizeMask;
+  static const int kSizeShift = 24;
+  static const int kSizeMask = 0xFF;
 
-  bool get isValid => value != 0;
+  /// `from_op_type()`.
+  static OperandSignature fromOpType(int type) =>
+      OperandSignature((type & kOpTypeMask) << kOpTypeShift);
 
-  int get opType => (value >> kOpTypeShift) & kOpTypeMask;
-  int get regType => (value >> kRegTypeShift) & kRegTypeMask;
-  int get regGroup => (value >> kRegGroupShift) & kRegGroupMask;
+  /// `from_reg_type()`.
+  static OperandSignature fromRegType(RegType type) =>
+      OperandSignature((type.value & kRegTypeMask) << kRegTypeShift);
 
-  OperandSignature withOpType(int type) {
-    return OperandSignature((value & ~(kOpTypeMask << kOpTypeShift)) |
-        ((type & kOpTypeMask) << kOpTypeShift));
-  }
+  /// `from_reg_group()`.
+  static OperandSignature fromRegGroup(RegGroup group) =>
+      OperandSignature((group.index & kRegGroupMask) << kRegGroupShift);
 
-  OperandSignature withRegType(RegType type) {
-    int typeId = type.index; // Assuming RegType is enum
-    return OperandSignature((value & ~(kRegTypeMask << kRegTypeShift)) |
-        ((typeId & kRegTypeMask) << kRegTypeShift));
-  }
+  /// `from_reg_type_and_group()`.
+  static OperandSignature fromRegTypeAndGroup(RegType type, RegGroup group) =>
+      fromRegType(type) | fromRegGroup(group);
 
-  OperandSignature withRegGroup(RegGroup group) {
-    int groupId = group.index;
-    return OperandSignature((value & ~(kRegGroupMask << kRegGroupShift)) |
-        ((groupId & kRegGroupMask) << kRegGroupShift));
-  }
+  /// `from_mem_base_type()`.
+  static OperandSignature fromMemBaseType(RegType type) =>
+      OperandSignature((type.value & kMemBaseTypeMask) << kMemBaseTypeShift);
 
-  OperandSignature withMemBaseType(RegType type) {
-    int typeId = type.index;
-    return OperandSignature((value & ~(kMemBaseTypeMask << kMemBaseTypeShift)) |
-        ((typeId & kMemBaseTypeMask) << kMemBaseTypeShift));
-  }
+  /// `from_mem_index_type()`.
+  static OperandSignature fromMemIndexType(RegType type) =>
+      OperandSignature((type.value & kMemIndexTypeMask) << kMemIndexTypeShift);
 
-  OperandSignature withVirtId(int id) {
-    // Usually VirtID is stored in the ID field of the operand, not strictly in signature.
-    // But if we encode it here for some reason:
-    // For now just return this as typically ID is separate in BaseReg.
-    // If C++ uses it in signature, we need more bits.
-    // Assuming signature is 32-bits, we have limited space.
-    // BaseReg has `_id`. Metadata `VirtReg` has `_id`.
-    // We typically don't store ID in signature.
-    return this;
-  }
+  /// `from_predicate()`.
+  static OperandSignature fromPredicate(int predicate) =>
+      OperandSignature((predicate & kPredicateMask) << kPredicateShift);
 
-  OperandSignature withBits(int bits) {
-    return OperandSignature(value | bits);
-  }
+  /// `from_size()`.
+  static OperandSignature fromSize(int size) =>
+      OperandSignature((size & kSizeMask) << kSizeShift);
+
+  OperandSignature operator |(OperandSignature other) =>
+      OperandSignature(value | other.value);
 
   static const OperandSignature invalid = OperandSignature(0);
 
-  bool get isX86Xmm =>
-      opType == kOpReg &&
-      regGroup == kGroupVec &&
-      regType == RegType.vec128.index;
-  bool get isX86Ymm =>
-      opType == kOpReg &&
-      regGroup == kGroupVec &&
-      regType == RegType.vec256.index;
-  bool get isX86Zmm =>
-      opType == kOpReg &&
-      regGroup == kGroupVec &&
-      regType == RegType.vec512.index;
+  /// Whether the signature is not empty.
+  bool get isValid => value != 0;
+
+  /// `op_type()`.
+  int get opType => (value >> kOpTypeShift) & kOpTypeMask;
+
+  /// `reg_type()`: the upstream value of the register type.
+  int get regType => (value >> kRegTypeShift) & kRegTypeMask;
+
+  /// The register type as a [RegType].
+  RegType get regTypeEnum => RegType.fromValue(regType);
+
+  /// `reg_group()`.
+  int get regGroup => (value >> kRegGroupShift) & kRegGroupMask;
+
+  /// `mem_base_type()`.
+  int get memBaseType => (value >> kMemBaseTypeShift) & kMemBaseTypeMask;
+
+  /// `mem_index_type()`.
+  int get memIndexType => (value >> kMemIndexTypeShift) & kMemIndexTypeMask;
+
+  /// `predicate()`.
+  int get predicate => (value >> kPredicateShift) & kPredicateMask;
+
+  /// `size()`.
+  int get size => (value >> kSizeShift) & kSizeMask;
+
+  /// The signature with the operand type [type].
+  OperandSignature withOpType(int type) =>
+      OperandSignature((value & ~(kOpTypeMask << kOpTypeShift)) |
+          ((type & kOpTypeMask) << kOpTypeShift));
+
+  /// The signature with the register type [type].
+  OperandSignature withRegType(RegType type) =>
+      OperandSignature((value & ~(kRegTypeMask << kRegTypeShift)) |
+          ((type.value & kRegTypeMask) << kRegTypeShift));
+
+  /// The signature with the register group [group].
+  OperandSignature withRegGroup(RegGroup group) =>
+      OperandSignature((value & ~(kRegGroupMask << kRegGroupShift)) |
+          ((group.index & kRegGroupMask) << kRegGroupShift));
+
+  /// The signature with the memory base type [type].
+  OperandSignature withMemBaseType(RegType type) =>
+      OperandSignature((value & ~(kMemBaseTypeMask << kMemBaseTypeShift)) |
+          ((type.value & kMemBaseTypeMask) << kMemBaseTypeShift));
+
+  /// `is_reg(RegType::kVec128)` (an x86 XMM register).
+  bool get isX86Xmm => opType == kOpReg && regType == RegType.vec128.value;
+
+  /// `is_reg(RegType::kVec256)` (an x86 YMM register).
+  bool get isX86Ymm => opType == kOpReg && regType == RegType.vec256.value;
+
+  /// `is_reg(RegType::kVec512)` (an x86 ZMM register).
+  bool get isX86Zmm => opType == kOpReg && regType == RegType.vec512.value;
 }
 
 /// Register utility helpers.
@@ -174,23 +191,31 @@ class RegUtils {
     }
   }
 
+  /// `RegUtils::type_id_of()`: the type id of the register traits of
+  /// [type] (`ASMJIT_DEFINE_REG_TRAITS` of operand.h).
   static TypeId typeIdOf(RegType type) {
     switch (type) {
+      case RegType.pc:
+        return TypeId.int64;
       case RegType.gp8Lo:
       case RegType.gp8Hi:
-        return TypeId.uint8;
+        return TypeId.int8;
       case RegType.gp16:
-        return TypeId.uint16;
+        return TypeId.int16;
       case RegType.gp32:
-        return TypeId.uint32;
+        return TypeId.int32;
       case RegType.gp64:
-        return TypeId.uint64;
+        return TypeId.int64;
+      case RegType.vec32:
+        return TypeId.int32x1;
+      case RegType.vec64:
+        return TypeId.int32x2;
       case RegType.vec128:
+        return TypeId.int32x4;
       case RegType.vec256:
+        return TypeId.int32x8;
       case RegType.vec512:
-        return TypeId.float64;
-      case RegType.mask:
-        return TypeId.mask64;
+        return TypeId.int32x16;
       case RegType.x86Mm:
         return TypeId.mmx64;
       case RegType.x86St:

@@ -402,9 +402,7 @@ class BaseCompiler extends BaseBuilder {
   VirtReg newVirtReg(TypeId typeId, OperandSignature signature,
       [String? name]) {
     final index = _virtRegs.length;
-    final regType = RegType.values[
-        (signature.value >> OperandSignature.kRegTypeShift) &
-            OperandSignature.kRegTypeMask];
+    final regType = signature.regTypeEnum;
 
     final size = typeId.sizeInBytes;
     final alignmentLog2 = 31 - _clz32((size < 64 ? size : 64) | 1);

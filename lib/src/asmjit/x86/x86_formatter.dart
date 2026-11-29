@@ -287,7 +287,7 @@ abstract final class X86Formatter {
         if (virtReg != null) {
           Formatter.formatVirtRegName(sb, virtReg);
 
-          final virtType = RegType.values[virtReg.signature.regType].value;
+          final virtType = virtReg.signature.regType;
           final formatType = (formatFlags & FormatFlags.kRegType) != 0 ||
               ((formatFlags & FormatFlags.kRegCasts) != 0 && virtType != type);
 

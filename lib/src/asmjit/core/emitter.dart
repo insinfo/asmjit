@@ -99,8 +99,9 @@ class BaseEmitter {
     logger?.log(message);
   }
 
-  /// Reports an error to the handler (if any), as `report_error()`.
-  void reportError(AsmJitError err, String message) {
-    errorHandler?.handleError(err, message, this);
+  /// Reports an error to the handler (if any), as `report_error()`; the
+  /// message defaults to `DebugUtils::error_as_string()` of [err].
+  void reportError(AsmJitError err, [String? message]) {
+    errorHandler?.handleError(err, message ?? errorAsString(err), this);
   }
 }
