@@ -1077,6 +1077,13 @@ mixin UniCompilerX86 on UniCompilerBase {
   }
 
   /// `avx_fmov()`.
+  ///
+  /// Deviation (upstream bug, proven with upstream built with both
+  /// validations): a scalar load from memory is `fmovs dst, src` with the
+  /// width of [dst], so a 256-bit scalar `abs`/`neg` from memory emits
+  /// `vmovss ymm, [mem]` ("InvalidInstruction: vmovss d@ymm, [p@gpq]").
+  /// The port loads into the XMM view, as the register case above (VEX
+  /// `vmovss`/`vmovsd` zero the rest of the register).
   void _avxFmovX86(BaseReg dst, Operand src, int fm) {
     if (src is BaseReg) {
       if (dst.id != src.id) {
@@ -1084,7 +1091,7 @@ mixin UniCompilerX86 on UniCompilerBase {
             X86InstId.kVmovaps, [_isScalarFm(fm) ? X86Xmm(dst.id) : dst, src]);
       }
     } else if (_isScalarFm(fm)) {
-      _emitX86(_vexIdX86(_sseFloatInst[fm].fmovs), [dst, src]);
+      _emitX86(_vexIdX86(_sseFloatInst[fm].fmovs), [X86Xmm(dst.id), src]);
     } else {
       _emitX86(_vexIdX86(_sseFloatInst[fm].fmovu), [dst, src]);
     }
@@ -1663,6 +1670,15 @@ mixin UniCompilerX86 on UniCompilerBase {
         case UniOpVV.cvtTruncF64ToI32Lo:
         case UniOpVV.cvtRoundF64ToI32Lo:
           // Narrowing conversion - low part conversions are native.
+          //
+          // Deviation (upstream bug, proven with upstream built with both
+          // validations): upstream sizes an unsized memory source as
+          // `w * 32` with `w` derived from `dst.size() / 2`, which is 0 at
+          // 128 and 256 bits ("InvalidInstruction: vcvtpd2ps d@xmm,
+          // [p@gpq]"; without validation the 256-bit form converts only two
+          // doubles). The source has the width of [dst], as a register
+          // source does.
+          if (src is X86Mem && src.size == 0) src = src.withSize(dst.size);
           final srcSize = src is X86Mem ? src.size : (src as BaseReg).size;
           final dstSize = math.max(dst.size ~/ 2, srcSize);
           final w = dstSize >> 5;
@@ -2969,6 +2985,17 @@ mixin UniCompilerX86 on UniCompilerBase {
         case UniOpVVV.modF32:
         case UniOpVVV.modF64:
           final fi = _sseFloatInst[info.floatMode];
+          // Deviation (upstream bug, proven with upstream built with both
+          // validations): upstream emits the scalar `vdivss`/`vmulss`/
+          // `vsubss` with the width of the vectors ("InvalidInstruction:
+          // vdivss @mod_tmp@ymm, a@ymm, b@ymm" at 256 bits); the port uses
+          // the XMM views for scalar modes, as the native scalar
+          // operations do (`signature_of_xmm_ymm_zmm[0]`).
+          if (_isScalarFm(info.floatMode)) {
+            dst = X86Xmm(dst.id);
+            src1v = X86Xmm(src1v.id);
+            if (src2 is BaseReg) src2 = X86Xmm(src2.id);
+          }
           final tmp = _newSimilarRegX86(dst, '@mod_tmp');
           _emitX86(_vexIdX86(fi.fdiv), [tmp, src1v, src2]);
           _emit2vX86(_modTruncOpX86(op), tmp, tmp);
