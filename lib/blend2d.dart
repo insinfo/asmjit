@@ -39,4 +39,8 @@ export 'src/blend2d/core/path.dart'
         BLPathStrokeSinkFunc,
         BLPath,
         blPathStrokeToSink;
+export 'src/blend2d/core/api.dart';
+export 'src/blend2d/core/object.dart';
 export 'src/blend2d/core/result.dart';
+export 'src/blend2d/core/rgba.dart';
+export 'src/blend2d/core/runtime.dart';
