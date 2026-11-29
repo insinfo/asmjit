@@ -36,10 +36,13 @@ class X86Serializer implements ir.SerializerContext {
   void onEmbedLabelDelta(Label label, Label base, int dataSize) =>
       asm.embedLabelDelta(label, base, dataSize);
 
+  /// `comment()`: logged by the assembler.
   @override
-  void onComment(String text) {
-    // Comments are ignored by assembler
-  }
+  void onComment(String text) => asm.comment(text);
+
+  /// The inline comment of the next node, logged with it.
+  @override
+  void onInlineComment(String? comment) => asm.setInlineComment(comment);
 
   @override
   void onSentinel(ir.SentinelType type) {

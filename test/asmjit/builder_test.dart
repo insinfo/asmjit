@@ -296,6 +296,28 @@ void main() {
   });
 
   group('Serialization', () {
+    // `set_inline_comment()` of a builder: attached to the next instruction
+    // node and passed to the assembler by `serialize_to()`, which logs it
+    // with the instruction; comment nodes are logged by `comment()`.
+    test('inline comments and comments reach the assembler log', () {
+      final logger = asmjit.StringLogger();
+      final code = asmjit.CodeHolder(env: asmjit.Environment.x64SysV())
+        ..setLogger(logger);
+      final builder = BaseBuilder();
+      builder.comment('body');
+      builder.setInlineComment('zero eax');
+      final node =
+          builder.inst(asmjit.X86InstId.kXor, [asmjit.eax, asmjit.eax]);
+      builder.inst(asmjit.X86InstId.kRet, []);
+      expect(node.comment, 'zero eax');
+      expect(builder.inlineComment, isNull);
+
+      serializeNodes(
+          builder.nodes, asmjit.X86Serializer(asmjit.X86Assembler(code)));
+      expect(logger.data(),
+          'body\n${'xor eax, eax'.padRight(44)}; zero eax\nret\n');
+    });
+
     test('serializeNodes calls context methods in order', () {
       final builder = BaseBuilder();
       final l = builder.newLabel();
