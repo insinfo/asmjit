@@ -3,6 +3,7 @@
 import 'dart:typed_data';
 
 import 'package:asmjit/src/blend2d/support/bitops.dart';
+import 'package:asmjit/src/blend2d/support/fixedbitarray.dart';
 import 'package:test/test.dart';
 
 const ParametrizedBitOps lsb = ParametrizedBitOps.lsb32;
@@ -77,6 +78,32 @@ void main() {
     expect(msbIt.peekNext(), 56);
     expect(msbIt.nextAndFlip(), 56);
     expect(msbIt.hasNext(), isFalse);
+  });
+
+  // Not upstream (FixedBitArray has no upstream test).
+  test('FixedBitArray', () {
+    final FixedBitArray a = FixedBitArray(130);
+    expect(a.sizeInWords, 3);
+    a.setAt(0);
+    a.setAt(63);
+    a.setAt(129);
+    expect(a.data, <int>[1 | (1 << 63), 0, 2]);
+    expect(a.bitAt(63), isTrue);
+    expect(a.bitAt(62), isFalse);
+    a.clearAt(63);
+    a.setAtValue(64, 1);
+    a.setAtValue(0, 0);
+    a.fillAt(65, 1);
+    expect(a.data, <int>[0, 3, 2]);
+    a.setAll();
+    expect(a.data, <int>[-1, -1, -1]);
+    a.clearAll();
+    expect(a.data, <int>[0, 0, 0]);
+
+    final FixedBitArray b = FixedBitArray(40, bitsPerWord: 32);
+    b.setAll();
+    b.clearAt(31);
+    expect(b.data, <int>[0x7FFFFFFF, 0xFFFFFFFF]);
   });
 
   // Not upstream: the 64-bit (`BLBitWord`) variants.
