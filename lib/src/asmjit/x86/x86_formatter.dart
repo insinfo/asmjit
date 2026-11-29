@@ -391,8 +391,13 @@ abstract final class X86Formatter {
         } else if (hasRipBase) {
           _formatRegister(sb, formatFlags, emitter, arch, RegType.pc.value, 0);
         } else {
+          var modifiedFlags = formatFlags;
+          if (op is X86Mem && op.regHome) {
+            sb.write('&');
+            modifiedFlags &= ~FormatFlags.kRegCasts;
+          }
           _formatRegister(
-              sb, formatFlags, emitter, arch, _regTypeOf(base!), base.id);
+              sb, modifiedFlags, emitter, arch, _regTypeOf(base!), base.id);
         }
       }
 

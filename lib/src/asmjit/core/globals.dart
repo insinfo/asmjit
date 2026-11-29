@@ -53,7 +53,7 @@ abstract final class Globals {
   static const int kMaxPhysRegs = 32;
 
   /// Minimum virtual register ID.
-  static const int kMinVirtId = 64;
+  static const int kMinVirtId = 256;
 }
 
 /// Constant alias for max function arguments.

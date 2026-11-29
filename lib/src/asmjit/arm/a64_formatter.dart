@@ -495,7 +495,12 @@ abstract final class ArmFormatter {
         if (label != null) {
           Formatter.formatLabel(sb, flags, emitter, label.id);
         } else {
-          _formatRegister(sb, flags, emitter, arch,
+          var modifiedFlags = flags;
+          if (op.regHome) {
+            sb.write('&');
+            modifiedFlags &= ~FormatFlags.kRegCasts;
+          }
+          _formatRegister(sb, modifiedFlags, emitter, arch,
               base!.is64Bit ? _kGp64 : _kGp32, base.id);
         }
       } else {
