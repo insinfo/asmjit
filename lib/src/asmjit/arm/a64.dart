@@ -133,8 +133,13 @@ class A64Vec extends BaseReg {
       A64Vec(id, 128, A64Layout.none, elementType, index);
 
   @override
-  RegType get type =>
-      RegType.vec128; // Always vec128 storage effectively for allocator
+  RegType get type => switch (sizeBits) {
+        8 => RegType.vec8,
+        16 => RegType.vec16,
+        32 => RegType.vec32,
+        64 => RegType.vec64,
+        _ => RegType.vec128,
+      };
 
   @override
   RegGroup get group => RegGroup.vec;
