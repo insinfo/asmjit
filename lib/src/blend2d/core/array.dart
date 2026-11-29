@@ -821,10 +821,13 @@ BLResult blArrayResize(BLArrayCore self, int n, Object? fill) {
       return ArrayInternal.replaceInstance(self, newO.d);
     } else {
       ArrayInternal.setSize(self, n);
-      // NOTE: upstream releases `(size - n)` items starting at the data
-      // start (`release_content_by_type(u.data, (u.size - n) * item_size)`),
-      // not the truncated tail. The port keeps that.
-      ArrayInternal.releaseContentByType(uData, 0, uSize - n, arrayType);
+      // DEVIATION: upstream releases `size - n` items from the start of the
+      // data (`release_content_by_type(u.data, (u.size - n) * item_size)`)
+      // instead of the truncated tail, which releases objects still in the
+      // array (proven by running upstream: truncating [s0, s1, s2] to 1
+      // drops the ref counts of s0 and s1, not s1 and s2). The port
+      // releases the tail.
+      ArrayInternal.releaseContentByType(uData, n, uSize - n, arrayType);
       return BLResultCode.kSuccess;
     }
   }
@@ -1166,10 +1169,12 @@ BLResult blArrayAssignData(
 
     // DEVIATION: upstream computes the impl size from the current size
     // (`impl_size_from_capacity(u.size, item_size)`) and then writes `n`
-    // items into it, overflowing the impl (proven by running upstream, see
-    // tool/upstream_blend2d/containers_dump.cpp: `capacity < size`). The
-    // port sizes the impl for `n` items.
-    final int implSize = ArrayInternal.implSizeFromCapacity(n, itemSize);
+    // items into it, overflowing the impl when `n > size` (proven by
+    // running upstream: `BLArray<int> a; a.assign_data(items, 10)` gives
+    // size 10 and capacity 0). The port uses `max(size, n)`, which is
+    // upstream's capacity whenever upstream doesn't overflow.
+    final int implSize =
+        ArrayInternal.implSizeFromCapacity(uSize > n ? uSize : n, itemSize);
     final BLArrayCore newO = BLArrayCore();
     final BLResult r = ArrayInternal.initDynamic(newO, arrayType, n, implSize);
     if (r != BLResultCode.kSuccess) return r;
@@ -1190,9 +1195,10 @@ BLResult blArrayAssignData(
         items as List<BLObjectDetail?>, itemsIndex, replaceSize);
     ArrayInternal.releaseContentObjects(
         uData, replaceSize, uSize - replaceSize);
-    // NOTE: upstream doesn't initialize items in [replaceSize, n) when
-    // n > size (they are left as they were); the port copies them so the
-    // storage is valid.
+    // DEVIATION: upstream doesn't initialize the items in [size, n) when
+    // `n > size` (proven by running upstream: assigning 2 strings to an
+    // empty object array with reserved capacity leaves item 0 with info
+    // 0x00000000); the port initializes them.
     if (n > replaceSize) {
       ArrayInternal.initContentObjects(
           uData, replaceSize, items, itemsIndex + replaceSize, n - replaceSize);
