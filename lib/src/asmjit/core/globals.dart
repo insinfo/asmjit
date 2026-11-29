@@ -86,3 +86,11 @@ enum AlignMode {
   /// Align by a sequence of zeros.
   zero,
 }
+
+/// `ASMJIT_LIBRARY_MAKE_VERSION(major, minor, patch)` (api-config.h).
+int asmjitLibraryMakeVersion(int major, int minor, int patch) =>
+    (major << 16) | (minor << 8) | patch;
+
+/// `ASMJIT_LIBRARY_VERSION` (api-config.h): the version of upstream asmjit
+/// the port follows (1.21.0).
+const int asmjitLibraryVersion = (1 << 16) | (21 << 8) | 0;

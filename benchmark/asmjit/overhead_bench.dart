@@ -1,323 +1,439 @@
+// Port of upstream asmjit-testing/bench/asmjit_bench_overhead.cpp: the cost
+// of initializing and resetting (or reinitializing) a CodeHolder and the
+// emitters of the host architecture, and of moving a minimal function to
+// executable memory (JitRuntime).
+//
+// Usage: dart run benchmark/asmjit/overhead_bench.dart [--count=<n>]
+//
+// Differences with upstream: the port's emitters are created on a
+// CodeHolder (there is no `attach()`), the error handler belongs to the
+// emitter, and the Builder and the Compiler are not reinitialized by
+// `CodeHolder.reinit()`, so the `reinit` strategy creates a new Builder or
+// Compiler for every function (and the Compiler serializes to a new
+// Assembler: upstream's `finalize()`).
 import 'dart:io';
-import 'package:asmjit/asmjit.dart' as asmjit;
+
+import 'package:asmjit/asmjit.dart';
+
+import '../../test/support/asmjit_testing_commons.dart';
+
+void _printAppInfo(int n) {
+  stdout
+    ..write('AsmJit Benchmark Overhead v${asmjitVersionString()} '
+        '[Arch=${asmjitArchAsString(Arch.host)}] [Mode=${asmjitBuildType()}]\n\n')
+    ..write(
+        'This benchmark was designed to benchmark the cost of initialization and\n'
+        'reset (or reinitialization) of CodeHolder and Emitters; and the cost of\n'
+        'moving a minimal assembled function to executable memory. Each output line\n'
+        'uses "<Test> [Func] [Finalize] [RT]" format, with the following meaning:\n'
+        '\n'
+        "  - <Test>     - test case name - either 'CodeHolder' only or an emitter\n"
+        '  - [Func]     - function was assembled\n'
+        '  - [Finalize] - function was finalized (Builder/Compiler)\n'
+        '  - [RT]       - function was added to JitRuntime and then removed from it\n'
+        '\n'
+        'Essentially the output provides an insight into the cost of reusing\n'
+        'CodeHolder and other emitters, and the cost of assembling, finalizing,\n'
+        'and moving the assembled code into executable memory by separating each\n'
+        'phase.\n\n')
+    ..write(
+        'The number of iterations benchmarked: $n (override by --count=n)\n')
+    ..write('\n');
+}
+
+class MyErrorHandler implements ErrorHandler {
+  @override
+  void handleError(AsmJitError err, String message, BaseEmitter? origin) {
+    stderr.write('AsmJit error: $message\n');
+  }
+}
 
 enum InitStrategy { kInitReset, kReinit }
 
+final bool _hostX86 = Arch.host == Arch.x86 || Arch.host == Arch.x64;
+final bool _hostA64 = Arch.host == Arch.aarch64;
+
+/// `ASMJIT_HAS_HOST_BACKEND`.
+final bool _hasHostBackend = _hostX86 || _hostA64;
+
 void benchCodeHolder(InitStrategy strategy, int count) {
-  final env = asmjit.Environment.host();
+  final rt = JitRuntime();
 
   if (strategy == InitStrategy.kInitReset) {
     for (var i = 0; i < count; i++) {
-      final code = asmjit.CodeHolder(env: env);
+      final code = CodeHolder(env: rt.environment);
       code.reset();
     }
   } else {
-    final code = asmjit.CodeHolder(env: env);
+    final code = CodeHolder(env: rt.environment);
     for (var i = 0; i < count; i++) {
       code.reinit();
     }
   }
+  rt.dispose();
 }
 
-void emitRawFunc(asmjit.BaseEmitter emitter) {
-  if (emitter is asmjit.X86Assembler) {
-    emitter.mov(asmjit.eax, 0);
-    emitter.ret();
-  } else if (emitter is asmjit.A64Assembler) {
-    emitter.movz(asmjit.w0, 0);
-    emitter.ret(asmjit.x30);
+// The host emitters (`host::Assembler`, `host::Builder`, `host::Compiler`).
+
+BaseEmitter _newAssembler(CodeHolder code) =>
+    _hostA64 ? A64Assembler(code) : X86Assembler(code);
+
+BaseBuilder _newBuilder(CodeHolder code) =>
+    _hostA64 ? A64Builder(code) : X86Builder(code);
+
+BaseCompiler _newCompiler(CodeHolder code) => _hostA64
+    ? A64Compiler(env: code.env, labelManager: code.labelManager)
+    : X86Compiler(env: code.env, labelManager: code.labelManager);
+
+/// `emit_raw_func()`.
+void emitRawFunc(Object emitter) {
+  if (emitter is X86Assembler) {
+    emitter
+      ..mov(eax, 0)
+      ..ret();
+  } else if (emitter is X86Builder) {
+    emitter
+      ..mov(eax, 0)
+      ..ret();
+  } else if (emitter is A64Assembler) {
+    emitter
+      ..mov(w0, 0)
+      ..ret(x30);
+  } else if (emitter is A64Builder) {
+    emitter
+      ..mov(w0, 0)
+      ..ret(x30);
   }
 }
 
-void compileRawFunc(asmjit.BaseCompiler cc) {
-  if (cc is asmjit.X86Compiler) {
+/// `compile_raw_func()`.
+void compileRawFunc(BaseCompiler cc) {
+  if (cc is X86Compiler) {
     final r = cc.newGp32();
-    cc.mov(r, asmjit.Imm(0));
-    cc.ret();
-  } else if (cc is asmjit.A64Compiler) {
-    final r = cc.newGp32();
-    cc.mov(r, asmjit.Imm(0));
-    cc.ret();
+    cc.mov(r, 0);
+    cc.ret(r);
+  } else if (cc is A64Compiler) {
+    final gp = cc.newGp32();
+    cc.mov(gp, 0);
+    cc.ret(gp);
   }
 }
 
-void benchAssembler(InitStrategy strategy, int count, asmjit.Arch arch,
-    asmjit.Environment env) {
+/// `finalize()` of a Builder.
+void _finalizeBuilder(BaseBuilder b) {
+  if (b is X86Builder) {
+    b.finalize();
+  } else if (b is A64Builder) {
+    b.finalize();
+  }
+}
+
+/// `finalize()` of a Compiler: register allocation and serialization.
+void _finalizeCompiler(BaseCompiler cc, CodeHolder code) {
+  cc.finalize();
+  if (cc is A64Compiler) {
+    cc.serializeToAssembler(A64Assembler(code));
+  } else if (cc is X86Compiler) {
+    cc.serializeToAssembler(X86Assembler(code));
+  }
+}
+
+/// `rt.add(&fn, &code); rt.release(fn);`.
+void _addAndRelease(JitRuntime rt, CodeHolder code) {
+  final fn = rt.add(code);
+  rt.release(fn);
+}
+
+void benchAssembler(InitStrategy strategy, int count) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
+
   if (strategy == InitStrategy.kInitReset) {
     for (var i = 0; i < count; i++) {
-      final code = asmjit.CodeHolder(env: env);
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        asmjit.X86Assembler(code);
-      } else {
-        asmjit.A64Assembler(code);
-      }
+      final code = CodeHolder(env: rt.environment);
+      _newAssembler(code).setErrorHandler(eh);
       code.reset();
     }
   } else {
-    final code = asmjit.CodeHolder(env: env);
-    if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-      asmjit.X86Assembler(code);
-    } else {
-      asmjit.A64Assembler(code);
-    }
+    final code = CodeHolder(env: rt.environment);
+    _newAssembler(code).setErrorHandler(eh);
+
     for (var i = 0; i < count; i++) {
       code.reinit();
     }
   }
+  rt.dispose();
 }
 
-void benchAssemblerFunc(InitStrategy strategy, int count, asmjit.Arch arch,
-    asmjit.Environment env) {
+void benchAssemblerFunc(InitStrategy strategy, int count) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
+
   if (strategy == InitStrategy.kInitReset) {
     for (var i = 0; i < count; i++) {
-      final code = asmjit.CodeHolder(env: env);
-      final asmjit.BaseEmitter a;
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        a = asmjit.X86Assembler(code);
-      } else {
-        a = asmjit.A64Assembler(code);
-      }
+      final code = CodeHolder(env: rt.environment);
+      final a = _newAssembler(code)..setErrorHandler(eh);
       emitRawFunc(a);
       code.reset();
     }
   } else {
-    final code = asmjit.CodeHolder(env: env);
-    final asmjit.BaseEmitter a;
-    if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-      a = asmjit.X86Assembler(code);
-    } else {
-      a = asmjit.A64Assembler(code);
-    }
+    final code = CodeHolder(env: rt.environment);
+    final a = _newAssembler(code)..setErrorHandler(eh);
+
     for (var i = 0; i < count; i++) {
       code.reinit();
       emitRawFunc(a);
     }
   }
+  rt.dispose();
 }
 
-void benchAssemblerFuncRT(InitStrategy strategy, int count, asmjit.Arch arch,
-    asmjit.Environment env) {
-  final rt = asmjit.JitRuntime(environment: env);
+void benchAssemblerFuncRt(InitStrategy strategy, int count) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
 
   if (strategy == InitStrategy.kInitReset) {
     for (var i = 0; i < count; i++) {
-      final code = asmjit.CodeHolder(env: env);
-      final asmjit.BaseEmitter a;
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        a = asmjit.X86Assembler(code);
-      } else {
-        a = asmjit.A64Assembler(code);
-      }
+      final code = CodeHolder(env: rt.environment);
+      final a = _newAssembler(code)..setErrorHandler(eh);
       emitRawFunc(a);
 
-      final fn = rt.add(code);
-      fn.dispose();
+      _addAndRelease(rt, code);
 
       code.reset();
     }
   } else {
-    final code = asmjit.CodeHolder(env: env);
-    final asmjit.BaseEmitter a;
-    if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-      a = asmjit.X86Assembler(code);
-    } else {
-      a = asmjit.A64Assembler(code);
-    }
+    final code = CodeHolder(env: rt.environment);
+    final a = _newAssembler(code)..setErrorHandler(eh);
 
     for (var i = 0; i < count; i++) {
       code.reinit();
       emitRawFunc(a);
 
-      final fn = rt.add(code);
-      fn.dispose();
+      _addAndRelease(rt, code);
     }
   }
+  rt.dispose();
 }
 
-void benchCompiler(InitStrategy strategy, int count, asmjit.Arch arch,
-    asmjit.Environment env) {
+void benchBuilder(InitStrategy strategy, int count) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
+
   if (strategy == InitStrategy.kInitReset) {
     for (var i = 0; i < count; i++) {
-      final asmjit.BaseCompiler cc;
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        cc = asmjit.X86Compiler(env: env);
-      } else {
-        cc = asmjit.A64Compiler(env: env);
-      }
-      cc.clear();
+      final code = CodeHolder(env: rt.environment);
+      _newBuilder(code).setErrorHandler(eh);
+      code.reset();
     }
   } else {
-    final asmjit.BaseCompiler cc;
-    if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-      cc = asmjit.X86Compiler(env: env);
-    } else {
-      cc = asmjit.A64Compiler(env: env);
-    }
+    final code = CodeHolder(env: rt.environment);
+    _newBuilder(code).setErrorHandler(eh);
+
     for (var i = 0; i < count; i++) {
-      cc.clear();
+      code.reinit();
     }
   }
+  rt.dispose();
 }
 
-void benchCompilerFunc(InitStrategy strategy, int count, asmjit.Arch arch,
-    asmjit.Environment env, bool finalize) {
+void benchBuilderFunc(InitStrategy strategy, int count, bool finalize) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
+
   if (strategy == InitStrategy.kInitReset) {
     for (var i = 0; i < count; i++) {
-      final asmjit.BaseCompiler cc;
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        cc = asmjit.X86Compiler(env: env);
-      } else {
-        cc = asmjit.A64Compiler(env: env);
-      }
-
-      cc.addFunc(asmjit.FuncSignature.noArgs(ret: asmjit.TypeId.int32));
-      compileRawFunc(cc);
-      cc.endFunc();
+      final code = CodeHolder(env: rt.environment);
+      final b = _newBuilder(code)..setErrorHandler(eh);
+      emitRawFunc(b);
 
       if (finalize) {
-        cc.finalize();
+        _finalizeBuilder(b);
       }
-
-      cc.clear();
+      code.reset();
     }
   } else {
-    final asmjit.BaseCompiler cc;
-    if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-      cc = asmjit.X86Compiler(env: env);
-    } else {
-      cc = asmjit.A64Compiler(env: env);
-    }
+    final code = CodeHolder(env: rt.environment);
 
     for (var i = 0; i < count; i++) {
-      cc.clear();
-
-      cc.addFunc(asmjit.FuncSignature.noArgs(ret: asmjit.TypeId.int32));
-      compileRawFunc(cc);
-      cc.endFunc();
+      code.reinit();
+      final b = _newBuilder(code)..setErrorHandler(eh);
+      emitRawFunc(b);
 
       if (finalize) {
-        cc.finalize();
+        _finalizeBuilder(b);
       }
     }
   }
+  rt.dispose();
 }
 
-void benchCompilerFuncRT(InitStrategy strategy, int count, asmjit.Arch arch,
-    asmjit.Environment env) {
-  final rt = asmjit.JitRuntime(environment: env);
+void benchBuilderFuncFinalizeRt(InitStrategy strategy, int count) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
 
   if (strategy == InitStrategy.kInitReset) {
     for (var i = 0; i < count; i++) {
-      final asmjit.BaseCompiler cc;
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        cc = asmjit.X86Compiler(env: env);
-      } else {
-        cc = asmjit.A64Compiler(env: env);
-      }
+      final code = CodeHolder(env: rt.environment);
+      final b = _newBuilder(code)..setErrorHandler(eh);
+      emitRawFunc(b);
+      _finalizeBuilder(b);
 
-      cc.addFunc(asmjit.FuncSignature.noArgs(ret: asmjit.TypeId.int32));
-      compileRawFunc(cc);
-      cc.endFunc();
-      cc.finalize();
+      _addAndRelease(rt, code);
 
-      final code = asmjit.CodeHolder(env: env);
-      final asmjit.BaseEmitter a;
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        a = asmjit.X86Assembler(code);
-      } else {
-        a = asmjit.A64Assembler(code);
-      }
-      cc.serializeToAssembler(a);
-
-      final fn = rt.add(code);
-      fn.dispose();
-
-      cc.clear();
+      code.reset();
     }
   } else {
-    final asmjit.BaseCompiler cc;
-    if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-      cc = asmjit.X86Compiler(env: env);
-    } else {
-      cc = asmjit.A64Compiler(env: env);
-    }
+    final code = CodeHolder(env: rt.environment);
 
     for (var i = 0; i < count; i++) {
-      cc.clear();
+      code.reinit();
+      final b = _newBuilder(code)..setErrorHandler(eh);
+      emitRawFunc(b);
+      _finalizeBuilder(b);
 
-      cc.addFunc(asmjit.FuncSignature.noArgs(ret: asmjit.TypeId.int32));
-      compileRawFunc(cc);
-      cc.endFunc();
-      cc.finalize();
-
-      final code = asmjit.CodeHolder(env: env);
-      final asmjit.BaseEmitter a;
-      if (arch == asmjit.Arch.x64 || arch == asmjit.Arch.x86) {
-        a = asmjit.X86Assembler(code);
-      } else {
-        a = asmjit.A64Assembler(code);
-      }
-      cc.serializeToAssembler(a);
-
-      final fn = rt.add(code);
-      fn.dispose();
+      _addAndRelease(rt, code);
     }
   }
+  rt.dispose();
+}
+
+void benchCompiler(InitStrategy strategy, int count) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
+
+  if (strategy == InitStrategy.kInitReset) {
+    for (var i = 0; i < count; i++) {
+      final code = CodeHolder(env: rt.environment);
+      _newCompiler(code).setErrorHandler(eh);
+      code.reset();
+    }
+  } else {
+    final code = CodeHolder(env: rt.environment);
+    _newCompiler(code).setErrorHandler(eh);
+
+    for (var i = 0; i < count; i++) {
+      code.reinit();
+    }
+  }
+  rt.dispose();
+}
+
+/// `add_func(FuncSignature::build<uint32_t>())`, `compile_raw_func()`,
+/// `end_func()` and, with [finalize], `finalize()`.
+void _compileFunc(BaseCompiler cc, CodeHolder code, bool finalize) {
+  cc.addFunc(FuncSignature.build([], TypeId.uint32));
+  compileRawFunc(cc);
+  cc.endFunc();
+
+  if (finalize) {
+    _finalizeCompiler(cc, code);
+  }
+}
+
+void benchCompilerFunc(InitStrategy strategy, int count, bool finalize) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
+
+  if (strategy == InitStrategy.kInitReset) {
+    for (var i = 0; i < count; i++) {
+      final code = CodeHolder(env: rt.environment);
+      final cc = _newCompiler(code)..setErrorHandler(eh);
+
+      _compileFunc(cc, code, finalize);
+
+      code.reset();
+    }
+  } else {
+    final code = CodeHolder(env: rt.environment);
+
+    for (var i = 0; i < count; i++) {
+      code.reinit();
+      final cc = _newCompiler(code)..setErrorHandler(eh);
+
+      _compileFunc(cc, code, finalize);
+    }
+  }
+  rt.dispose();
+}
+
+void benchCompilerFuncRt(InitStrategy strategy, int count) {
+  final rt = JitRuntime();
+  final eh = MyErrorHandler();
+
+  if (strategy == InitStrategy.kInitReset) {
+    for (var i = 0; i < count; i++) {
+      final code = CodeHolder(env: rt.environment);
+      final cc = _newCompiler(code)..setErrorHandler(eh);
+
+      _compileFunc(cc, code, true);
+
+      _addAndRelease(rt, code);
+
+      code.reset();
+    }
+  } else {
+    final code = CodeHolder(env: rt.environment);
+
+    for (var i = 0; i < count; i++) {
+      code.reinit();
+      final cc = _newCompiler(code)..setErrorHandler(eh);
+
+      _compileFunc(cc, code, true);
+
+      _addAndRelease(rt, code);
+    }
+  }
+  rt.dispose();
 }
 
 void testPerf(String benchName, InitStrategy strategy, int n,
-    void Function(InitStrategy, int) fn) {
+    void Function(InitStrategy s, int n) fn) {
+  final timer = PerformanceTimer();
   final strategyName =
-      strategy == InitStrategy.kInitReset ? "init/reset" : "reinit    ";
+      strategy == InitStrategy.kInitReset ? 'init/reset' : 'reinit    ';
 
-  final sw = Stopwatch()..start();
+  timer.start();
   fn(strategy, n);
-  sw.stop();
+  timer.stop();
 
-  final durationMs = sw.elapsedMicroseconds / 1000.0;
-  stdout.writeln(
-      '${benchName.padRight(31)} [$strategyName]: ${durationMs.toStringAsFixed(3).padLeft(8)} [ms]');
+  stdout.write('${benchName.padRight(31)} [$strategyName]: '
+      '${fmtF(timer.duration(), 8, 3)} [ms]\n');
 }
 
 void testPerfAll(InitStrategy strategy, int n) {
-  final hostArch = asmjit.Arch.host;
-  final env = asmjit.Environment.host();
+  testPerf('CodeHolder (Only)', strategy, n, benchCodeHolder);
 
-  testPerf("CodeHolder (Only)", strategy, n, (s, n) => benchCodeHolder(s, n));
+  if (!_hasHostBackend) return;
 
+  testPerf('Assembler', strategy, n, benchAssembler);
+  testPerf('Assembler + Func', strategy, n, benchAssemblerFunc);
+  testPerf('Assembler + Func + RT', strategy, n, benchAssemblerFuncRt);
+
+  testPerf('Builder', strategy, n, benchBuilder);
   testPerf(
-      "Assembler", strategy, n, (s, n) => benchAssembler(s, n, hostArch, env));
-  testPerf("Assembler + Func", strategy, n,
-      (s, n) => benchAssemblerFunc(s, n, hostArch, env));
-  testPerf("Assembler + Func + RT", strategy, n,
-      (s, n) => benchAssemblerFuncRT(s, n, hostArch, env));
+      'Builder + Func', strategy, n, (s, n) => benchBuilderFunc(s, n, false));
+  testPerf('Builder + Func + Finalize', strategy, n,
+      (s, n) => benchBuilderFunc(s, n, true));
+  testPerf('Builder + Func + Finalize + RT', strategy, n,
+      benchBuilderFuncFinalizeRt);
 
+  testPerf('Compiler', strategy, n, benchCompiler);
   testPerf(
-      "Compiler", strategy, n, (s, n) => benchCompiler(s, n, hostArch, env));
-  testPerf("Compiler + Func", strategy, n,
-      (s, n) => benchCompilerFunc(s, n, hostArch, env, false));
-  testPerf("Compiler + Func + Finalize", strategy, n,
-      (s, n) => benchCompilerFunc(s, n, hostArch, env, true));
-  testPerf("Compiler + Func + Finalize + RT", strategy, n,
-      (s, n) => benchCompilerFuncRT(s, n, hostArch, env));
+      'Compiler + Func', strategy, n, (s, n) => benchCompilerFunc(s, n, false));
+  testPerf('Compiler + Func + Finalize', strategy, n,
+      (s, n) => benchCompilerFunc(s, n, true));
+
+  testPerf('Compiler + Func + Finalize + RT', strategy, n, benchCompilerFuncRt);
 }
 
 void main(List<String> args) {
-  int n = 1000;
-  if (args.contains("--count")) {
-    final idx = args.indexOf("--count");
-    if (idx + 1 < args.length) {
-      n = int.tryParse(args[idx + 1]) ?? n;
-    }
-  } else if (args.any((a) => a.startsWith("--count="))) {
-    final arg = args.firstWhere((a) => a.startsWith("--count="));
-    n = int.tryParse(arg.substring(8)) ?? n;
-  }
+  final cmdLine = CmdLine(args);
+  final n = cmdLine.valueAsUint('--count', 1000000);
 
-  stdout.writeln("AsmJit Benchmark Overhead [Arch=${asmjit.Arch.host.name}]");
-  stdout.writeln("Iterations: $n\n");
+  _printAppInfo(n);
 
   testPerfAll(InitStrategy.kInitReset, n);
-  stdout.writeln();
+  stdout.write('\n');
   testPerfAll(InitStrategy.kReinit, n);
 }
