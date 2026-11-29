@@ -32,8 +32,6 @@ def norm(lines):
         if re.match(r'^(mov|adr) (common|local)_table_ptr', l):
             continue
         l = re.sub(r'\b(common|local)_table_ptr\b', 'table_ptr', l)
-        # The port's Formatter prints a stack area without upstream's `&`.
-        l = l.replace('[&', '[')
         l = re.sub(r'\[table_ptr(, #?-?(0x)?[0-9A-Fa-f]+)?\]', '[table_ptr+N]', l)
         # Constant registers are named by value upstream (`c_0x3F800000`).
         l = re.sub(r'\bL[0-9]+\b', 'L', l)

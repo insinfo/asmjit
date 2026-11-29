@@ -422,5 +422,38 @@ void main() {
     test('a64 function', () {
       expect(_a64CompilerFunc(), upstream['a64_compiler_func']!);
     });
+
+    // A stack area is the home of its virtual register: `[&name]`, as in
+    // upstream's listing of the SSE2 `swizzlevU8` (tool/upstream_ujit,
+    // `x86_dump` sse2:128), which goes through `tmp_stack`.
+    test('x86 UniCompiler tmp_stack (reg home)', () {
+      final code = CodeHolder(env: Environment.x64SysV());
+      final cc = X86Compiler(env: code.env, labelManager: code.labelManager);
+      final uc = UniCompiler(cc,
+          features: CpuFeatures()
+            ..addAll(const [X86Feature.kSSE, X86Feature.kSSE2]));
+      uc.addFunc(FuncSignature.build([TypeId.intPtr], TypeId.void_));
+      uc.emit3v(
+          UniOpVVV.swizzlevU8, uc.newVec('d'), uc.newVec('a'), uc.newVec('b'));
+      final sb = StringBuffer();
+      for (BaseNode? node = cc.nodes.first; node != null; node = node.next) {
+        if (node is InstNode) {
+          Formatter.formatNode(sb, FormatOptions(), cc, node);
+          sb.write('\n');
+        }
+      }
+      final lines = '$sb'.split('\n');
+      expect(
+          lines,
+          containsAllInOrder([
+            'mov byte ptr [&tmp_stack+16], 0',
+            'movzx @acc, byte ptr [&tmp_stack+32]',
+            'movzx @idx, byte ptr [&tmp_stack+33]',
+            'movzx @acc, byte ptr [&tmp_stack+@acc]',
+            'mov @acc, byte ptr [&tmp_stack+@idx]',
+            'movd d, @acc',
+          ]));
+      expect(lines.where((l) => l.contains('[tmp_stack')), isEmpty);
+    });
   });
 }
