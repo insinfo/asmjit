@@ -7,9 +7,11 @@ import '../core/builder.dart';
 import '../core/code_holder.dart';
 import '../core/environment.dart';
 import '../core/error.dart';
+import '../core/func.dart';
 import '../core/inst_api.dart';
 import '../core/labels.dart';
 import 'x86_assembler.dart';
+import 'x86_emit_helper.dart';
 import 'x86_emitter.dart';
 import 'x86_serializer.dart';
 
@@ -41,6 +43,19 @@ class X86Builder extends BaseBuilder
           int instId, List<Operand> operands, int options, BaseReg? extraReg) =>
       InstAPI.validate(code.env.arch, instId, operands,
           options: options, extraReg: extraReg);
+
+  /// Emits the function prolog described by [frame] (`emit_prolog()`).
+  AsmJitError emitProlog(FuncFrame frame) =>
+      X86EmitHelper(this).emitProlog(frame);
+
+  /// Emits the function epilog described by [frame] (`emit_epilog()`).
+  AsmJitError emitEpilog(FuncFrame frame) =>
+      X86EmitHelper(this).emitEpilog(frame);
+
+  /// Emits the moves that assign the function arguments [args]
+  /// (`emit_args_assignment()`).
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) =>
+      X86EmitHelper(this).emitArgsAssignment(frame, args);
 
   /// Serializes the nodes to a new [X86Assembler] attached to [code]
   /// (`Builder::finalize()`), which gets the builder's diagnostic options.

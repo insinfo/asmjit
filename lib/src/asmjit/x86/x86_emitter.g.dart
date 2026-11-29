@@ -98,6 +98,12 @@ mixin X86EmitterExplicit<This extends X86EmitterExplicit<This>> {
   /// Binds [label] to the current position (`bind()`).
   void bind(Label label);
 
+  /// `emit_prolog()`, `emit_epilog()` and `emit_args_assignment()` of
+  /// `BaseEmitter` (`x86::EmitHelper`).
+  AsmJitError emitProlog(FuncFrame frame);
+  AsmJitError emitEpilog(FuncFrame frame);
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args);
+
   /// `embed_uint8()` ... `embed_uint64()`.
   void embedUInt8(int value, [int repeatCount = 1]);
   void embedUInt16(int value, [int repeatCount = 1]);

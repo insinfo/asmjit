@@ -1,5 +1,6 @@
 import '../core/compiler.dart';
 import 'a64_assembler.dart';
+import 'a64_emit_helper.dart';
 import 'a64_emitter.dart';
 import '../core/labels.dart';
 import '../core/rapass.dart';
@@ -7,6 +8,7 @@ import '../core/environment.dart';
 import 'a64_inst_db.g.dart';
 import 'a64.dart';
 import '../core/reg_type.dart';
+import '../core/error.dart';
 import '../core/func.dart';
 import '../core/type.dart';
 import '../core/reg_utils.dart';
@@ -198,6 +200,22 @@ class A64Compiler extends BaseCompiler with A64EmitterExplicit<A64Compiler> {
 
   @override
   RAArch createRAArch() => A64RAArch();
+
+  /// Emits the function prolog described by [frame] (`emit_prolog()`).
+  @override
+  AsmJitError emitProlog(FuncFrame frame) =>
+      A64EmitHelper(this).emitProlog(frame);
+
+  /// Emits the function epilog described by [frame] (`emit_epilog()`).
+  @override
+  AsmJitError emitEpilog(FuncFrame frame) =>
+      A64EmitHelper(this).emitEpilog(frame);
+
+  /// Emits the moves that assign the function arguments [args]
+  /// (`emit_args_assignment()`).
+  @override
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) =>
+      A64EmitHelper(this).emitArgsAssignment(frame, args);
 
   @override
   void serializeToAssembler(BaseEmitter assembler) {

@@ -15,9 +15,11 @@ import 'x86_serializer.dart';
 import 'x86_rapass.dart';
 import '../core/raarch.dart';
 import '../core/reg_utils.dart';
+import '../core/error.dart';
 import '../core/func.dart';
 import '../core/type.dart';
 import 'x86_emit.dart' show X86EmitOptions;
+import 'x86_emit_helper.dart';
 import 'x86_emitter.dart';
 
 /// X86 Compiler.
@@ -192,6 +194,22 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
 
   @override
   RAArch createRAArch() => X86RAArch(this);
+
+  /// Emits the function prolog described by [frame] (`emit_prolog()`).
+  @override
+  AsmJitError emitProlog(FuncFrame frame) =>
+      X86EmitHelper(this).emitProlog(frame);
+
+  /// Emits the function epilog described by [frame] (`emit_epilog()`).
+  @override
+  AsmJitError emitEpilog(FuncFrame frame) =>
+      X86EmitHelper(this).emitEpilog(frame);
+
+  /// Emits the moves that assign the function arguments [args]
+  /// (`emit_args_assignment()`).
+  @override
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) =>
+      X86EmitHelper(this).emitArgsAssignment(frame, args);
 
   @override
   void serializeToAssembler(BaseEmitter assembler) {

@@ -7,6 +7,7 @@ import '../core/code_buffer.dart';
 import '../core/labels.dart';
 import 'a64.dart';
 import 'a64_emit.dart';
+import 'a64_emit_helper.dart';
 import 'a64_emitter.dart';
 import 'a64_formatter.dart';
 import 'a64_inst_api.dart';
@@ -17,6 +18,7 @@ import '../core/emitter.dart';
 import '../core/emitter_utils.dart';
 import '../core/environment.dart';
 import '../core/error.dart';
+import '../core/func.dart';
 import '../core/globals.dart' show AlignMode;
 
 /// ARM64 Assembler.
@@ -33,6 +35,22 @@ class A64Assembler extends BaseAssembler with A64EmitterExplicit<A64Assembler> {
   /// The target environment (`environment()`).
   @override
   Environment get environment => code.env;
+
+  /// Emits the function prolog described by [frame] (`emit_prolog()`).
+  @override
+  AsmJitError emitProlog(FuncFrame frame) =>
+      A64EmitHelper(this).emitProlog(frame);
+
+  /// Emits the function epilog described by [frame] (`emit_epilog()`).
+  @override
+  AsmJitError emitEpilog(FuncFrame frame) =>
+      A64EmitHelper(this).emitEpilog(frame);
+
+  /// Emits the moves that assign the function arguments [args]
+  /// (`emit_args_assignment()`).
+  @override
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) =>
+      A64EmitHelper(this).emitArgsAssignment(frame, args);
 
   /// Creates an ARM64 assembler with a new code holder.
   factory A64Assembler.create() {

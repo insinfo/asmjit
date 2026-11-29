@@ -31,6 +31,8 @@ library;
 
 import '../core/builder.dart' show BaseBuilder;
 import '../core/environment.dart';
+import '../core/error.dart';
+import '../core/func.dart';
 import '../core/labels.dart';
 import '../core/operand.dart';
 import 'a64.dart';

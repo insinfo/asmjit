@@ -34,6 +34,8 @@
 library;
 
 import '../core/environment.dart';
+import '../core/error.dart';
+import '../core/func.dart';
 import '../core/labels.dart';
 import '../core/operand.dart';
 import 'x86.dart';

@@ -270,6 +270,12 @@ const _template = r'''
   /// Binds [label] to the current position (`bind()`).
   void bind(Label label);
 
+  /// `emit_prolog()`, `emit_epilog()` and `emit_args_assignment()` of
+  /// `BaseEmitter` (`a64::EmitHelper`).
+  AsmJitError emitProlog(FuncFrame frame);
+  AsmJitError emitEpilog(FuncFrame frame);
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args);
+
   // Native registers
 
   /// `gpz(id)` / `gpz(reg)`: the 64-bit GP register of the given id (or of

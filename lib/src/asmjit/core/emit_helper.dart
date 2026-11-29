@@ -3,7 +3,6 @@
 /// Provides shared abstractions for argument shuffling.
 
 import 'arch.dart';
-import 'emitter.dart';
 import 'environment.dart';
 import 'error.dart';
 import 'func.dart';
@@ -144,7 +143,9 @@ class _SwapOutcome {
 
 /// Base emit helper that implements argument shuffling independent of the emitter.
 abstract class BaseEmitHelper {
-  final BaseEmitter emitter;
+  /// The emitter the moves are emitted to (an assembler, a builder or a
+  /// compiler).
+  final Object emitter;
 
   BaseEmitHelper(this.emitter);
 
