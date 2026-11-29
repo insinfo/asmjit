@@ -48,7 +48,7 @@ mixin UniCompilerA64 on UniCompilerBase {
     // mirroring `vec_load_mem()` in unicompiler_a64.cpp.
     final bits = _vmLoadBits(op);
     if (bits != null) {
-      cc.addNode(InstNode(A64InstId.kLdr, [_vecView(dst, bits), src]));
+      cc.inst(A64InstId.kLdr, [_vecView(dst, bits), src]);
       return;
     }
 
@@ -62,7 +62,7 @@ mixin UniCompilerA64 on UniCompilerBase {
       if (memBits > 64) {
         throw UnimplementedError('_emitVMA64: $op (NEON vectors are 128-bit)');
       }
-      cc.addNode(InstNode(A64InstId.kLdr, [_vecView(dst, memBits), src]));
+      cc.inst(A64InstId.kLdr, [_vecView(dst, memBits), src]);
       final sign = cvt.group(2)!;
       for (int w = int.parse(cvt.group(3)!);
           w < int.parse(cvt.group(4)!);
@@ -85,9 +85,8 @@ mixin UniCompilerA64 on UniCompilerBase {
     }[op];
     if (ins != null) {
       final tmp = newVecWithWidth(VecWidth.k128, '@ins');
-      cc.addNode(InstNode(A64InstId.kLdr, [_vecView(tmp, 8 << ins), src]));
-      cc.addNode(InstNode(
-          A64InstId.kMov, [_vElem(dst, ins, idx), _vElem(tmp, ins, 0)]));
+      cc.inst(A64InstId.kLdr, [_vecView(tmp, 8 << ins), src]);
+      cc.inst(A64InstId.kMov, [_vElem(dst, ins, idx), _vElem(tmp, ins, 0)]);
       return;
     }
 
@@ -124,10 +123,9 @@ mixin UniCompilerA64 on UniCompilerBase {
       var from = src;
       if (idx != 0) {
         from = newVecWithWidth(VecWidth.k128, '@ext');
-        cc.addNode(InstNode(
-            A64InstId.kMov, [_vElem(from, ext, 0), _vElem(src, ext, idx)]));
+        cc.inst(A64InstId.kMov, [_vElem(from, ext, 0), _vElem(src, ext, idx)]);
       }
-      cc.addNode(InstNode(A64InstId.kStr, [_vecView(from, 8 << ext), dst]));
+      cc.inst(A64InstId.kStr, [_vecView(from, 8 << ext), dst]);
       return;
     }
 
@@ -158,7 +156,7 @@ mixin UniCompilerA64 on UniCompilerBase {
       default:
         throw UnimplementedError('_emitMVA64: $op not implemented');
     }
-    cc.addNode(InstNode(A64InstId.kStr, [_vecView(src, bits), dst]));
+    cc.inst(A64InstId.kStr, [_vecView(src, bits), dst]);
   }
 
   // ============================================================================
@@ -180,14 +178,14 @@ mixin UniCompilerA64 on UniCompilerBase {
   void _vZeroA64(BaseReg dst) {
     if (dst.isVec) {
       final v = _toA64Vec(dst, A64Layout.b16);
-      cc.addNode(InstNode(A64InstId.kEor, [v, v, v]));
+      cc.inst(A64InstId.kEor, [v, v, v]);
     } else {
       throw ArgumentError('vZero expects Vector, got $dst');
     }
   }
 
   void _vLoadAA64(BaseReg dst, A64Mem src) {
-    cc.addNode(InstNode(A64InstId.kLdr, [dst, src]));
+    cc.inst(A64InstId.kLdr, [dst, src]);
   }
 
   void _vMovA64(BaseReg dst, Operand src) {
@@ -195,12 +193,12 @@ mixin UniCompilerA64 on UniCompilerBase {
       if (dst.id == src.id) return;
       final d = _toA64Vec(dst, A64Layout.b16);
       final s = _toA64Vec(src, A64Layout.b16);
-      cc.addNode(InstNode(A64InstId.kOrr, [d, s, s]));
+      cc.inst(A64InstId.kOrr, [d, s, s]);
     } else {
       if (src is A64Mem) {
-        cc.addNode(InstNode(A64InstId.kLdr, [dst, src]));
+        cc.inst(A64InstId.kLdr, [dst, src]);
       } else {
-        cc.addNode(InstNode(A64InstId.kMov, [dst, src]));
+        cc.inst(A64InstId.kMov, [dst, src]);
       }
     }
   }
@@ -210,7 +208,7 @@ mixin UniCompilerA64 on UniCompilerBase {
       final d = _toA64Vec(dst, A64Layout.b16);
       final s1 = _toA64Vec(a, A64Layout.b16);
       final s2 = _toA64Vec(b, A64Layout.b16);
-      cc.addNode(InstNode(A64InstId.kEor, [d, s1, s2]));
+      cc.inst(A64InstId.kEor, [d, s1, s2]);
     } else {
       throw UnimplementedError('_vXorA64: operands must be Vectors');
     }
@@ -221,7 +219,7 @@ mixin UniCompilerA64 on UniCompilerBase {
       final d = _toA64Vec(dst, A64Layout.b16);
       final s1 = _toA64Vec(a, A64Layout.b16);
       final s2 = _toA64Vec(b, A64Layout.b16);
-      cc.addNode(InstNode(A64InstId.kOrr, [d, s1, s2]));
+      cc.inst(A64InstId.kOrr, [d, s1, s2]);
     } else {
       throw UnimplementedError('_vOrA64: operands must be Vectors');
     }
@@ -232,7 +230,7 @@ mixin UniCompilerA64 on UniCompilerBase {
       final d = _toA64Vec(dst, A64Layout.b16);
       final s1 = _toA64Vec(a, A64Layout.b16);
       final s2 = _toA64Vec(b, A64Layout.b16);
-      cc.addNode(InstNode(A64InstId.kAnd, [d, s1, s2]));
+      cc.inst(A64InstId.kAnd, [d, s1, s2]);
     } else {
       throw UnimplementedError('_vAndA64: operands must be Vectors');
     }
@@ -243,7 +241,7 @@ mixin UniCompilerA64 on UniCompilerBase {
       final d = _toA64Vec(dst, A64Layout.b16);
       final s1 = _toA64Vec(a, A64Layout.b16);
       final s2 = _toA64Vec(b, A64Layout.b16);
-      cc.addNode(InstNode(A64InstId.kBic, [d, s1, s2]));
+      cc.inst(A64InstId.kBic, [d, s1, s2]);
     } else {
       throw UnimplementedError('_vAndNotA64: operands must be Vectors');
     }
@@ -275,7 +273,7 @@ mixin UniCompilerA64 on UniCompilerBase {
         final src = _asVecA64(src_, dst, kFmF64S);
         final d = A64Vec(dst.id, 64, A64Layout.b8);
         final n = A64Vec(src.id, 64, A64Layout.b8);
-        cc.addNode(InstNode(A64InstId.kOrr, [d, n, n]));
+        cc.inst(A64InstId.kOrr, [d, n, n]);
         return;
 
       case UniOpVV.broadcastU8Z:
@@ -289,18 +287,18 @@ mixin UniCompilerA64 on UniCompilerBase {
         final el = info.dstElement;
         final d = _vArr(dst, el);
         if (src_ is A64Gp) {
-          cc.addNode(InstNode(A64InstId.kDup, [d, el <= 2 ? src_.w : src_.x]));
+          cc.inst(A64InstId.kDup, [d, el <= 2 ? src_.w : src_.x]);
           return;
         }
         BaseReg src;
         if (src_ is A64Mem) {
           // Load exactly one element, then duplicate it.
           src = newVecWithWidth(VecWidth.k128, '@bcst');
-          cc.addNode(InstNode(A64InstId.kLdr, [A64Vec(src.id, 8 << el), src_]));
+          cc.inst(A64InstId.kLdr, [A64Vec(src.id, 8 << el), src_]);
         } else {
           src = src_ as BaseReg;
         }
-        cc.addNode(InstNode(A64InstId.kDup, [d, _vElem(src, el, 0)]));
+        cc.inst(A64InstId.kDup, [d, _vElem(src, el, 0)]);
         return;
 
       case UniOpVV.broadcastV128U32:
@@ -314,10 +312,10 @@ mixin UniCompilerA64 on UniCompilerBase {
       case UniOpVV.cvtI8ToI32:
       case UniOpVV.cvtU8ToU32:
         final src = _asVecA64(src_, dst, kFmNone);
-        cc.addNode(InstNode(info.instId,
-            [_vArr(dst, 1), A64Vec(src.id, 64, A64Layout.b8), Imm(0)]));
-        cc.addNode(InstNode(info.instId,
-            [_vArr(dst, 2), A64Vec(dst.id, 64, A64Layout.h4), Imm(0)]));
+        cc.inst(info.instId,
+            [_vArr(dst, 1), A64Vec(src.id, 64, A64Layout.b8), Imm(0)]);
+        cc.inst(info.instId,
+            [_vArr(dst, 2), A64Vec(dst.id, 64, A64Layout.h4), Imm(0)]);
         return;
 
       case UniOpVV.rcpF32:
@@ -330,8 +328,8 @@ mixin UniCompilerA64 on UniCompilerBase {
             VecWidth.k128) as BaseReg;
         final src = _asVecA64(src_, dst, kFmNone);
         final el = f32 ? 2 : 3;
-        cc.addNode(InstNode(
-            A64InstId.kFdiv, [_vArr(dst, el), _vArr(one, el), _vArr(src, el)]));
+        cc.inst(
+            A64InstId.kFdiv, [_vArr(dst, el), _vArr(one, el), _vArr(src, el)]);
         return;
 
       case UniOpVV.roundHalfUpF32S:
@@ -352,28 +350,27 @@ mixin UniCompilerA64 on UniCompilerBase {
         final src = _asVecA64(src_, dst, kFmNone);
         A64Vec view(BaseReg r) =>
             scalar ? A64Vec(r.id, f32 ? 32 : 64) : _vArr(r, f32 ? 2 : 3);
-        cc.addNode(
-            InstNode(A64InstId.kFadd, [view(dst), view(src), view(half)]));
-        cc.addNode(InstNode(A64InstId.kFrintm, [view(dst), view(dst)]));
+        cc.inst(A64InstId.kFadd, [view(dst), view(src), view(half)]);
+        cc.inst(A64InstId.kFrintm, [view(dst), view(dst)]);
         return;
 
       case UniOpVV.cvtF32ToF64S:
       case UniOpVV.cvtF64ToF32S:
         final src = _asVecA64(src_, dst, kFmNone);
         final toDouble = op == UniOpVV.cvtF32ToF64S;
-        cc.addNode(InstNode(A64InstId.kFcvt, [
+        cc.inst(A64InstId.kFcvt, [
           A64Vec(dst.id, toDouble ? 64 : 32),
           A64Vec(src.id, toDouble ? 32 : 64)
-        ]));
+        ]);
         return;
 
       case UniOpVV.cvtI32LoToF64:
       case UniOpVV.cvtI32HiToF64:
         final src = _asVecA64(src_, dst, kFmNone);
         final lo = info.srcPart == kPartLo;
-        cc.addNode(InstNode(lo ? A64InstId.kSshll : A64InstId.kSshll2,
-            [_vArr(dst, 3), _vArr(src, 2, lo: lo), Imm(0)]));
-        cc.addNode(InstNode(A64InstId.kScvtf, [_vArr(dst, 3), _vArr(dst, 3)]));
+        cc.inst(lo ? A64InstId.kSshll : A64InstId.kSshll2,
+            [_vArr(dst, 3), _vArr(src, 2, lo: lo), Imm(0)]);
+        cc.inst(A64InstId.kScvtf, [_vArr(dst, 3), _vArr(dst, 3)]);
         return;
 
       case UniOpVV.cvtTruncF64ToI32Lo:
@@ -382,13 +379,11 @@ mixin UniCompilerA64 on UniCompilerBase {
       case UniOpVV.cvtRoundF64ToI32Hi:
         final src = _asVecA64(src_, dst, kFmNone);
         final tmp = newVecWithWidth(VecWidth.k128, '@tmp');
-        cc.addNode(InstNode(info.instId, [_vArr(tmp, 3), _vArr(src, 3)]));
+        cc.inst(info.instId, [_vArr(tmp, 3), _vArr(src, 3)]);
         if (info.dstPart == kPartLo) {
-          cc.addNode(InstNode(
-              A64InstId.kSqxtn, [_vArr(dst, 2, lo: true), _vArr(tmp, 3)]));
+          cc.inst(A64InstId.kSqxtn, [_vArr(dst, 2, lo: true), _vArr(tmp, 3)]);
         } else {
-          cc.addNode(
-              InstNode(A64InstId.kSqxtn2, [_vArr(dst, 2), _vArr(tmp, 3)]));
+          cc.inst(A64InstId.kSqxtn2, [_vArr(dst, 2), _vArr(tmp, 3)]);
         }
         return;
 
@@ -404,11 +399,11 @@ mixin UniCompilerA64 on UniCompilerBase {
             info.instId == A64InstId.kUshll2)) {
       final lo = info.srcPart == kPartLo;
       final src = _asVecA64(src_, dst, kFmNone);
-      cc.addNode(InstNode(info.instId, [
+      cc.inst(info.instId, [
         _vArr(dst, info.dstElement),
         _vArr(src, info.srcElement, lo: lo),
         Imm(0)
-      ]));
+      ]);
       return;
     }
 
@@ -419,17 +414,15 @@ mixin UniCompilerA64 on UniCompilerBase {
     final src = _asVecA64(src_, dst, info.floatMode);
     switch (info.floatMode) {
       case kFmF32S:
-        cc.addNode(
-            InstNode(info.instId, [A64Vec(dst.id, 32), A64Vec(src.id, 32)]));
+        cc.inst(info.instId, [A64Vec(dst.id, 32), A64Vec(src.id, 32)]);
       case kFmF64S:
-        cc.addNode(
-            InstNode(info.instId, [A64Vec(dst.id, 64), A64Vec(src.id, 64)]));
+        cc.inst(info.instId, [A64Vec(dst.id, 64), A64Vec(src.id, 64)]);
       default:
         // FCVTL/FCVTN read/write a 64-bit half.
-        cc.addNode(InstNode(info.instId, [
+        cc.inst(info.instId, [
           _vArr(dst, info.dstElement, lo: info.dstPart == kPartLo),
           _vArr(src, info.srcElement, lo: info.srcPart == kPartLo)
-        ]));
+        ]);
     }
   }
 
@@ -447,7 +440,7 @@ mixin UniCompilerA64 on UniCompilerBase {
   ];
 
   /// View of [reg] with element size [el] (0..3), optionally the low half.
-  void _a64(int instId, List<Operand> ops) => cc.addNode(InstNode(instId, ops));
+  void _a64(int instId, List<Operand> ops) => cc.inst(instId, ops);
 
   /// Port of `emit_2vs()` (ujit/unicompiler_a64.cpp): moves between GP and
   /// vector registers, element insertion/extraction and int/float
@@ -549,7 +542,7 @@ mixin UniCompilerA64 on UniCompilerBase {
           : floatMode == kFmF64S
               ? 64
               : 128;
-      cc.addNode(InstNode(A64InstId.kLdr, [A64Vec(tmp.id, bits), op]));
+      cc.inst(A64InstId.kLdr, [A64Vec(tmp.id, bits), op]);
       return tmp;
     }
     throw ArgumentError('Expected vector register or memory: $op');
@@ -575,7 +568,7 @@ mixin UniCompilerA64 on UniCompilerBase {
         s1 = _vArr(src1, info.srcElement, lo: info.srcPart == kPartLo);
         s2 = _vArr(src2, info.srcElement, lo: info.srcPart == kPartLo);
     }
-    cc.addNode(InstNode(instId, reverse ? [d, s2, s1] : [d, s1, s2]));
+    cc.inst(instId, reverse ? [d, s2, s1] : [d, s1, s2]);
   }
 
   /// `vec_neg()`: bitwise NOT of the scalar/vector value.
@@ -589,7 +582,7 @@ mixin UniCompilerA64 on UniCompilerBase {
       d = A64Vec(dst.id, 128, A64Layout.b16);
       s = A64Vec(src.id, 128, A64Layout.b16);
     }
-    cc.addNode(InstNode(A64InstId.kMvn, [d, s]));
+    cc.inst(A64InstId.kMvn, [d, s]);
   }
 
   /// Port of `UniCompiler::emit_3v()` (unicompiler_a64.cpp).
@@ -601,10 +594,10 @@ mixin UniCompilerA64 on UniCompilerBase {
     if (src2_ is BaseReg && src2_.id == src1.id) {
       switch (info.sameVecOp) {
         case kSameZero:
-          cc.addNode(InstNode(A64InstId.kMovi, [_vArr(dst, 0), Imm(0)]));
+          cc.inst(A64InstId.kMovi, [_vArr(dst, 0), Imm(0)]);
           return;
         case kSameOnes:
-          cc.addNode(InstNode(A64InstId.kMovi, [_vArr(dst, 0), Imm(0xFF)]));
+          cc.inst(A64InstId.kMovi, [_vArr(dst, 0), Imm(0xFF)]);
           return;
         case kSameSrc:
           _vMovA64(dst, src1);
@@ -714,14 +707,11 @@ mixin UniCompilerA64 on UniCompilerBase {
         final tmp =
             dst.id == a.id ? newVecWithWidth(VecWidth.k128, '@tmp') : dst;
         if (op == UniOpVVV.maxU64) {
-          cc.addNode(InstNode(
-              A64InstId.kUqsub, [_vArr(tmp, 3), _vArr(a, 3), _vArr(b, 3)]));
-          cc.addNode(InstNode(
-              A64InstId.kAdd, [_vArr(dst, 3), _vArr(tmp, 3), _vArr(b, 3)]));
+          cc.inst(A64InstId.kUqsub, [_vArr(tmp, 3), _vArr(a, 3), _vArr(b, 3)]);
+          cc.inst(A64InstId.kAdd, [_vArr(dst, 3), _vArr(tmp, 3), _vArr(b, 3)]);
           return;
         }
-        cc.addNode(
-            InstNode(info.instId, [_vArr(tmp, 3), _vArr(a, 3), _vArr(b, 3)]));
+        cc.inst(info.instId, [_vArr(tmp, 3), _vArr(a, 3), _vArr(b, 3)]);
         // Select with the compare mask (imm=1 swaps the inputs for max).
         _blendvU8A64(dst, info.imm != 0 ? b : a, info.imm != 0 ? a : b, tmp);
         return;
@@ -756,17 +746,17 @@ mixin UniCompilerA64 on UniCompilerBase {
         final src2 = _asVecA64(src2_, dst, kFmNone);
         final tmp = newVecWithWidth(VecWidth.k128, '@tmp');
         if (src1.id == src2.id) {
-          cc.addNode(InstNode(A64InstId.kExt,
-              [_vArr(tmp, 0), _vArr(src1, 0), _vArr(src1, 0), Imm(8)]));
-          cc.addNode(InstNode(
-              A64InstId.kFadd, [_vArr(dst, 3), _vArr(src1, 3), _vArr(tmp, 3)]));
+          cc.inst(A64InstId.kExt,
+              [_vArr(tmp, 0), _vArr(src1, 0), _vArr(src1, 0), Imm(8)]);
+          cc.inst(
+              A64InstId.kFadd, [_vArr(dst, 3), _vArr(src1, 3), _vArr(tmp, 3)]);
         } else {
-          cc.addNode(InstNode(A64InstId.kZip1,
-              [_vArr(tmp, 3), _vArr(src1, 3), _vArr(src2, 3)]));
-          cc.addNode(InstNode(A64InstId.kZip2,
-              [_vArr(dst, 3), _vArr(src1, 3), _vArr(src2, 3)]));
-          cc.addNode(InstNode(
-              A64InstId.kFadd, [_vArr(dst, 3), _vArr(dst, 3), _vArr(tmp, 3)]));
+          cc.inst(
+              A64InstId.kZip1, [_vArr(tmp, 3), _vArr(src1, 3), _vArr(src2, 3)]);
+          cc.inst(
+              A64InstId.kZip2, [_vArr(dst, 3), _vArr(src1, 3), _vArr(src2, 3)]);
+          cc.inst(
+              A64InstId.kFadd, [_vArr(dst, 3), _vArr(dst, 3), _vArr(tmp, 3)]);
         }
         return;
 
@@ -774,8 +764,8 @@ mixin UniCompilerA64 on UniCompilerBase {
       case UniOpVVV.combineLoHiF64:
         // dst = {src1.u64[0], src2.u64[1]}: EXT dst, src2, src1, #8.
         final src2 = _asVecA64(src2_, dst, kFmNone);
-        cc.addNode(InstNode(A64InstId.kExt,
-            [_vArr(dst, 0), _vArr(src2, 0), _vArr(src1, 0), Imm(8)]));
+        cc.inst(A64InstId.kExt,
+            [_vArr(dst, 0), _vArr(src2, 0), _vArr(src1, 0), Imm(8)]);
         return;
 
       case UniOpVVV.combineHiLoU64:
@@ -807,15 +797,15 @@ mixin UniCompilerA64 on UniCompilerBase {
         final src2 = _asVecA64(src2_, dst, kFmNone);
         final se = info.srcElement, de = info.dstElement;
         if (src1.id == src2.id) {
-          cc.addNode(InstNode(lo, [_vArr(dst, de, lo: true), _vArr(src1, se)]));
-          cc.addNode(InstNode(hi, [_vArr(dst, de), _vArr(src1, se)]));
+          cc.inst(lo, [_vArr(dst, de, lo: true), _vArr(src1, se)]);
+          cc.inst(hi, [_vArr(dst, de), _vArr(src1, se)]);
           return;
         }
         final tmp = (dst.id == src1.id || dst.id == src2.id)
             ? newVecWithWidth(VecWidth.k128, '@tmp')
             : dst;
-        cc.addNode(InstNode(lo, [_vArr(tmp, de, lo: true), _vArr(src1, se)]));
-        cc.addNode(InstNode(hi, [_vArr(tmp, de), _vArr(src2, se)]));
+        cc.inst(lo, [_vArr(tmp, de, lo: true), _vArr(src1, se)]);
+        cc.inst(hi, [_vArr(tmp, de), _vArr(src2, se)]);
         if (tmp.id != dst.id) _vMovA64(dst, tmp);
         return;
 
@@ -833,12 +823,12 @@ mixin UniCompilerA64 on UniCompilerBase {
     final d = _vArr(dst, 0), va = _vArr(a, 0), vb = _vArr(b, 0);
     final m = _vArr(mask, 0);
     if (dst.id == a.id) {
-      cc.addNode(InstNode(A64InstId.kBit, [d, vb, m]));
+      cc.inst(A64InstId.kBit, [d, vb, m]);
     } else if (dst.id == b.id) {
-      cc.addNode(InstNode(A64InstId.kBif, [d, va, m]));
+      cc.inst(A64InstId.kBif, [d, va, m]);
     } else {
       _vMovA64(dst, mask);
-      cc.addNode(InstNode(A64InstId.kBsl, [d, vb, va]));
+      cc.inst(A64InstId.kBsl, [d, vb, va]);
     }
   }
 
@@ -989,7 +979,7 @@ mixin UniCompilerA64 on UniCompilerBase {
             lo: info.dstPart == kPartLo ||
                 (info.srcPart == kPartLo && info.dstElement < info.srcElement));
         final s = _vArr(src, info.srcElement);
-        cc.addNode(InstNode(info.instId, [d, s, Imm(imm)]));
+        cc.inst(info.instId, [d, s, Imm(imm)]);
     }
   }
 

@@ -107,33 +107,33 @@ mixin UniCompilerX86 on UniCompilerBase {
 
   void _vLoadAX86(BaseReg dst, X86Mem src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovdqa, [dst, src]));
+      cc.inst(X86InstId.kVmovdqa, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovdqa, [dst, src]));
+      cc.inst(X86InstId.kMovdqa, [dst, src]);
     }
   }
 
   void _vLoadUX86(BaseReg dst, X86Mem src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovdqu, [dst, src]));
+      cc.inst(X86InstId.kVmovdqu, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovdqu, [dst, src]));
+      cc.inst(X86InstId.kMovdqu, [dst, src]);
     }
   }
 
   void _vStoreAX86(X86Mem dst, BaseReg src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovdqa, [dst, src]));
+      cc.inst(X86InstId.kVmovdqa, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovdqa, [dst, src]));
+      cc.inst(X86InstId.kMovdqa, [dst, src]);
     }
   }
 
   void _vStoreUX86(X86Mem dst, BaseReg src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovdqu, [dst, src]));
+      cc.inst(X86InstId.kVmovdqu, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovdqu, [dst, src]));
+      cc.inst(X86InstId.kMovdqu, [dst, src]);
     }
   }
 
@@ -328,11 +328,11 @@ mixin UniCompilerX86 on UniCompilerBase {
     // Handle GP registers
     if (dst.isGp) {
       if (src is BaseReg && src.isGp) {
-        cc.addNode(InstNode(X86InstId.kMov, [dst, src]));
+        cc.inst(X86InstId.kMov, [dst, src]);
         return;
       }
       if (src is X86Mem) {
-        cc.addNode(InstNode(X86InstId.kMov, [dst, src]));
+        cc.inst(X86InstId.kMov, [dst, src]);
         return;
       }
     }
@@ -340,16 +340,16 @@ mixin UniCompilerX86 on UniCompilerBase {
     if (src is X86Mem) {
       // Use unaligned load by default for safety
       final instId = hasAvx ? X86InstId.kVmovdqu : X86InstId.kMovdqu;
-      cc.addNode(InstNode(instId, [dst, src]));
+      cc.inst(instId, [dst, src]);
       return;
     }
 
     if (src is BaseReg) {
       if (hasAvx) {
-        cc.addNode(InstNode(X86InstId.kVmovdqa, [dst, src]));
+        cc.inst(X86InstId.kVmovdqa, [dst, src]);
       } else {
         // MOVDQA ainda não está no x86Dispatch -> use MOVDQU (funciona para reg->reg)
-        cc.addNode(InstNode(X86InstId.kMovdqu, [dst, src]));
+        cc.inst(X86InstId.kMovdqu, [dst, src]);
       }
       return;
     }
@@ -358,273 +358,273 @@ mixin UniCompilerX86 on UniCompilerBase {
 
   void _vZeroX86(BaseReg dst) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpxor, [dst, dst, dst]));
+      cc.inst(X86InstId.kVpxor, [dst, dst, dst]);
     } else {
-      cc.addNode(InstNode(X86InstId.kPxor, [dst, dst]));
+      cc.inst(X86InstId.kPxor, [dst, dst]);
     }
   }
 
   void _vXorX86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpxor, [dst, a, b]));
+      cc.inst(X86InstId.kVpxor, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPxor, [dst, b]));
+      cc.inst(X86InstId.kPxor, [dst, b]);
     }
   }
 
   void _vOrX86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpor, [dst, a, b]));
+      cc.inst(X86InstId.kVpor, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPor, [dst, b]));
+      cc.inst(X86InstId.kPor, [dst, b]);
     }
   }
 
   void _vAndX86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpand, [dst, a, b]));
+      cc.inst(X86InstId.kVpand, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPand, [dst, b]));
+      cc.inst(X86InstId.kPand, [dst, b]);
     }
   }
 
   /// `dst = ~a & b` (PANDN semantics, UniOpVVV.andn*).
   void _vAndNotX86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpandn, [dst, a, b]));
+      cc.inst(X86InstId.kVpandn, [dst, a, b]);
     } else {
       // PANDN dst, src computes dst = ~dst & src.
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPandn, [dst, b]));
+      cc.inst(X86InstId.kPandn, [dst, b]);
     }
   }
 
   void _vAddI8X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpaddb, [dst, a, b]));
+      cc.inst(X86InstId.kVpaddb, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPaddb, [dst, b]));
+      cc.inst(X86InstId.kPaddb, [dst, b]);
     }
   }
 
   void _vAddI16X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpaddw, [dst, a, b]));
+      cc.inst(X86InstId.kVpaddw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPaddw, [dst, b]));
+      cc.inst(X86InstId.kPaddw, [dst, b]);
     }
   }
 
   void _vAddI32X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpaddd, [dst, a, b]));
+      cc.inst(X86InstId.kVpaddd, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPaddd, [dst, b]));
+      cc.inst(X86InstId.kPaddd, [dst, b]);
     }
   }
 
   void _vSubI8X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpsubb, [dst, a, b]));
+      cc.inst(X86InstId.kVpsubb, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPsubb, [dst, b]));
+      cc.inst(X86InstId.kPsubb, [dst, b]);
     }
   }
 
   void _vSubI16X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpsubw, [dst, a, b]));
+      cc.inst(X86InstId.kVpsubw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPsubw, [dst, b]));
+      cc.inst(X86InstId.kPsubw, [dst, b]);
     }
   }
 
   void _vSubI32X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpsubd, [dst, a, b]));
+      cc.inst(X86InstId.kVpsubd, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPsubd, [dst, b]));
+      cc.inst(X86InstId.kPsubd, [dst, b]);
     }
   }
 
   void _vMulLoI16X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpmullw, [dst, a, b]));
+      cc.inst(X86InstId.kVpmullw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPmullw, [dst, b]));
+      cc.inst(X86InstId.kPmullw, [dst, b]);
     }
   }
 
   void _vMulHiI16X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpmulhw, [dst, a, b]));
+      cc.inst(X86InstId.kVpmulhw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPmulhw, [dst, b]));
+      cc.inst(X86InstId.kPmulhw, [dst, b]);
     }
   }
 
   void _vMulHiU16X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpmulhuw, [dst, a, b]));
+      cc.inst(X86InstId.kVpmulhuw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPmulhuw, [dst, b]));
+      cc.inst(X86InstId.kPmulhuw, [dst, b]);
     }
   }
 
   void _vShufBX86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpshufb, [dst, a, b]));
+      cc.inst(X86InstId.kVpshufb, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPshufb, [dst, b]));
+      cc.inst(X86InstId.kPshufb, [dst, b]);
     }
   }
 
   void _vPackUSWBX86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpackuswb, [dst, a, b]));
+      cc.inst(X86InstId.kVpackuswb, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPackuswb, [dst, b]));
+      cc.inst(X86InstId.kPackuswb, [dst, b]);
     }
   }
 
   void _vPackSSDWX86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpackssdw, [dst, a, b]));
+      cc.inst(X86InstId.kVpackssdw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPackssdw, [dst, b]));
+      cc.inst(X86InstId.kPackssdw, [dst, b]);
     }
   }
 
   void _vUnpackLoI8X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpunpcklbw, [dst, a, b]));
+      cc.inst(X86InstId.kVpunpcklbw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPunpcklbw, [dst, b]));
+      cc.inst(X86InstId.kPunpcklbw, [dst, b]);
     }
   }
 
   void _vUnpackHiI8X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpunpckhbw, [dst, a, b]));
+      cc.inst(X86InstId.kVpunpckhbw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPunpckhbw, [dst, b]));
+      cc.inst(X86InstId.kPunpckhbw, [dst, b]);
     }
   }
 
   void _vCmpEqI8X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpcmpeqb, [dst, a, b]));
+      cc.inst(X86InstId.kVpcmpeqb, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPcmpeqb, [dst, b]));
+      cc.inst(X86InstId.kPcmpeqb, [dst, b]);
     }
   }
 
   void _vCmpEqI16X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpcmpeqw, [dst, a, b]));
+      cc.inst(X86InstId.kVpcmpeqw, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPcmpeqw, [dst, b]));
+      cc.inst(X86InstId.kPcmpeqw, [dst, b]);
     }
   }
 
   void _vCmpGtI8X86(BaseReg dst, BaseReg a, Operand b) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpcmpgtb, [dst, a, b]));
+      cc.inst(X86InstId.kVpcmpgtb, [dst, a, b]);
     } else {
       if (dst.id != a.id) _vMovX86(dst, a);
-      cc.addNode(InstNode(X86InstId.kPcmpgtb, [dst, b]));
+      cc.inst(X86InstId.kPcmpgtb, [dst, b]);
     }
   }
 
   void _vSllI16X86(BaseReg dst, BaseReg src, int imm) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpsllw, [dst, src, Imm(imm)]));
+      cc.inst(X86InstId.kVpsllw, [dst, src, Imm(imm)]);
     } else {
       if (dst.id != src.id) _vMovX86(dst, src);
-      cc.addNode(InstNode(X86InstId.kPsllw, [dst, Imm(imm)]));
+      cc.inst(X86InstId.kPsllw, [dst, Imm(imm)]);
     }
   }
 
   void _vSrlI16X86(BaseReg dst, BaseReg src, int imm) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpsrlw, [dst, src, Imm(imm)]));
+      cc.inst(X86InstId.kVpsrlw, [dst, src, Imm(imm)]);
     } else {
       if (dst.id != src.id) _vMovX86(dst, src);
-      cc.addNode(InstNode(X86InstId.kPsrlw, [dst, Imm(imm)]));
+      cc.inst(X86InstId.kPsrlw, [dst, Imm(imm)]);
     }
   }
 
   void _vSraI16X86(BaseReg dst, BaseReg src, int imm) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpsraw, [dst, src, Imm(imm)]));
+      cc.inst(X86InstId.kVpsraw, [dst, src, Imm(imm)]);
     } else {
       if (dst.id != src.id) _vMovX86(dst, src);
-      cc.addNode(InstNode(X86InstId.kPsraw, [dst, Imm(imm)]));
+      cc.inst(X86InstId.kPsraw, [dst, Imm(imm)]);
     }
   }
 
   void _vLoad64X86(BaseReg dst, X86Mem src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovq, [dst, src]));
+      cc.inst(X86InstId.kVmovq, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovq, [dst, src]));
+      cc.inst(X86InstId.kMovq, [dst, src]);
     }
   }
 
   void _vStore64X86(X86Mem dst, BaseReg src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovq, [dst, src]));
+      cc.inst(X86InstId.kVmovq, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovq, [dst, src]));
+      cc.inst(X86InstId.kMovq, [dst, src]);
     }
   }
 
   void _vLoad32X86(BaseReg dst, X86Mem src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovd, [dst, src]));
+      cc.inst(X86InstId.kVmovd, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovd, [dst, src]));
+      cc.inst(X86InstId.kMovd, [dst, src]);
     }
   }
 
   void _vStore32X86(X86Mem dst, BaseReg src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovd, [dst, src]));
+      cc.inst(X86InstId.kVmovd, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovd, [dst, src]));
+      cc.inst(X86InstId.kMovd, [dst, src]);
     }
   }
 
   void _vStoreNTX86(X86Mem dst, BaseReg src) {
-    cc.addNode(InstNode(hasAvx ? X86InstId.kVmovntdq : X86InstId.kMovntdq,
-        [dst.withSize(16), src]));
+    cc.inst(hasAvx ? X86InstId.kVmovntdq : X86InstId.kMovntdq,
+        [dst.withSize(16), src]);
   }
 
   void _vBlendX86(BaseReg dst, BaseReg src1, Operand src2, int imm) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpblendw, [dst, src1, src2, Imm(imm)]));
+      cc.inst(X86InstId.kVpblendw, [dst, src1, src2, Imm(imm)]);
     } else if (hasSse41) {
       if (dst.id != src1.id) _vMovX86(dst, src1);
-      cc.addNode(InstNode(X86InstId.kPblendw, [dst, src2, Imm(imm)]));
+      cc.inst(X86InstId.kPblendw, [dst, src2, Imm(imm)]);
     } else {
       throw _requiresX86('pblendw', 'SSE4.1');
     }
@@ -632,44 +632,44 @@ mixin UniCompilerX86 on UniCompilerBase {
 
   void _vBlendVX86(BaseReg dst, BaseReg src1, Operand src2, BaseReg mask) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpblendvb, [dst, src1, src2, mask]));
+      cc.inst(X86InstId.kVpblendvb, [dst, src1, src2, mask]);
     } else {
       // PBLENDVB (SSE4.1) takes its mask implicitly in XMM0, which the
       // register allocator cannot pin, so use the SSE2 bitwise select:
       // dst = (src1 & ~mask) | (src2 & mask).
       final tmp = newVecWithWidth(VecWidth.k128, '@blend');
       _vMovX86(tmp, mask);
-      cc.addNode(InstNode(X86InstId.kPand, [tmp, src2]));
+      cc.inst(X86InstId.kPand, [tmp, src2]);
       final notMask = newVecWithWidth(VecWidth.k128, '@nmask');
       _vMovX86(notMask, mask);
-      cc.addNode(InstNode(X86InstId.kPandn, [notMask, src1]));
-      cc.addNode(InstNode(X86InstId.kPor, [tmp, notMask]));
+      cc.inst(X86InstId.kPandn, [notMask, src1]);
+      cc.inst(X86InstId.kPor, [tmp, notMask]);
       _vMovX86(dst, tmp);
     }
   }
 
   void _sMovX86(BaseReg dst, BaseReg src) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVmovaps, [dst, src]));
+      cc.inst(X86InstId.kVmovaps, [dst, src]);
     } else {
-      cc.addNode(InstNode(X86InstId.kMovaps, [dst, src]));
+      cc.inst(X86InstId.kMovaps, [dst, src]);
     }
   }
 
   void _sExtractU16X86(Operand dst, BaseReg src, int imm) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpextrw, [dst, src, Imm(imm)]));
+      cc.inst(X86InstId.kVpextrw, [dst, src, Imm(imm)]);
     } else {
-      cc.addNode(InstNode(X86InstId.kPextrw, [dst, src, Imm(imm)]));
+      cc.inst(X86InstId.kPextrw, [dst, src, Imm(imm)]);
     }
   }
 
   void _sInsertU16X86(BaseReg dst, BaseReg src, Operand val, int imm) {
     if (hasAvx) {
-      cc.addNode(InstNode(X86InstId.kVpinsrw, [dst, src, val, Imm(imm)]));
+      cc.inst(X86InstId.kVpinsrw, [dst, src, val, Imm(imm)]);
     } else {
       if (dst.id != src.id) _vMovX86(dst, src);
-      cc.addNode(InstNode(X86InstId.kPinsrw, [dst, val, Imm(imm)]));
+      cc.inst(X86InstId.kPinsrw, [dst, val, Imm(imm)]);
     }
   }
 
@@ -2181,7 +2181,7 @@ mixin UniCompilerX86 on UniCompilerBase {
   static bool _isF32Fm(int fm) => fm == 0 || fm == 2;
   static bool _isScalarFm(int fm) => fm < 2;
 
-  void _emitX86(int id, List<Operand> ops) => cc.addNode(InstNode(id, ops));
+  void _emitX86(int id, List<Operand> ops) => cc.inst(id, ops);
 
   /// `sse_fmov()`.
   void _sseFmovX86(BaseReg dst, Operand src, int fm) {
@@ -2339,15 +2339,13 @@ mixin UniCompilerX86 on UniCompilerBase {
             UniOpVM.loadInsertU64 => (X86InstId.kVpinsrq, 8),
             _ => (X86InstId.kVpinsrd, 4),
           };
-          cc.addNode(InstNode(id, [dst, dst, src.withSize(size), Imm(idx)]));
+          cc.inst(id, [dst, dst, src.withSize(size), Imm(idx)]);
         case UniOpVM.loadInsertF32x2:
-          cc.addNode(InstNode(
-              idx == 0 ? X86InstId.kVmovlps : X86InstId.kVmovhps,
-              [dst, dst, src.withSize(8)]));
+          cc.inst(idx == 0 ? X86InstId.kVmovlps : X86InstId.kVmovhps,
+              [dst, dst, src.withSize(8)]);
         case UniOpVM.loadInsertF64:
-          cc.addNode(InstNode(
-              idx == 0 ? X86InstId.kVmovlpd : X86InstId.kVmovhpd,
-              [dst, dst, src.withSize(8)]));
+          cc.inst(idx == 0 ? X86InstId.kVmovlpd : X86InstId.kVmovhpd,
+              [dst, dst, src.withSize(8)]);
         default:
           throw UnimplementedError('_loadInsertX86: $op');
       }
@@ -2358,8 +2356,7 @@ mixin UniCompilerX86 on UniCompilerBase {
       case UniOpVM.loadInsertU16:
         // Upstream emits `pinsrw dst, dst, idx` here, which looks like a bug;
         // the inserted value is the memory operand.
-        cc.addNode(
-            InstNode(X86InstId.kPinsrw, [dst, src.withSize(2), Imm(idx)]));
+        cc.inst(X86InstId.kPinsrw, [dst, src.withSize(2), Imm(idx)]);
       case UniOpVM.loadInsertF32:
       case UniOpVM.loadInsertU8:
       case UniOpVM.loadInsertU32:
@@ -2371,7 +2368,7 @@ mixin UniCompilerX86 on UniCompilerBase {
             UniOpVM.loadInsertU64 => (X86InstId.kPinsrq, 8),
             _ => (X86InstId.kPinsrd, 4),
           };
-          cc.addNode(InstNode(id, [dst, src.withSize(size), Imm(idx)]));
+          cc.inst(id, [dst, src.withSize(size), Imm(idx)]);
           return;
         }
         if (u == UniOpVM.loadInsertU8) {
@@ -2379,28 +2376,27 @@ mixin UniCompilerX86 on UniCompilerBase {
           // those cannot be allocated freely, so merge with shifts instead.
           final uc = this as UniCompiler;
           final tmp = uc.newGp32('@tmp');
-          cc.addNode(InstNode(X86InstId.kPextrw, [tmp, dst, Imm(idx ~/ 2)]));
+          cc.inst(X86InstId.kPextrw, [tmp, dst, Imm(idx ~/ 2)]);
           final byte = uc.newGp32('@byte');
-          cc.addNode(InstNode(X86InstId.kMovzx, [byte, src.withSize(1)]));
+          cc.inst(X86InstId.kMovzx, [byte, src.withSize(1)]);
           if (idx & 1 != 0) {
-            cc.addNode(InstNode(X86InstId.kShl, [byte, Imm(8)]));
-            cc.addNode(InstNode(X86InstId.kAnd, [tmp, Imm(0xFF)]));
+            cc.inst(X86InstId.kShl, [byte, Imm(8)]);
+            cc.inst(X86InstId.kAnd, [tmp, Imm(0xFF)]);
           } else {
-            cc.addNode(InstNode(X86InstId.kAnd, [tmp, Imm(0xFF00)]));
+            cc.inst(X86InstId.kAnd, [tmp, Imm(0xFF00)]);
           }
-          cc.addNode(InstNode(X86InstId.kOr, [tmp, byte]));
-          cc.addNode(InstNode(X86InstId.kPinsrw, [dst, tmp, Imm(idx ~/ 2)]));
+          cc.inst(X86InstId.kOr, [tmp, byte]);
+          cc.inst(X86InstId.kPinsrw, [dst, tmp, Imm(idx ~/ 2)]);
           return;
         }
         if (u == UniOpVM.loadInsertU32) {
           if (idx == 0) {
             final tmp = _tmpVecX86();
-            cc.addNode(InstNode(X86InstId.kMovd, [tmp, src.withSize(4)]));
-            cc.addNode(InstNode(X86InstId.kMovss, [dst, tmp]));
+            cc.inst(X86InstId.kMovd, [tmp, src.withSize(4)]);
+            cc.inst(X86InstId.kMovss, [dst, tmp]);
           } else {
-            cc.addNode(InstNode(
-                X86InstId.kPinsrw, [dst, src.withSize(2), Imm(idx * 2)]));
-            cc.addNode(InstNode(X86InstId.kPinsrw, [
+            cc.inst(X86InstId.kPinsrw, [dst, src.withSize(2), Imm(idx * 2)]);
+            cc.inst(X86InstId.kPinsrw, [
               dst,
               X86Mem(
                   base: src.base,
@@ -2411,18 +2407,18 @@ mixin UniCompilerX86 on UniCompilerBase {
                   segment: src.segment,
                   label: src.label),
               Imm(idx * 2 + 1)
-            ]));
+            ]);
           }
           return;
         }
-        cc.addNode(InstNode(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd,
-            [dst, src.withSize(8)]));
+        cc.inst(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd,
+            [dst, src.withSize(8)]);
       case UniOpVM.loadInsertF32x2:
-        cc.addNode(InstNode(idx == 0 ? X86InstId.kMovlps : X86InstId.kMovhps,
-            [dst, src.withSize(8)]));
+        cc.inst(idx == 0 ? X86InstId.kMovlps : X86InstId.kMovhps,
+            [dst, src.withSize(8)]);
       case UniOpVM.loadInsertF64:
-        cc.addNode(InstNode(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd,
-            [dst, src.withSize(8)]));
+        cc.inst(idx == 0 ? X86InstId.kMovlpd : X86InstId.kMovhpd,
+            [dst, src.withSize(8)]);
       default:
         throw UnimplementedError('_loadInsertX86: $op');
     }
@@ -2432,13 +2428,13 @@ mixin UniCompilerX86 on UniCompilerBase {
   /// (unicompiler_x86.cpp). Only 64-bit targets are supported.
   void _storeExtractX86(UniOpMV op, X86Mem dst, BaseReg src, int idx) {
     if (op == UniOpMV.storeExtractU32 && idx == 0) {
-      cc.addNode(InstNode(
-          hasAvx ? X86InstId.kVmovd : X86InstId.kMovd, [dst.withSize(4), src]));
+      cc.inst(
+          hasAvx ? X86InstId.kVmovd : X86InstId.kMovd, [dst.withSize(4), src]);
       return;
     }
     if (op == UniOpMV.storeExtractU64 && idx == 0) {
-      cc.addNode(InstNode(
-          hasAvx ? X86InstId.kVmovq : X86InstId.kMovq, [dst.withSize(8), src]));
+      cc.inst(
+          hasAvx ? X86InstId.kVmovq : X86InstId.kMovq, [dst.withSize(8), src]);
       return;
     }
     final (int pextr, int vpextr, int size) = switch (op) {
@@ -2447,30 +2443,29 @@ mixin UniCompilerX86 on UniCompilerBase {
       _ => (X86InstId.kPextrq, X86InstId.kVpextrq, 8),
     };
     if (hasAvx) {
-      cc.addNode(InstNode(vpextr, [dst.withSize(size), src, Imm(idx)]));
+      cc.inst(vpextr, [dst.withSize(size), src, Imm(idx)]);
       return;
     }
     if (op == UniOpMV.storeExtractU64 && idx == 1) {
-      cc.addNode(InstNode(X86InstId.kMovhps, [dst.withSize(8), src]));
+      cc.inst(X86InstId.kMovhps, [dst.withSize(8), src]);
       return;
     }
     if (hasSse41) {
-      cc.addNode(InstNode(pextr, [dst.withSize(size), src, Imm(idx)]));
+      cc.inst(pextr, [dst.withSize(size), src, Imm(idx)]);
       return;
     }
     // No SSE4.1: PEXTRW to memory and PEXTRD do not exist in SSE2.
     if (op == UniOpMV.storeExtractU16) {
       final tmp = (this as UniCompiler).newGp32('@pextrw_tmp');
-      cc.addNode(InstNode(X86InstId.kPextrw, [tmp, src, Imm(idx)]));
-      cc.addNode(
-          InstNode(X86InstId.kMov, [dst.withSize(2), (tmp as X86Gp).as16]));
+      cc.inst(X86InstId.kPextrw, [tmp, src, Imm(idx)]);
+      cc.inst(X86InstId.kMov, [dst.withSize(2), (tmp as X86Gp).as16]);
       return;
     }
     if (op == UniOpMV.storeExtractU32) {
       final tmp = _tmpVecX86();
-      cc.addNode(InstNode(X86InstId.kPshufd,
-          [tmp, src, Imm(idx | (idx << 2) | (idx << 4) | (idx << 6))]));
-      cc.addNode(InstNode(X86InstId.kMovd, [dst.withSize(4), tmp]));
+      cc.inst(X86InstId.kPshufd,
+          [tmp, src, Imm(idx | (idx << 2) | (idx << 4) | (idx << 6))]);
+      cc.inst(X86InstId.kMovd, [dst.withSize(4), tmp]);
       return;
     }
     throw UnimplementedError('_storeExtractX86: $op');
@@ -4464,8 +4459,8 @@ mixin UniCompilerX86 on UniCompilerBase {
           //   vpblendmb dst{k}, a, b    ; dst.u8[i] = k[i] ? b.u8[i] : a.u8[i]
           final kTmp = (cc as X86Compiler).newKq('@kTmp');
           _emitX86(X86InstId.kVpmovb2m, [kTmp, src3]);
-          cc.addNode(InstNode(X86InstId.kVpblendmb, [dst, src1, src2],
-              extraReg: kTmp));
+          cc.extraReg = kTmp;
+          cc.inst(X86InstId.kVpblendmb, [dst, src1, src2]);
           return;
         }
         _emitX86(info.avxInstId, [dst, src1, src2, src3]);

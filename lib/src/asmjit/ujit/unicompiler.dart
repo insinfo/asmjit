@@ -539,7 +539,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
 
   /// Emits a 2-operand GP instruction.
   void emit2(int instId, Operand dst, Operand src) {
-    cc.addNode(InstNode(instId, [dst, src]));
+    cc.inst(instId, [dst, src]);
   }
 
   /// Emits a 3-operand GP instruction (dst = src1 op src2).
@@ -548,7 +548,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
     if (src1 is X86Gp && dst.id != src1.id) {
       emitMov(dst, src1);
     }
-    cc.addNode(InstNode(instId, [dst, src2]));
+    cc.inst(instId, [dst, src2]);
   }
 
   // ============================================================================
@@ -601,12 +601,12 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
 
   /// Increment register.
   void inc(X86Gp dst) {
-    cc.addNode(InstNode(X86InstId.kInc, [dst]));
+    cc.inst(X86InstId.kInc, [dst]);
   }
 
   /// Decrement register.
   void dec(X86Gp dst) {
-    cc.addNode(InstNode(X86InstId.kDec, [dst]));
+    cc.inst(X86InstId.kDec, [dst]);
   }
 
   /// Negate register: dst = -src
@@ -614,7 +614,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
     if (src is X86Gp && dst.id != src.id) {
       emitMov(dst, src);
     }
-    cc.addNode(InstNode(X86InstId.kNeg, [dst]));
+    cc.inst(X86InstId.kNeg, [dst]);
   }
 
   /// Bitwise NOT: dst = ~src
@@ -622,7 +622,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
     if (src is X86Gp && dst.id != src.id) {
       emitMov(dst, src);
     }
-    cc.addNode(InstNode(X86InstId.kNot, [dst]));
+    cc.inst(X86InstId.kNot, [dst]);
   }
 
   /// Byte swap: dst = bswap(src)
@@ -630,7 +630,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
     if (src is X86Gp && dst.id != src.id) {
       emitMov(dst, src);
     }
-    cc.addNode(InstNode(X86InstId.kBswap, [dst]));
+    cc.inst(X86InstId.kBswap, [dst]);
   }
 
   // ============================================================================
@@ -1018,7 +1018,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
 
   /// Emit unconditional jump.
   void emitJ(Operand target) {
-    cc.addNode(InstNode(isArm64 ? A64InstId.kB : X86InstId.kJmp, [target]));
+    cc.inst(isArm64 ? A64InstId.kB : X86InstId.kJmp, [target]);
   }
 
   /// Emit conditional jump based on UniCondition.
@@ -1213,10 +1213,10 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
 
       if (isX86Family) {
         _commonTablePtr = (cc as X86Compiler).newGpPtr("common_table_ptr");
-        cc.addNode(InstNode(X86InstId.kMov, [_commonTablePtr!, Imm(addr)]));
+        cc.inst(X86InstId.kMov, [_commonTablePtr!, Imm(addr)]);
       } else if (isArm64) {
         _commonTablePtr = (cc as dynamic).newGpPtr("common_table_ptr");
-        cc.addNode(InstNode(A64InstId.kMov, [_commonTablePtr!, Imm(addr)]));
+        cc.inst(A64InstId.kMov, [_commonTablePtr!, Imm(addr)]);
       }
     } else {
       // Local table
@@ -1226,11 +1226,11 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
         _commonTablePtr = (cc as X86Compiler).newGpPtr("local_table_ptr");
         // LEA reg, [label] (RIP-relative)
         final mem = X86Mem(label: _commonTableLabel!);
-        cc.addNode(InstNode(X86InstId.kLea, [_commonTablePtr!, mem]));
+        cc.inst(X86InstId.kLea, [_commonTablePtr!, mem]);
       } else if (isArm64) {
         _commonTablePtr = (cc as dynamic).newGpPtr("local_table_ptr");
-        cc.addNode(InstNode(
-            A64InstId.kAdr, [_commonTablePtr!, LabelOp(_commonTableLabel!)]));
+        cc.inst(
+            A64InstId.kAdr, [_commonTablePtr!, LabelOp(_commonTableLabel!)]);
       }
     }
 
@@ -1263,12 +1263,12 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
 
       if (value > 0xFFFFFFFF || value < 0) {
         final tmp = (cc as X86Compiler).newGp64("kTmp");
-        cc.addNode(InstNode(X86InstId.kMov, [tmp, Imm(value)]));
-        cc.addNode(InstNode(X86InstId.kKmovq, [kReg, tmp]));
+        cc.inst(X86InstId.kMov, [tmp, Imm(value)]);
+        cc.inst(X86InstId.kKmovq, [kReg, tmp]);
       } else {
         final tmp = (cc as X86Compiler).newGp32("kTmp");
-        cc.addNode(InstNode(X86InstId.kMov, [tmp, Imm(value)]));
-        cc.addNode(InstNode(X86InstId.kKmovd, [kReg, tmp]));
+        cc.inst(X86InstId.kMov, [tmp, Imm(value)]);
+        cc.inst(X86InstId.kKmovd, [kReg, tmp]);
       }
 
       if (slot != -1) {
@@ -1424,12 +1424,12 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
         final x86 = this as UniCompilerX86;
         final isVec128 = vec is X86Xmm;
         if (hasAvx512 && !isVec128 && !isUnique) {
-          cc.addNode(InstNode(X86InstId.kVbroadcasti32x4, [vec, m]));
+          cc.inst(X86InstId.kVbroadcasti32x4, [vec, m]);
         } else if (hasAvx2 && vec is X86Ymm && !isUnique) {
-          cc.addNode(InstNode(X86InstId.kVbroadcasti128, [vec, m]));
+          cc.inst(X86InstId.kVbroadcasti128, [vec, m]);
         } else if (hasAvx512) {
           // EVEX prefix has a compressed displacement, which is smaller.
-          cc.addNode(InstNode(X86InstId.kVmovdqa32, [vec, m]));
+          cc.inst(X86InstId.kVmovdqa32, [vec, m]);
         } else {
           x86._vLoadAX86(vec, m as X86Mem);
         }
@@ -1479,7 +1479,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
       default:
         throw UnimplementedError('UniOpMI $op not implemented for X86');
     }
-    cc.addNode(InstNode(instId, [dst.withSize(size), Imm(imm)]));
+    cc.inst(instId, [dst.withSize(size), Imm(imm)]);
   }
 
   void emitRM(UniOpRM op, Operand dst, Operand src) {
@@ -1524,9 +1524,9 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
 
   void mov(Operand dst, Operand src) {
     if (isX86Family) {
-      cc.addNode(InstNode(X86InstId.kMov, [dst, src]));
+      cc.inst(X86InstId.kMov, [dst, src]);
     } else if (isArm64) {
-      cc.addNode(InstNode(A64InstId.kMov, [dst, src]));
+      cc.inst(A64InstId.kMov, [dst, src]);
     }
   }
 
