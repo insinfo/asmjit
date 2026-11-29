@@ -8,38 +8,7 @@ import 'package:asmjit/src/blend2d/core/result.dart';
 import 'package:asmjit/src/blend2d/core/rgba.dart';
 import 'package:asmjit/src/blend2d/tables/tables.dart';
 import 'package:test/test.dart';
-
-/// Test-local port of `BLRandom` (blend2d/core/random_p.h: `reset_seed()` and
-/// `next_uint32()`), used by the premultiply test like upstream.
-final class _BLRandom {
-  final List<int> data = <int>[0, 0];
-
-  _BLRandom(int seed) {
-    const int kZeroSeed = 0x1F0A2BE71D163FA0;
-    for (int i = 0; i < 2; i++) {
-      seed += 0x9E3779B97F4A7C15;
-      int x = seed;
-      x = (x ^ (x >>> 30)) * 0xBF58476D1CE4E5B9;
-      x = (x ^ (x >>> 27)) * 0x94D049BB133111EB;
-      x = x ^ (x >>> 31);
-      data[i] = x != 0 ? x : kZeroSeed;
-    }
-  }
-
-  int nextUInt64() {
-    int x = data[0];
-    int y = data[1];
-    x ^= x << 23;
-    y ^= y >>> 5;
-    x ^= x >>> 18;
-    x ^= y;
-    data[0] = y;
-    data[1] = x;
-    return x + y;
-  }
-
-  int nextUInt32() => nextUInt64() >>> 32;
-}
+import 'package:asmjit/src/blend2d/core/random.dart';
 
 int _udiv255(int x) => ((x + 0x80) * 0x101) >> 16;
 
@@ -251,7 +220,7 @@ void _testPremultiplyConversions() {
     premultipliedFmt.add(u.clone()..addFlags(BLFormatFlags.kPremultiplied));
   }
 
-  final _BLRandom r = _BLRandom(defaultSeed);
+  final BLRandom r = BLRandom(defaultSeed);
   for (int i = 0; i < n; i++) {
     src[i] = r.nextUInt32();
   }

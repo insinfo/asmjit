@@ -4,7 +4,7 @@
 //
 // The C++ structs are mutable value types; here they're mutable classes, so
 // copying needs an explicit `copy()` / `reset(other)`.
-import '../geometry/math.dart';
+import '../support/math.dart';
 
 /// Direction of a geometry used by geometric primitives and paths
 /// (`BLGeometryDirection`).

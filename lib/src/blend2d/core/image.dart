@@ -14,7 +14,7 @@ import 'dart:typed_data';
 
 import 'api.dart';
 import 'format.dart';
-import 'geometry_int.dart';
+import 'geometry.dart';
 import 'imagescale.dart';
 import 'object.dart';
 import 'pixelconverter.dart';
@@ -191,7 +191,7 @@ final class BLImage extends BLObjectCore {
 
   int get width => _impl.size.w;
   int get height => _impl.size.h;
-  BLSizeI get size => _impl.size.clone();
+  BLSizeI get size => _impl.size.copy();
   int get format => _impl.format;
   int get depth => _impl.depth;
 
@@ -497,7 +497,7 @@ BLResult blImageAssignDeep(BLObjectCore self, BLObjectCore other) {
   BLImagePrivateImpl selfImpl = ImageInternal.getImpl(self);
   final BLImagePrivateImpl otherImpl = ImageInternal.getImpl(other);
 
-  final BLSizeI size = otherImpl.size.clone();
+  final BLSizeI size = otherImpl.size.copy();
   final int format = otherImpl.format;
 
   if (format == BLFormat.kNone) return blImageReset(self);
@@ -622,7 +622,7 @@ BLResult blImageMakeMutable(BLObjectCore self, BLImageData dataOut) {
   assert(self.d.isImage);
   final BLImagePrivateImpl selfImpl = ImageInternal.getImpl(self);
 
-  final BLSizeI size = selfImpl.size.clone();
+  final BLSizeI size = selfImpl.size.copy();
   final int format = selfImpl.format;
 
   if (format != BLFormat.kNone && !ImageInternal.isImplMutable(selfImpl)) {
@@ -684,7 +684,7 @@ BLResult blImageConvert(BLObjectCore self, int format) {
   BLResult result = BLResultCode.kSuccess;
   final BLPixelConverterCore pc = BLPixelConverter();
 
-  final BLSizeI size = selfImpl.size.clone();
+  final BLSizeI size = selfImpl.size.copy();
   final BLFormatInfo di = blFormatInfo[dstFormat];
   final BLFormatInfo si = blFormatInfo[srcFormat];
 

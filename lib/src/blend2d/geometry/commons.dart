@@ -5,7 +5,7 @@
 // stroker) uses the same formulas on scalars instead - see the `*Xy`
 // variants, which take the coordinates directly.
 import '../core/geometry.dart';
-import 'math.dart';
+import '../support/math.dart';
 
 export 'sizetable.dart' show geometryTypeSizeTable, isSimpleGeometryType;
 

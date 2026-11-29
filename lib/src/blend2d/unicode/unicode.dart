@@ -13,26 +13,10 @@ library;
 
 import 'dart:typed_data';
 
+import '../core/api.dart';
 import '../core/result.dart';
 
-/// `BLTextEncoding` (blend2d/core/api.h) - a private copy until the port of
-/// the api.h enums lands in core/; it should then be replaced by it.
-abstract final class BLTextEncoding {
-  /// UTF-8 encoding.
-  static const int kUtf8 = 0;
-
-  /// UTF-16 encoding (native endian).
-  static const int kUtf16 = 1;
-
-  /// UTF-32 encoding (native endian).
-  static const int kUtf32 = 2;
-
-  /// LATIN1 encoding (one byte per character).
-  static const int kLatin1 = 3;
-
-  /// Maximum value of `BLTextEncoding`.
-  static const int kMaxValue = 3;
-}
+export '../core/api.dart' show BLTextEncoding;
 
 // bl::Unicode - Constants
 // =======================

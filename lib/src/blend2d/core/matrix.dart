@@ -7,7 +7,7 @@
 // reference data is checked against an x86_64 SSE2 build too).
 import 'dart:typed_data';
 
-import '../geometry/math.dart';
+import '../support/math.dart';
 import 'geometry.dart';
 import 'result.dart';
 

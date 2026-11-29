@@ -8,7 +8,7 @@ import 'dart:typed_data';
 
 import 'package:asmjit/src/blend2d/core/api.dart';
 import 'package:asmjit/src/blend2d/core/format.dart';
-import 'package:asmjit/src/blend2d/core/geometry_int.dart';
+import 'package:asmjit/src/blend2d/core/geometry.dart';
 import 'package:asmjit/src/blend2d/core/image.dart';
 import 'package:asmjit/src/blend2d/core/pixelconverter.dart';
 import 'package:asmjit/src/blend2d/core/result.dart';

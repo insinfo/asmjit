@@ -6,56 +6,9 @@
 
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:asmjit/src/blend2d/core/random.dart';
 
-/// A private copy of `BLRandom` (blend2d/core/random_p.h: splitmix64 seeding
-/// and xorshift128+), used to generate the test corpus.
-final class BLRandom {
-  int _d0 = 0;
-  int _d1 = 0;
-
-  BLRandom(int seed) {
-    reset(seed);
-  }
-
-  /// `reset_seed()`.
-  void reset(int seed) {
-    // The number is arbitrary, it means nothing.
-    const kZeroSeed = 0x1F0A2BE71D163FA0;
-
-    // Generate the state data by using splitmix64.
-    for (var i = 0; i < 2; i++) {
-      seed += 0x9E3779B97F4A7C15;
-      var x = seed;
-      x = (x ^ (x >>> 30)) * 0xBF58476D1CE4E5B9;
-      x = (x ^ (x >>> 27)) * 0x94D049BB133111EB;
-      x = x ^ (x >>> 31);
-      if (i == 0) {
-        _d0 = x != 0 ? x : kZeroSeed;
-      } else {
-        _d1 = x != 0 ? x : kZeroSeed;
-      }
-    }
-  }
-
-  /// `next_uint64()` (as a 64-bit two's complement Dart int).
-  int nextUint64() {
-    var x = _d0;
-    var y = _d1;
-
-    x ^= x << 23;
-    y ^= y >>> 5;
-    x ^= x >>> 18;
-    x ^= y;
-
-    _d0 = y;
-    _d1 = x;
-
-    return x + y;
-  }
-
-  /// `next_uint32()`.
-  int nextUint32() => nextUint64() >>> 32;
-}
+export 'package:asmjit/src/blend2d/core/random.dart' show BLRandom;
 
 /// FNV-1a 32-bit hash of [n] bytes of [p] at [offset].
 int fnv32(Uint8List p, [int offset = 0, int? n]) {
@@ -93,7 +46,7 @@ void appendRandomBytes(BytesBuilder out, BLRandom rnd, int n, int randomMode) {
   switch (randomMode) {
     case 0:
       while (i >= 4) {
-        final cat = rnd.nextUint32();
+        final cat = rnd.nextUInt32();
         final pos = p;
         if ((cat & 0x7) == 0x7 && pos > 16) {
           final offset = ((cat >>> 16) % (pos < 32767 ? pos : 32767)) + 1;
@@ -107,28 +60,28 @@ void appendRandomBytes(BytesBuilder out, BLRandom rnd, int n, int randomMode) {
           }
           continue;
         } else {
-          var val = rnd.nextUint32();
+          var val = rnd.nextUInt32();
           if ((cat & 0x80000000) != 0) val = (val & 0xFF) * 0x01010101;
           put(val, 4);
           p += 4;
           i -= 4;
         }
       }
-      if (i != 0) put(rnd.nextUint32(), i);
+      if (i != 0) put(rnd.nextUInt32(), i);
     case 1:
       while (i >= 8) {
-        put(rnd.nextUint64() & 0x0F0F0F0F0F0F0F0F, 8);
+        put(rnd.nextUInt64() & 0x0F0F0F0F0F0F0F0F, 8);
         p += 8;
         i -= 8;
       }
-      if (i != 0) put(rnd.nextUint64() & 0x0F0F0F0F0F0F0F0F, i);
+      if (i != 0) put(rnd.nextUInt64() & 0x0F0F0F0F0F0F0F0F, i);
     case 2:
       while (i >= 8) {
-        put((rnd.nextUint64() & 0x0101010101010101) * 0xFF, 8);
+        put((rnd.nextUInt64() & 0x0101010101010101) * 0xFF, 8);
         p += 8;
         i -= 8;
       }
-      if (i != 0) put((rnd.nextUint64() & 0x0101010101010101) * 0xFF, i);
+      if (i != 0) put((rnd.nextUInt64() & 0x0101010101010101) * 0xFF, i);
     case 3:
       break;
   }
@@ -160,7 +113,7 @@ void _gen(BytesBuilder out, String kind, int n, int seed) {
       final rnd = BLRandom(seed);
       final b = Uint8List(n);
       for (var i = 0; i < n; i += 8) {
-        final v = rnd.nextUint64();
+        final v = rnd.nextUInt64();
         for (var k = 0; k < 8 && i + k < n; k++) {
           b[i + k] = (v >>> (k * 8)) & 0xFF;
         }
@@ -177,7 +130,7 @@ void _gen(BytesBuilder out, String kind, int n, int seed) {
       final b = Uint8List(n);
       var size = 0;
       while (size < n) {
-        final v = rnd.nextUint32();
+        final v = rnd.nextUInt32();
         final w = _kWords[v % _kWords.length];
         for (var k = 0; k < w.length && size < n; k++) {
           b[size++] = w.codeUnitAt(k);
@@ -256,7 +209,7 @@ Uint8List unicodeInput(String kind, int n, int seed) {
   }
 
   while (out.length < n) {
-    final v = rnd.nextUint32();
+    final v = rnd.nextUInt32();
     final w = v >>> 8;
     if (kind == 'u8' || kind == 'u8v') {
       final t = kind == 'u8' ? v % 16 : v % 13;
@@ -307,7 +260,7 @@ Uint8List unicodeInput(String kind, int n, int seed) {
       } else if (t == 6) {
         putU32(0x110000 + w);
       } else {
-        putU32(rnd.nextUint32());
+        putU32(rnd.nextUInt32());
       }
     } else {
       out.add(w & 0xFF);

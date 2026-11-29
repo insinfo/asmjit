@@ -139,7 +139,7 @@ String? _runOps(Tokens t, List<BLPath> p) {
         final range = _range(t);
         r = a.addReversedPath(o, t.n(), range);
       case 'rr':
-        r = a.removeRange(_range(t) ?? BLRange(0, kBLSizeMax));
+        r = a.removeRange(_range(t) ?? BLRange(0, blSizeMax));
       case 'tr':
         final range = _range(t);
         r = a.translate(BLPoint(t.d(), t.d()), range);
@@ -153,7 +153,7 @@ String? _runOps(Tokens t, List<BLPath> p) {
         final idx = t.n();
         final cmd = t.n();
         r = a.setVertexAt(
-            idx, cmd == kBLSizeMax ? BLPathCmd.kPreserve : cmd, t.d(), t.d());
+            idx, cmd == blSizeMax ? BLPathCmd.kPreserve : cmd, t.d(), t.d());
       case 'ad':
         r = a.assignDeep(o);
       case 'aw':

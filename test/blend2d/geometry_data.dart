@@ -8,11 +8,12 @@
 // returns those results so the comparisons are bit-exact on every host,
 // whatever its libm rounds like; a call that wasn't recorded fails the test
 // (the port would pass a different argument than upstream).
+import 'package:asmjit/src/blend2d/core/api.dart' show BLModifyOp, blSizeMax;
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:asmjit/src/blend2d/core/path.dart';
-import 'package:asmjit/src/blend2d/geometry/math.dart';
+import 'package:asmjit/src/blend2d/support/math.dart';
 
 final ByteData _bd = ByteData(8);
 
@@ -38,8 +39,8 @@ bool sameD(double a, double b) {
   return dh(a) == dh(b);
 }
 
-/// Parses a decimal or `M` (SIZE_MAX, [kBLSizeMax] in the port).
-int pu(String s) => s == 'M' ? kBLSizeMax : int.parse(s);
+/// Parses a decimal or `M` (SIZE_MAX, [blSizeMax] in the port).
+int pu(String s) => s == 'M' ? blSizeMax : int.parse(s);
 
 /// Reads `test/data/<name>`, skipping comments and empty lines.
 List<String> readData(String name) => File('test/data/$name')

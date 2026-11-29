@@ -17,7 +17,7 @@
 import 'dart:typed_data';
 
 import '../core/result.dart';
-import 'math.dart';
+import '../support/math.dart';
 
 // Quadratic Bezier Curve Operations
 // =================================

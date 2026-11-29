@@ -20,9 +20,6 @@ export 'src/blend2d/core/matrix.dart'
         blMatrix2DMapPointDArrayPoints;
 export 'src/blend2d/core/path.dart'
     show
-        BLModifyOp,
-        BLRange,
-        kBLSizeMax,
         BLPathCmd,
         BLPathFlags,
         BLPathReverseMode,
@@ -45,7 +42,6 @@ export 'src/blend2d/core/bitarray.dart' hide bitArrayOps;
 export 'src/blend2d/core/bitset.dart' hide BitSetInternal, bitSetOps;
 export 'src/blend2d/core/compop.dart' show BLCompOp;
 export 'src/blend2d/core/format.dart' hide FormatInternal;
-export 'src/blend2d/core/geometry_int.dart';
 export 'src/blend2d/core/image.dart' hide ImageInternal;
 export 'src/blend2d/core/object.dart';
 export 'src/blend2d/core/pixelconverter.dart'
@@ -62,6 +58,7 @@ export 'src/blend2d/core/pixelconverter.dart'
         blPixelConverterInit,
         blPixelConverterInitWeak,
         blPixelConverterReset;
+export 'src/blend2d/core/random.dart' hide RandomInternal;
 export 'src/blend2d/core/result.dart';
 export 'src/blend2d/core/rgba.dart';
 export 'src/blend2d/core/runtime.dart';

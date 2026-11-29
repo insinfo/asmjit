@@ -6,7 +6,7 @@ import 'dart:typed_data';
 
 import 'package:asmjit/src/blend2d/core/result.dart';
 import 'package:asmjit/src/blend2d/geometry/bezier.dart';
-import 'package:asmjit/src/blend2d/geometry/math.dart';
+import 'package:asmjit/src/blend2d/support/math.dart';
 import 'package:test/test.dart';
 
 import 'geometry_data.dart';

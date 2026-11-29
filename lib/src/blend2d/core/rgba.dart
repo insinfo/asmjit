@@ -260,19 +260,31 @@ final class BLRgba {
 
 /// `bl_min(BLRgba32, BLRgba32)`.
 BLRgba32 blMinRgba32(BLRgba32 a, BLRgba32 b) => BLRgba32.fromComponents(
-    blMinI(a.r, b.r), blMinI(a.g, b.g), blMinI(a.b, b.b), blMinI(a.a, b.a));
+    blMinInt(a.r, b.r),
+    blMinInt(a.g, b.g),
+    blMinInt(a.b, b.b),
+    blMinInt(a.a, b.a));
 
 /// `bl_max(BLRgba32, BLRgba32)`.
 BLRgba32 blMaxRgba32(BLRgba32 a, BLRgba32 b) => BLRgba32.fromComponents(
-    blMaxI(a.r, b.r), blMaxI(a.g, b.g), blMaxI(a.b, b.b), blMaxI(a.a, b.a));
+    blMaxInt(a.r, b.r),
+    blMaxInt(a.g, b.g),
+    blMaxInt(a.b, b.b),
+    blMaxInt(a.a, b.a));
 
 /// `bl_min(BLRgba64, BLRgba64)`.
 BLRgba64 blMinRgba64(BLRgba64 a, BLRgba64 b) => BLRgba64.fromComponents(
-    blMinI(a.r, b.r), blMinI(a.g, b.g), blMinI(a.b, b.b), blMinI(a.a, b.a));
+    blMinInt(a.r, b.r),
+    blMinInt(a.g, b.g),
+    blMinInt(a.b, b.b),
+    blMinInt(a.a, b.a));
 
 /// `bl_max(BLRgba64, BLRgba64)`.
 BLRgba64 blMaxRgba64(BLRgba64 a, BLRgba64 b) => BLRgba64.fromComponents(
-    blMaxI(a.r, b.r), blMaxI(a.g, b.g), blMaxI(a.b, b.b), blMaxI(a.a, b.a));
+    blMaxInt(a.r, b.r),
+    blMaxInt(a.g, b.g),
+    blMaxInt(a.b, b.b),
+    blMaxInt(a.a, b.a));
 
 /// `bl_min(BLRgba, BLRgba)`.
 BLRgba blMinRgba(BLRgba a, BLRgba b) =>

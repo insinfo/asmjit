@@ -16,74 +16,12 @@
 import 'dart:typed_data';
 
 import '../geometry/bezier.dart';
-import '../geometry/math.dart';
+import '../support/math.dart';
+import 'api.dart';
 import 'geometry.dart';
 import 'matrix.dart';
 import 'pathstroke.dart';
 import 'result.dart';
-
-// api.h types used by BLPath
-// ==========================
-//
-// NOTE: `BLModifyOp` and `BLRange` are declared in blend2d/core/api.h; they
-// live here until api.h is ported.
-
-/// Modification operation applied to Blend2D containers (`BLModifyOp`).
-abstract final class BLModifyOp {
-  /// Assign operation, which reserves space only to fit the requested input.
-  static const int kAssignFit = 0;
-
-  /// Assign operation, which takes into consideration successive appends.
-  static const int kAssignGrow = 1;
-
-  /// Append operation, which reserves space only to fit the current and
-  /// appended content.
-  static const int kAppendFit = 2;
-
-  /// Append operation, which takes into consideration successive appends.
-  static const int kAppendGrow = 3;
-
-  /// Maximum value of `BLModifyOp`.
-  static const int kMaxValue = 3;
-
-  /// `bl_modify_op_is_append()`.
-  static bool isAppend(int op) => op >= kAppendFit;
-
-  /// `bl_modify_op_does_grow()`.
-  static bool doesGrow(int op) => (op & 1) != 0;
-}
-
-/// Stands for `SIZE_MAX` (`BLRange::everything()`, "no index"): the largest
-/// integer that is exact on every Dart platform.
-const int kBLSizeMax = 9007199254740991;
-
-/// Provides start and end indexes. It has the same semantics as Slices in
-/// other programming languages (`BLRange`).
-final class BLRange {
-  int start;
-  int end;
-
-  BLRange([this.start = 0, this.end = 0]);
-
-  /// `BLRange::everything()`.
-  factory BLRange.everything() => BLRange(0, kBLSizeMax);
-
-  void reset([int startValue = 0, int endValue = 0]) {
-    start = startValue;
-    end = endValue;
-  }
-
-  bool equals(BLRange other) => start == other.start && end == other.end;
-
-  @override
-  bool operator ==(Object other) => other is BLRange && equals(other);
-
-  @override
-  int get hashCode => Object.hash(start, end);
-
-  @override
-  String toString() => 'BLRange($start, $end)';
-}
 
 // Path Enums
 // ==========
@@ -3020,13 +2958,13 @@ BLResult blPathGetLastVertex(BLPath self, BLPoint vtxOut) {
 }
 
 /// `bl_path_get_closest_vertex()`: `indexOut[0]` receives the index
-/// ([kBLSizeMax] if none) and `distanceOut[0]` the distance.
+/// ([blSizeMax] if none) and `distanceOut[0]` the distance.
 BLResult blPathGetClosestVertex(BLPath self, BLPoint p, double maxDistance,
     List<int> indexOut, List<double> distanceOut) {
   final selfImpl = self._impl;
   final size = selfImpl.size;
 
-  indexOut[0] = kBLSizeMax;
+  indexOut[0] = blSizeMax;
   distanceOut[0] = double.nan;
 
   if (size == 0) return BLResultCode.kErrorNoMatchingVertex;
@@ -3034,7 +2972,7 @@ BLResult blPathGetClosestVertex(BLPath self, BLPoint p, double maxDistance,
   final cmdData = selfImpl.commandData;
   final vtxData = selfImpl.vertexData;
 
-  var bestIndex = kBLSizeMax;
+  var bestIndex = blSizeMax;
   var bestDistance = double.infinity;
   var bestDistanceSq = double.infinity;
 
@@ -3076,7 +3014,7 @@ BLResult blPathGetClosestVertex(BLPath self, BLPoint p, double maxDistance,
     }
   }
 
-  if (bestIndex == kBLSizeMax) {
+  if (bestIndex == blSizeMax) {
     bestDistance = double.nan;
   } else {
     bestDistance = blSqrt(bestDistanceSq);

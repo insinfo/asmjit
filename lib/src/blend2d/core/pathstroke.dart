@@ -13,7 +13,8 @@
 import 'dart:typed_data';
 
 import '../geometry/bezier.dart';
-import '../geometry/math.dart';
+import '../support/math.dart';
+import 'api.dart';
 import 'path.dart';
 import 'result.dart';
 

@@ -4,41 +4,10 @@ import 'package:asmjit/src/blend2d/core/bitset.dart';
 import 'package:asmjit/src/blend2d/core/result.dart';
 import 'package:asmjit/src/blend2d/support/intops.dart';
 import 'package:test/test.dart';
+import 'package:asmjit/src/blend2d/core/random.dart';
 
 const int kSuccess = BLResultCode.kSuccess;
 const ops = bitSetOps;
-
-/// `BLRandom` (blend2d/core/random_p.h: splitmix64 seeding + xorshift128+),
-/// reimplemented here so that the randomized cases are identical.
-final class _Random {
-  final List<int> data = <int>[0, 0];
-
-  _Random(int seed) {
-    const int kZeroSeed = 0x1F0A2BE71D163FA0;
-    for (int i = 0; i < 2; i++) {
-      seed += 0x9E3779B97F4A7C15;
-      int x = seed;
-      x = (x ^ (x >>> 30)) * 0xBF58476D1CE4E5B9;
-      x = (x ^ (x >>> 27)) * 0x94D049BB133111EB;
-      x = x ^ (x >>> 31);
-      data[i] = x != 0 ? x : kZeroSeed;
-    }
-  }
-
-  int nextUInt64() {
-    int x = data[0];
-    int y = data[1];
-    x ^= x << 23;
-    y ^= y >>> 5;
-    x ^= x >>> 18;
-    x ^= y;
-    data[0] = y;
-    data[1] = x;
-    return x + y;
-  }
-
-  int nextUInt32() => nextUInt64() >>> 32;
-}
 
 void testBits(BLBitSet bitSet, int wordIndex, List<int> wordData) {
   for (int i = 0; i < wordData.length; i++) {
@@ -578,7 +547,7 @@ void main() {
 
   test('dynamic BitSet add_words() - large BitSet', () {
     final BLBitSet set = BLBitSet();
-    final _Random rnd = _Random(0x1234);
+    final BLRandom rnd = BLRandom(0x1234);
 
     const int kIterationCount = 1000;
     const int kWordCount = 33;
@@ -601,7 +570,7 @@ void main() {
 
   test('dynamic BitSet add_words() - consecutive', () {
     final BLBitSet set = BLBitSet();
-    final _Random rnd = _Random(0x1234);
+    final BLRandom rnd = BLRandom(0x1234);
 
     const int kIterationCount = 1000;
     const int kWordCount = 33;

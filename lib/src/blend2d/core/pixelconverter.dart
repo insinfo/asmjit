@@ -56,7 +56,7 @@ import 'dart:typed_data';
 
 import 'api.dart';
 import 'format.dart';
-import 'geometry_int.dart';
+import 'geometry.dart';
 import 'result.dart';
 import '../tables/tables.dart';
 
@@ -109,7 +109,7 @@ final class BLPixelConverterOptions {
       : origin = origin ?? BLPointI();
 
   BLPixelConverterOptions clone() =>
-      BLPixelConverterOptions(origin: origin.clone(), gap: gap);
+      BLPixelConverterOptions(origin: origin.copy(), gap: gap);
 }
 
 /// `bl_pixel_converter_default_options`.

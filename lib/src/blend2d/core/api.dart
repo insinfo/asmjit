@@ -72,6 +72,12 @@ abstract final class BLModifyOp {
   static const int kAppendGrow = 3;
 
   static const int kMaxValue = 3;
+
+  /// `bl_modify_op_is_append()` (see also [blModifyOpIsAppend]).
+  static bool isAppend(int op) => op >= kAppendFit;
+
+  /// `bl_modify_op_does_grow()` (see also [blModifyOpDoesGrow]).
+  static bool doesGrow(int op) => (op & 1) != 0;
 }
 
 /// `BLBooleanOp`.
@@ -128,9 +134,10 @@ abstract final class BLTextEncoding {
   static const int kMaxValue = 3;
 }
 
-/// `SIZE_MAX` of the port's size model (see [blTargetArchBits]): sizes are
-/// non-negative Dart ints, so `SIZE_MAX` is represented by the largest one.
-const int blSizeMax = 0x7FFFFFFFFFFFFFFF;
+/// Stands for `SIZE_MAX` (`BLRange::everything()`, "no index", "null
+/// terminated"): the largest integer that is exact on every Dart platform
+/// (2^53 - 1). Sizes and indexes never get near it.
+const int blSizeMax = 9007199254740991;
 
 /// `BLRange` - `[start, end)` range used by indexed containers.
 final class BLRange {

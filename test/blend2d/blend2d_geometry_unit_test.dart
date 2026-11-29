@@ -9,7 +9,7 @@ import 'package:asmjit/blend2d.dart';
 import 'package:asmjit/src/blend2d/core/path.dart'
     show kBLPathPrivateImplSize, capacityFromImplSize, implSizeFromCapacity;
 import 'package:asmjit/src/blend2d/geometry/commons.dart' as geom;
-import 'package:asmjit/src/blend2d/geometry/math.dart';
+import 'package:asmjit/src/blend2d/support/math.dart';
 import 'package:asmjit/src/blend2d/geometry/tolerance.dart';
 import 'package:test/test.dart';
 

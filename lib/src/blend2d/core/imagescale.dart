@@ -14,7 +14,7 @@ import 'dart:typed_data';
 
 import '../support/math.dart';
 import 'format.dart';
-import 'geometry_int.dart';
+import 'geometry.dart';
 import 'result.dart';
 import 'api.dart';
 
