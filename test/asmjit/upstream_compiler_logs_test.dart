@@ -8,6 +8,11 @@
 // an assembler with a StringLogger (FormatFlags.none) and compared line by
 // line.
 //
+// With `ra-<config>` the compilers have the diagnostic options of
+// upstream's test runner (`kRAAnnotate | kRADebugAll`) and log to the same
+// logger: the register allocator's debug output (CFG, liveness, bin
+// packing, unreachable code) and the annotated listing are compared.
+//
 // A few UniCompiler functions (tool/upstream_compiler/ujit_logs.cpp, built as
 // `create_func_vvv()` of asmjit_test_unicompiler.cpp builds them) are
 // compared the same way (`ujit-<config>`).
@@ -167,21 +172,34 @@ final _errorLine = RegExp(r'^ERROR \d+: (\w+)$', multiLine: true);
 String _expected(String log) =>
     log.replaceAllMapped(_errorLine, (m) => 'ERROR ${m[1]!.toLowerCase()}');
 
-/// The port's final assembly of [c] for [env].
-String compileCase(UpstreamCompilerCase c, Environment env) {
+/// The port's final assembly of [c] for [env]; with [raDebug] the
+/// compiler logs the register allocator's debug output and annotations
+/// first (`DiagnosticOptions.kRAAnnotate | kRADebugAll`).
+String compileCase(UpstreamCompilerCase c, Environment env,
+    {bool raDebug = false}) {
   final logger = StringLogger();
   final code = CodeHolder(env: env)..setLogger(logger);
+  void setUp(BaseCompiler cc) {
+    if (!raDebug) return;
+    cc
+      ..setLogger(logger)
+      ..diagnosticOptions |=
+          DiagnosticOptions.kRAAnnotate | DiagnosticOptions.kRADebugAll;
+  }
+
   final fns =
       env.is32Bit ? DummyCaseFunctions(base: 0x7E5A0000) : DummyCaseFunctions();
   String? error;
   try {
     if (env.arch == Arch.aarch64) {
       final cc = A64Compiler(env: code.env, labelManager: code.labelManager);
+      setUp(cc);
       c.compile(cc, fns);
       cc.finalize();
       cc.serializeToAssembler(A64Assembler(code));
     } else {
       final cc = X86Compiler(env: code.env, labelManager: code.labelManager);
+      setUp(cc);
       c.compile(cc, fns);
       cc.finalize();
       cc.serializeToAssembler(X86Assembler(code));
@@ -217,6 +235,21 @@ void main() {
           key,
           () => compileCase(
               compilerCaseNamed(cases, key), _environments[config]!),
+          _expected(value)
+        ),
+    ];
+  }
+  for (final config in raLogConfigs) {
+    final logs = parseCompilerLogs(
+        File('test/data/asmjit_compiler_$config.txt').readAsStringSync());
+    final base = config.substring(3);
+    final cases = base.startsWith('a64') ? a64CompilerCases : x86CompilerCases;
+    configs[config] = [
+      for (final MapEntry(:key, :value) in logs.entries)
+        (
+          key,
+          () => compileCase(compilerCaseNamed(cases, key), _environments[base]!,
+              raDebug: true),
           _expected(value)
         ),
     ];

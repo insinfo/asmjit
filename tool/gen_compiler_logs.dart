@@ -23,7 +23,11 @@ void main(List<String> args) {
   }
   String read(String name) =>
       File('${args[0]}/$name').readAsStringSync().replaceAll('\r\n', '\n');
-  for (final config in [...compilerLogConfigs, ...ujitLogConfigs]) {
+  for (final config in [
+    ...compilerLogConfigs,
+    ...raLogConfigs,
+    ...ujitLogConfigs,
+  ]) {
     var text = read('compiler_$config.txt');
     if (config.startsWith('x86-')) {
       text = _replaceAddresses(text, read('compiler_$config.base2.txt'));

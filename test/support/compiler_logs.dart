@@ -12,6 +12,12 @@ const compilerLogConfigs = [
   'a64-apple',
 ];
 
+/// The configurations of tool/upstream_compiler/compiler_logs.cpp run with
+/// `ra-debug` (`ra-<config>`): the register allocator's debug output and
+/// annotations (`DiagnosticOptions::kRAAnnotate | kRADebugAll`, as
+/// upstream's test runner).
+const raLogConfigs = ['ra-x64-sysv', 'ra-a64-linux'];
+
 /// The configurations of tool/upstream_compiler/ujit_logs.cpp (UniCompiler
 /// functions; x86-64 SysV and AArch64 Apple).
 const ujitLogConfigs = ['ujit-x64-sse2', 'ujit-x64-avx2', 'ujit-a64'];
@@ -46,11 +52,18 @@ Map<String, String> parseCompilerLogs(String text) {
 final _bigInt = RegExp(r'\b(0x[0-9A-Fa-f]+|[0-9]+)\b');
 
 /// Replaces the absolute addresses of host functions (every integer of at
-/// least 2^32, decimal or hexadecimal) by `<addr>`.
-String normalizeCompilerLog(String log) => log.replaceAllMapped(_bigInt, (m) {
+/// least 2^32, decimal or hexadecimal) by `<addr>`. The padding of a line
+/// with an address depends on the length of the address (the annotations
+/// of `DiagnosticOptions.kRAAnnotate` and the inline comments are aligned),
+/// so the runs of spaces of such a line become a single space.
+String normalizeCompilerLog(String log) => log
+    .replaceAllMapped(_bigInt, (m) {
       final s = m[1]!;
       final v = s.startsWith('0x')
           ? BigInt.parse(s.substring(2), radix: 16)
           : BigInt.parse(s);
       return v >= BigInt.from(0x100000000) ? '<addr>' : s;
-    });
+    })
+    .split('\n')
+    .map((l) => l.contains('<addr>') ? l.replaceAll(RegExp(' {2,}'), ' ') : l)
+    .join('\n');

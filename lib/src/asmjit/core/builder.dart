@@ -10,6 +10,7 @@ import 'emitter_utils.dart';
 import 'error.dart';
 import 'globals.dart';
 import 'labels.dart';
+import 'logger.dart';
 import 'operand.dart';
 export 'globals.dart' show AlignMode;
 export 'operand.dart';
@@ -620,6 +621,16 @@ class BaseBuilder {
     }
     return Label(_labelCounter++);
   }
+
+  /// The logger (`_logger`), used by the passes (the register allocator
+  /// logs its debug output there, see `DiagnosticOptions.kRADebugAll`).
+  /// Upstream's builder uses the logger of the CodeHolder it is attached
+  /// to; the port's builders are not attached to a CodeHolder, so it is set
+  /// with [setLogger] (usually to the logger of the CodeHolder).
+  Logger? logger;
+
+  /// Sets the logger (`set_logger()`).
+  void setLogger(Logger? logger) => this.logger = logger;
 
   /// Diagnostic options (`DiagnosticOptions`); with
   /// `DiagnosticOptions.kValidateIntermediate` every instruction is

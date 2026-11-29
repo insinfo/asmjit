@@ -13,7 +13,9 @@ import 'emit_helper.dart';
 import 'error.dart';
 import 'func.dart';
 import 'globals.dart';
+import 'formatter.dart';
 import 'labels.dart';
+import 'logger.dart';
 import 'raassignment.dart';
 import 'racfgblock.dart';
 import 'radefs.dart';
@@ -180,6 +182,29 @@ abstract class BaseRAPass extends CompilerPass {
   /// Some StackArgs have to be assigned to StackSlots.
   int numStackArgsToStackSlots = 0;
 
+  /// Maximum name-size computed from all WorkRegs
+  /// (`_max_work_reg_name_size`).
+  int maxWorkRegNameSize = 0;
+
+  /// Logger, disabled if null (`_logger`).
+  Logger? logger;
+
+  /// Format options, copied from Logger, or zeroed if there is no logger
+  /// (`_format_options`).
+  FormatOptions formatOptions = FormatOptions();
+
+  /// Diagnostic options, copied from the compiler, or zeroed if there is no
+  /// logger (`_diagnostic_options`).
+  int diagnosticOptions = 0;
+
+  /// Returns [logger] if the given diagnostic [option] is set (`logger_if()`).
+  Logger? loggerIf(int option) =>
+      (diagnosticOptions & option) != 0 ? logger : null;
+
+  /// Tests whether the given diagnostic [option] is enabled
+  /// (`has_diagnostic_option()`).
+  bool hasDiagnosticOption(int option) => (diagnosticOptions & option) != 0;
+
   /// The emit helper of the architecture (`_emit_helper_ptr`), emitting
   /// into the compiler at its cursor.
   BaseEmitHelper get emitHelper;
@@ -227,6 +252,7 @@ abstract class BaseRAPass extends CompilerPass {
     var err = AsmJitError.ok;
     FuncNode? func = node as FuncNode;
 
+    _prepareLogging(cc.logger);
     do {
       // Try to find a second function in the code in order to know whether
       // this function is last.
@@ -246,8 +272,33 @@ abstract class BaseRAPass extends CompilerPass {
 
       func = nextFunc;
     } while (func != null);
+    _cleanupLogging();
 
     return err;
+  }
+
+  /// `RAPass_prepare_logging()`.
+  void _prepareLogging(Logger? logger) {
+    final diag = cc.diagnosticOptions;
+
+    this.logger = logger;
+
+    if (logger != null) {
+      formatOptions = logger.options;
+      diagnosticOptions = diag;
+    } else {
+      formatOptions = FormatOptions();
+      diagnosticOptions = diag &
+          ~(DiagnosticOptions.kRADebugCFG |
+              DiagnosticOptions.kRADebugUnreachable);
+    }
+  }
+
+  /// `RAPass_cleanup_logging()`.
+  void _cleanupLogging() {
+    logger = null;
+    formatOptions = FormatOptions();
+    diagnosticOptions = DiagnosticOptions.kNone;
   }
 
   /// `run_on_function()`.
@@ -347,6 +398,7 @@ abstract class BaseRAPass extends CompilerPass {
     stackAllocator.reset();
     argsAssignment.reset(null);
     numStackArgsToStackSlots = 0;
+    maxWorkRegNameSize = 0;
   }
 
   /// `on_perform_all_steps()`.
@@ -359,6 +411,10 @@ abstract class BaseRAPass extends CompilerPass {
     _check(buildRegIds());
     _check(buildLiveness());
     _check(assignArgIndexToWorkRegs());
+
+    if (hasDiagnosticOption(DiagnosticOptions.kRAAnnotate)) {
+      _check(annotateCode());
+    }
 
     _check(runGlobalAllocator());
     _check(runLocalAllocator());
@@ -614,6 +670,9 @@ abstract class BaseRAPass extends CompilerPass {
 
   /// `build_cfg_views()`: constructs the post order view.
   AsmJitError buildCfgViews() {
+    final logger = loggerIf(DiagnosticOptions.kRADebugCFG);
+    logger?.log('[build_cfg_views]\n');
+
     final count = blockCount;
     if (count == 0) return AsmJitError.ok;
 
@@ -653,6 +712,21 @@ abstract class BaseRAPass extends CompilerPass {
       curIndex = stackIndexes.removeLast();
     }
 
+    if (logger != null) {
+      final sb = StringBuffer();
+      for (final block in blocks) {
+        sb.clear();
+        if (block.successors.isNotEmpty) {
+          sb.write('  #${block.blockId} -> {');
+          dumpBlockIds(sb, block.successors);
+          sb.write('}\n');
+        } else {
+          sb.write('  #${block.blockId} -> {Exit}\n');
+        }
+        logger.log('$sb');
+      }
+    }
+
     return AsmJitError.ok;
   }
 
@@ -674,14 +748,20 @@ abstract class BaseRAPass extends CompilerPass {
   /// `build_cfg_dominators()`: based on "A Simple, Fast Dominance
   /// Algorithm".
   AsmJitError buildCfgDominators() {
+    final logger = loggerIf(DiagnosticOptions.kRADebugCFG);
+    logger?.log('[build_cfg_dominators]\n');
+
     if (blocks.isEmpty) return AsmJitError.ok;
 
     final entryBlock = this.entryBlock;
     entryBlock.idom = entryBlock;
 
     var changed = true;
+    var iterCount = 0;
+
     while (changed) {
       changed = false;
+      iterCount++;
 
       for (final block in pov.reversed) {
         if (identical(block, entryBlock)) continue;
@@ -695,12 +775,14 @@ abstract class BaseRAPass extends CompilerPass {
         }
 
         if (!identical(block.idom, idom)) {
+          logger?.log('  idom of #${block.blockId} -> #${idom!.blockId}\n');
           block.idom = idom;
           changed = true;
         }
       }
     }
 
+    logger?.log('  done ($iterCount iterations)\n');
     return AsmJitError.ok;
   }
 
@@ -772,9 +854,16 @@ abstract class BaseRAPass extends CompilerPass {
     // All reachable -> nothing to do.
     if (numAllBlocks == numReachableBlocks) return AsmJitError.ok;
 
+    final logger = loggerIf(DiagnosticOptions.kRADebugUnreachable);
+    logger?.log('[remove_unreachable_code - detected '
+        '${numAllBlocks - numReachableBlocks} of $numAllBlocks unreachable '
+        'blocks]\n');
+
     for (final block in blocks) {
       if (block.isReachable) continue;
 
+      logger
+          ?.log('  removing code from unreachable block {${block.blockId}}\n');
       final first = block.first!;
       final last = block.last!;
 
@@ -785,6 +874,11 @@ abstract class BaseRAPass extends CompilerPass {
       while (!identical(node, afterLast)) {
         final next = node!.next;
         if (node.isCode || node.isRemovable) {
+          if (logger != null) {
+            final sb = StringBuffer();
+            Formatter.formatNode(sb, formatOptions, cc, node);
+            logger.log('    $sb\n');
+          }
           cc.removeNode(node);
         }
         node = next;
@@ -864,6 +958,9 @@ abstract class BaseRAPass extends CompilerPass {
       workReg.regByteMask = _lsbMask64(virtReg.virtSize);
     }
     workRegsByGroup.add(workReg);
+
+    final nameSize = virtReg.name?.length ?? 0;
+    if (nameSize > maxWorkRegNameSize) maxWorkRegNameSize = nameSize;
 
     totalWorkRegCount++;
     return workReg;
@@ -1120,6 +1217,7 @@ abstract class BaseRAPass extends CompilerPass {
     // to the queue, which post-order-index is greater than the
     // post-order-index of the block being processed. This makes the next
     // pass much faster to converge.
+    var numVisits = 0;
     if (multiWorkRegCountAsBitWords > 0) {
       final queue = <RABlock>[];
 
@@ -1135,6 +1233,8 @@ abstract class BaseRAPass extends CompilerPass {
       // uses a work queue where nodes that change are pushed to propagate
       // the changes to all predecessor nodes.
       while (queue.isNotEmpty) {
+        numVisits++;
+
         final block = queue.removeLast();
         block.clearFlags(RABlockFlags.kIsEnqueued);
 
@@ -1149,16 +1249,26 @@ abstract class BaseRAPass extends CompilerPass {
       }
     }
 
+    _numVisits = numVisits;
     return AsmJitError.ok;
   }
 
+  /// `num_visits_out` of `BaseRAPass_calculateInOutKill()`.
+  int _numVisits = 0;
+
   /// `build_liveness()`.
   AsmJitError buildLiveness() {
+    final logger = loggerIf(DiagnosticOptions.kRADebugLiveness);
+    logger?.log('[build_liveness]\n');
+
     final numAllBlocks = blockCount;
     final numWorkRegs = workRegCount;
     final multiWorkRegCount = this.multiWorkRegCount;
 
-    if (numWorkRegs == 0) return AsmJitError.ok;
+    if (numWorkRegs == 0) {
+      logger?.log('  done (no virtual registers)\n');
+      return AsmJitError.ok;
+    }
 
     // Number of USEs, OUTs of each RAWorkReg and instructions of each
     // RABlock.
@@ -1171,6 +1281,19 @@ abstract class BaseRAPass extends CompilerPass {
     var err =
         _calculateInOutKill(nUsesPerWorkReg, nOutsPerWorkReg, nInstsPerBlock);
     if (err != AsmJitError.ok) return err;
+
+    if (logger != null) {
+      logger.log('  LiveIn/Out Done ($_numVisits visits)\n');
+      final sb = StringBuffer();
+      for (var i = 0; i < numAllBlocks; i++) {
+        final block = blocks[i];
+        sb
+          ..clear()
+          ..write('  {#${block.blockId}}\n');
+        dumpBlockLiveness(sb, block);
+        logger.log('$sb');
+      }
+    }
 
     // Assign block and instruction positions, build LiveCount and LiveSpans
     // ---------------------------------------------------------------------
@@ -1310,6 +1433,12 @@ abstract class BaseRAPass extends CompilerPass {
           f32(freq + f32(workReg.virtReg.weight.toDouble() * f32(0.01)));
     }
 
+    if (logger != null) {
+      final sb = StringBuffer();
+      dumpLiveSpans(sb);
+      logger.log('$sb');
+    }
+
     err = AsmJitError.ok;
     return err;
   }
@@ -1388,6 +1517,16 @@ abstract class BaseRAPass extends CompilerPass {
   /// `bin_pack()`.
   AsmJitError binPack(RegGroup group) {
     if (workRegCountOf(group) == 0) return AsmJitError.ok;
+
+    final logger = loggerIf(DiagnosticOptions.kRADebugAssignment);
+    if (logger != null) {
+      final available = this.availableRegs[group];
+      logger.log('[bin_pack] Available=${_popcnt(available)} '
+          '(0x${available.toRadixString(16).toUpperCase().padLeft(8, '0')}) '
+          'Count=${workRegCountOf(group)} RegGroup=${group.value}\n');
+    }
+
+    final physCount = physRegCount.get(group);
 
     final consecutiveRegs = <_RAConsecutiveReg>[];
     final tmpSpans = RALiveSpans();
@@ -1574,14 +1713,265 @@ abstract class BaseRAPass extends CompilerPass {
       numWorkRegs = dstIndex;
     }
 
-    if (workRegs.isNotEmpty) {
+    if (logger != null) {
+      for (var physId = 0; physId < physCount; physId++) {
+        final live = globalLiveSpans[physId];
+        if (live.isEmpty) continue;
+
+        final sb = StringBuffer();
+        _dumpSpans(sb, physId, live);
+        logger.log('$sb');
+      }
+    }
+
+    if (workRegs.isEmpty) {
+      logger?.log('  completed.\n');
+    } else {
       strategy[group.index].setType(RAStrategyType.kComplex);
       for (final workReg in workRegs) {
         workReg.markStackPreferred();
       }
+
+      if (logger != null) {
+        final count = workRegs.length;
+        final sb = StringBuffer()..write('  Unassigned ($count): ');
+        for (var i = 0; i < numWorkRegs; i++) {
+          final workReg = workRegs[i];
+          if (i != 0) sb.write(', ');
+          Formatter.formatVirtRegName(sb, workReg.virtReg);
+        }
+        sb.write('\n');
+        logger.log('$sb');
+      }
     }
 
     return AsmJitError.ok;
+  }
+
+  /// `RAPass_dump_spans()`.
+  static void _dumpSpans(StringBuffer sb, int index, RALiveSpans liveSpans) {
+    sb.write('  ${index.toString().padLeft(2, '0')}: ');
+
+    for (var i = 0; i < liveSpans.size; i++) {
+      final liveSpan = liveSpans.data[i];
+      if (i != 0) sb.write(', ');
+      sb.write('[${liveSpan.a}:${liveSpan.b}]');
+    }
+
+    sb.write('\n');
+  }
+
+  static int _popcnt(int v) {
+    var n = 0;
+    for (var x = v & 0xFFFFFFFF; x != 0; x &= x - 1) {
+      n++;
+    }
+    return n;
+  }
+
+  // Logging
+  // -------
+
+  /// `RAPass_formatLiveness()`.
+  static void _formatLiveness(StringBuffer sb, RAInst raInst) {
+    final tiedCount = raInst.tiedCountTotal;
+
+    for (var i = 0; i < tiedCount; i++) {
+      final tiedReg = raInst.tiedAt(i);
+
+      if (i != 0) sb.write(' ');
+
+      Formatter.formatVirtRegName(sb, tiedReg.workReg.virtReg);
+      sb.write('{');
+      sb.write(tiedReg.isReadWrite
+          ? 'X'
+          : tiedReg.isRead
+              ? 'R'
+              : tiedReg.isWrite
+                  ? 'W'
+                  : '?');
+
+      if (tiedReg.isLeadConsecutive) {
+        sb.write('|Lead[${tiedReg.consecutiveData + 1}]');
+      }
+
+      if (tiedReg.hasUseId) {
+        sb.write('|Use=${tiedReg.useId}');
+      } else if (tiedReg.isUse) {
+        sb.write('|Use');
+      }
+
+      if (tiedReg.isUseConsecutive && !tiedReg.isLeadConsecutive) {
+        sb.write('+${tiedReg.consecutiveData}');
+      }
+
+      if (tiedReg.hasOutId) {
+        sb.write('|Out=${tiedReg.outId}');
+      } else if (tiedReg.isOut) {
+        sb.write('|Out');
+      }
+
+      if (tiedReg.isOutConsecutive && !tiedReg.isLeadConsecutive) {
+        sb.write('+${tiedReg.consecutiveData}');
+      }
+
+      if (tiedReg.isFirst) sb.write('|First');
+      if (tiedReg.isLast) sb.write('|Last');
+      if (tiedReg.isKill) sb.write('|Kill');
+
+      sb.write('}');
+    }
+  }
+
+  /// `annotate_code()`: replaces the inline comment of every node of the
+  /// blocks by the node formatted before the allocation (with the liveness
+  /// of the tied registers with `DiagnosticOptions.kRADebugLiveness`).
+  AsmJitError annotateCode() {
+    final sb = StringBuffer();
+
+    for (final block in blocks) {
+      var node = block.first;
+      if (node == null) continue;
+
+      final last = block.last;
+      for (;;) {
+        sb.clear();
+        Formatter.formatNode(sb, formatOptions, cc, node!);
+
+        if (hasDiagnosticOption(DiagnosticOptions.kRADebugLiveness) &&
+            node.isInst &&
+            node.passData is RAInst) {
+          final raInst = node.passData as RAInst;
+          if (raInst.tiedCountTotal > 0) {
+            if (sb.length < 40) sb.write(' ' * (40 - sb.length));
+            sb.write(' | ');
+            _formatLiveness(sb, raInst);
+          }
+        }
+
+        node.comment = '$sb';
+        if (identical(node, last)) break;
+        node = node.next;
+      }
+    }
+
+    return AsmJitError.ok;
+  }
+
+  /// The comment the `emit_move()`, `emit_swap()`, `emit_load()` and
+  /// `emit_save()` of the architectures give the instructions they emit
+  /// with `DiagnosticOptions.kRAAnnotate` (`<MOVE> name`...), or null.
+  String? raComment(String prefix, RAWorkReg workReg, [RAWorkReg? other]) {
+    if (!hasDiagnosticOption(DiagnosticOptions.kRAAnnotate)) return null;
+    final sb = StringBuffer();
+    Formatter.formatVirtRegNameWithPrefix(sb, prefix, workReg.virtReg);
+    if (other != null) {
+      Formatter.formatVirtRegNameWithPrefix(sb, ', ', other.virtReg);
+    }
+    return '$sb';
+  }
+
+  /// `dump_block_ids()`.
+  void dumpBlockIds(StringBuffer sb, List<RABlock> blocks) {
+    for (var i = 0; i < blocks.length; i++) {
+      final block = blocks[i];
+      sb.write(i == 0 ? '#${block.blockId}' : ', #${block.blockId}');
+    }
+  }
+
+  /// `dump_block_liveness()`.
+  void dumpBlockLiveness(StringBuffer sb, RABlock block) {
+    for (var liveType = 0; liveType < RABlock.kLiveCount; liveType++) {
+      final infoName = liveType == RABlock.kLiveIn
+          ? 'IN  '
+          : liveType == RABlock.kLiveOut
+              ? 'OUT '
+              : 'KILL';
+
+      final bits = RABits.setBits(block.liveBits(liveType)).toList();
+      if (bits.isNotEmpty) {
+        var first = true;
+
+        sb.write('    $infoName [');
+        for (final workId in bits) {
+          final workReg = workRegs[workId];
+          if (!first) sb.write(', ');
+
+          Formatter.formatVirtRegName(sb, workReg.virtReg);
+          first = false;
+        }
+        sb.write(']\n');
+      }
+    }
+  }
+
+  /// `%0.5f` of C's printf: [v] (not negative) rounded to 5 decimals with
+  /// the exact binary value, ties to even (`toStringAsFixed()` rounds the
+  /// ties of 0.015625 up).
+  static String _formatFixed5(double v) {
+    final bytes = ByteData(8)..setFloat64(0, v);
+    final bits = bytes.getUint64(0);
+    final exp = (bits >> 52) & 0x7FF;
+    var mant = BigInt.from(bits & 0xFFFFFFFFFFFFF);
+    var e = exp - 1075;
+    if (exp == 0) {
+      e = -1074;
+    } else {
+      mant += BigInt.one << 52;
+    }
+    var scaled = mant * BigInt.from(100000);
+    BigInt q;
+    if (e >= 0) {
+      q = scaled << e;
+    } else {
+      final denom = BigInt.one << -e;
+      q = scaled ~/ denom;
+      final r2 = (scaled - q * denom) * BigInt.two;
+      if (r2 > denom || (r2 == denom && q.isOdd)) q += BigInt.one;
+    }
+    final digits = q.toString().padLeft(6, '0');
+    return '${digits.substring(0, digits.length - 5)}.'
+        '${digits.substring(digits.length - 5)}';
+  }
+
+  /// `dump_live_spans()`.
+  void dumpLiveSpans(StringBuffer sb) {
+    final maxSize = maxWorkRegNameSize;
+
+    for (final workReg in workRegs) {
+      final stats = workReg.liveStats;
+
+      sb.write('  ');
+      final oldSize = sb.length;
+
+      Formatter.formatVirtRegName(sb, workReg.virtReg);
+      if (sb.length < oldSize + maxSize) {
+        sb.write(' ' * (oldSize + maxSize - sb.length));
+      }
+
+      sb.write(' {ra_id=${'${workReg.workId}'.padRight(5)} '
+          'virt_id=${'${workReg.virtId}'.padRight(5)} '
+          'width=${'${stats.width}'.padRight(5)} '
+          'freq=${_formatFixed5(stats.freq)} '
+          'priority=${_formatFixed5(stats.priority)} ');
+
+      if (workReg.isWithinSingleBasicBlock) {
+        sb.write('bb=#${'${workReg.singleBasicBlockId}'.padRight(4)}');
+      } else {
+        sb.write('bb=<...>');
+      }
+
+      sb.write('}: ');
+
+      final liveSpans = workReg.liveSpans;
+      for (var x = 0; x < liveSpans.size; x++) {
+        final liveSpan = liveSpans.data[x];
+        if (x != 0) sb.write(', ');
+        sb.write('[${liveSpan.a}:${liveSpan.b}]');
+      }
+
+      sb.write('\n');
+    }
   }
 
   // Allocation - Local

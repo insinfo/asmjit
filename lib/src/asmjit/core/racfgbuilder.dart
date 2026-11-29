@@ -3,8 +3,10 @@
 
 import 'compiler.dart';
 import 'error.dart';
+import 'formatter.dart';
 import 'globals.dart';
 import 'inst_api.dart';
+import 'logger.dart';
 import 'rapass.dart';
 
 /// `RACFGBuilderT<This>`: the architecture provides [onInstruction],
@@ -29,8 +31,22 @@ abstract class RACFGBuilderT {
 
   // Only used by logging, it's fine to be here to prevent more #ifdefs...
   bool _hasCode = false;
+  RABlock? _lastLoggedBlock;
 
-  RACFGBuilderT(this.pass) : cc = pass.cc;
+  Logger? _logger;
+  FormatOptions _formatOptions = FormatOptions();
+
+  RACFGBuilderT(this.pass) : cc = pass.cc {
+    _logger = pass.hasDiagnosticOption(DiagnosticOptions.kRADebugCFG)
+        ? pass.logger
+        : null;
+    if (_logger != null) {
+      _formatOptions = _logger!.options;
+    }
+  }
+
+  static const int kRootIndentation = 2;
+  static const int kCodeIndentation = 4;
 
   FuncNode get funcNode => _funcNode!;
 
@@ -45,8 +61,12 @@ abstract class RACFGBuilderT {
 
   /// `run()`.
   AsmJitError run() {
+    log('[build_cfg_nodes]\n');
     var err = prepare();
     if (err != AsmJitError.ok) return err;
+
+    logNode(_funcNode!, kRootIndentation);
+    logBlock(curBlock!, kRootIndentation);
 
     final entryBlock = curBlock;
     BaseNode? node = _funcNode!.next;
@@ -124,6 +144,7 @@ abstract class RACFGBuilderT {
         }
 
         final inst = node as InstNode;
+        logNode(inst, kCodeIndentation);
 
         ib.reset(curBlock!.blockId);
         var cf = onInstruction(inst, ib);
@@ -251,6 +272,7 @@ abstract class RACFGBuilderT {
               err = pass.addBlock(consecutiveBlock);
               if (err != AsmJitError.ok) return err;
 
+              logBlock(curBlock!, kRootIndentation);
               continue;
             }
           }
@@ -343,6 +365,11 @@ abstract class RACFGBuilderT {
           }
         }
 
+        if (curBlock != null && !identical(curBlock, _lastLoggedBlock)) {
+          logBlock(curBlock!, kRootIndentation);
+        }
+        logNode(node, kRootIndentation);
+
         // Unlikely: Assume that the exit label is reached only once per
         // function.
         if ((node as LabelNode).labelId == _exitLabelId) {
@@ -356,6 +383,8 @@ abstract class RACFGBuilderT {
       } else {
         // Other Nodes | Function Exit
         // ---------------------------
+        logNode(node, kCodeIndentation);
+
         if (node.nodeType == NodeType.sentinel) {
           if (identical(node, _funcNode!.endNode)) {
             // Make sure we didn't flow here if this is the end of the
@@ -422,7 +451,40 @@ abstract class RACFGBuilderT {
     return pass.addBlock(curBlock!);
   }
 
-  void removeNode(BaseNode node) => cc.removeNode(node);
+  void removeNode(BaseNode node) {
+    logNode(node, kRootIndentation, '<Removed>');
+    cc.removeNode(node);
+  }
+
+  // Logging
+  // -------
+
+  void log(String s) => _logger?.log(s);
+
+  void logBlock(RABlock block, [int indentation = 0]) {
+    if (_logger != null) _logBlock(block, indentation);
+  }
+
+  void logNode(BaseNode node, [int indentation = 0, String? action]) {
+    if (_logger != null) _logNode(node, indentation, action);
+  }
+
+  void _logBlock(RABlock block, int indentation) {
+    _logger!.log('${' ' * indentation}{#${block.blockId}}\n');
+    _lastLoggedBlock = block;
+  }
+
+  void _logNode(BaseNode node, int indentation, String? action) {
+    final sb = StringBuffer(' ' * indentation);
+    if (action != null) {
+      sb
+        ..write(action)
+        ..write(' ');
+    }
+    Formatter.formatNode(sb, _formatOptions, cc, node);
+    sb.write('\n');
+    _logger!.log('$sb');
+  }
 
   /// `handle_block_with_unknown_jump()`.
   AsmJitError handleBlockWithUnknownJump(RABlock block) {

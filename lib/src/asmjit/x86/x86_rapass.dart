@@ -1590,7 +1590,8 @@ class X86RAPass extends BaseRAPass {
   AsmJitError emitMove(RAWorkReg workReg, int dstPhysId, int srcPhysId) {
     final dst = RegOperand(workReg.type, dstPhysId);
     final src = RegOperand(workReg.type, srcPhysId);
-    return emitHelperX86.emitRegMove(dst, src, workReg.typeId);
+    return emitHelperX86.emitRegMove(
+        dst, src, workReg.typeId, raComment('<MOVE> ', workReg));
   }
 
   @override
@@ -1602,6 +1603,8 @@ class X86RAPass extends BaseRAPass {
         TypeId.int64.value;
     final type = is64Bit ? RegType.gp64 : RegType.gp32;
 
+    final comment = raComment('<SWAP> ', aReg, bReg);
+    if (comment != null) cc.setInlineComment(comment);
     cc.inst(
         X86InstId.kXchg, [x86RegOf(type, aPhysId), x86RegOf(type, bPhysId)]);
     return AsmJitError.ok;
@@ -1611,14 +1614,16 @@ class X86RAPass extends BaseRAPass {
   AsmJitError emitLoad(RAWorkReg workReg, int dstPhysId) {
     final dstReg = RegOperand(workReg.type, dstPhysId);
     final srcMem = _regHomeOf(workReg);
-    return emitHelperX86.emitRegMove(dstReg, srcMem, workReg.typeId);
+    return emitHelperX86.emitRegMove(
+        dstReg, srcMem, workReg.typeId, raComment('<LOAD> ', workReg));
   }
 
   @override
   AsmJitError emitSave(RAWorkReg workReg, int srcPhysId) {
     final dstMem = _regHomeOf(workReg);
     final srcReg = RegOperand(workReg.type, srcPhysId);
-    return emitHelperX86.emitRegMove(dstMem, srcReg, workReg.typeId);
+    return emitHelperX86.emitRegMove(
+        dstMem, srcReg, workReg.typeId, raComment('<SAVE> ', workReg));
   }
 
   @override

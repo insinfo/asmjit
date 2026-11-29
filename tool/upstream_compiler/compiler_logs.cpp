@@ -3,7 +3,13 @@
 // asmjit_test_compiler_a64.cpp: A64Test_*), i.e. what the Assembler logs when
 // the Compiler serializes the functions after register allocation.
 //
-//   compiler_logs x86-linux|x86-win|x64-sysv|x64-win|a64-linux|a64-apple
+//   compiler_logs x86-linux|x86-win|x64-sysv|x64-win|a64-linux|a64-apple [ra-debug]
+//
+// With `ra-debug` the compiler has the diagnostic options upstream's test
+// runner (asmjit_test_compiler.cpp) sets, kRAAnnotate | kRADebugAll: the log
+// starts with the register allocator's debug output (CFG, liveness,
+// assignment, unreachable code) and the instructions carry the annotations
+// of BaseRAPass::annotate_code().
 //
 // x86-linux and x86-win are the 32-bit configurations (X86TestCase uses
 // Arch::kX86 on a 32-bit x86 host, with the host environment). They need a
@@ -178,11 +184,12 @@ static void add_x86_tests(TestApp& app, bool x86_32, bool win) {
 
 int main(int argc, char* argv[]) {
   if (argc < 2) {
-    fprintf(stderr, "usage: compiler_logs x86-linux|x86-win|x64-sysv|x64-win|a64-linux|a64-apple\n");
+    fprintf(stderr, "usage: compiler_logs x86-linux|x86-win|x64-sysv|x64-win|a64-linux|a64-apple [ra-debug]\n");
     return 1;
   }
 
   const char* config = argv[1];
+  bool ra_debug = argc >= 3 && strcmp(argv[2], "ra-debug") == 0;
   Environment env;
   CpuFeatures features;
   bool x86 = true;
@@ -244,6 +251,9 @@ int main(int argc, char* argv[]) {
       cc = std::make_unique<x86::Compiler>(&code);
     else
       cc = std::make_unique<a64::Compiler>(&code);
+
+    if (ra_debug)
+      cc->add_diagnostic_options(DiagnosticOptions::kRAAnnotate | DiagnosticOptions::kRADebugAll);
 
     test->compile(*cc);
     Error err = error_handler._err;

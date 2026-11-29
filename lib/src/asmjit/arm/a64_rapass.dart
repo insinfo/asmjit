@@ -862,7 +862,8 @@ class A64RAPass extends BaseRAPass {
   AsmJitError emitMove(RAWorkReg workReg, int dstPhysId, int srcPhysId) {
     final dst = RegOperand(workReg.type, dstPhysId);
     final src = RegOperand(workReg.type, srcPhysId);
-    return emitHelperA64.emitRegMove(dst, src, workReg.typeId);
+    return emitHelperA64.emitRegMove(
+        dst, src, workReg.typeId, raComment('<MOVE> ', workReg));
   }
 
   @override
@@ -874,14 +875,16 @@ class A64RAPass extends BaseRAPass {
   AsmJitError emitLoad(RAWorkReg workReg, int dstPhysId) {
     final dstReg = RegOperand(workReg.type, dstPhysId);
     final srcMem = _regHomeOf(workReg);
-    return emitHelperA64.emitRegMove(dstReg, srcMem, workReg.typeId);
+    return emitHelperA64.emitRegMove(
+        dstReg, srcMem, workReg.typeId, raComment('<LOAD> ', workReg));
   }
 
   @override
   AsmJitError emitSave(RAWorkReg workReg, int srcPhysId) {
     final dstMem = _regHomeOf(workReg);
     final srcReg = RegOperand(workReg.type, srcPhysId);
-    return emitHelperA64.emitRegMove(dstMem, srcReg, workReg.typeId);
+    return emitHelperA64.emitRegMove(
+        dstMem, srcReg, workReg.typeId, raComment('<SAVE> ', workReg));
   }
 
   @override

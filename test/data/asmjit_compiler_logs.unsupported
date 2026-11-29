@@ -1,2 +1,2 @@
 # Upstream compiler test cases whose final assembly the port does not reproduce yet
-# (see test/asmjit/upstream_compiler_logs_test.dart). Identical: x86-linux: 144/144, x86-win: 144/144, x64-sysv: 145/145, x64-win: 145/145, a64-linux: 104/104, a64-apple: 104/104, ujit-x64-sse2: 12/12, ujit-x64-avx2: 12/12, ujit-a64: 12/12.
+# (see test/asmjit/upstream_compiler_logs_test.dart). Identical: x86-linux: 144/144, x86-win: 144/144, x64-sysv: 145/145, x64-win: 145/145, a64-linux: 104/104, a64-apple: 104/104, ra-x64-sysv: 145/145, ra-a64-linux: 104/104, ujit-x64-sse2: 12/12, ujit-x64-avx2: 12/12, ujit-a64: 12/12.

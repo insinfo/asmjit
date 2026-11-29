@@ -42,6 +42,10 @@ arch -x86_64 "$OUT/compiler_logs-x86_64" x64-win > "$OUT/compiler_x64-win.txt"
 arch -arm64 "$OUT/compiler_logs-arm64" a64-linux > "$OUT/compiler_a64-linux.txt"
 arch -arm64 "$OUT/compiler_logs-arm64" a64-apple > "$OUT/compiler_a64-apple.txt"
 
+# The register allocator's debug output and annotations.
+arch -x86_64 "$OUT/compiler_logs-x86_64" x64-sysv ra-debug > "$OUT/compiler_ra-x64-sysv.txt"
+arch -arm64 "$OUT/compiler_logs-arm64" a64-linux ra-debug > "$OUT/compiler_ra-a64-linux.txt"
+
 # UniCompiler is built for the host architecture of the library only.
 arch -x86_64 "$OUT/ujit_logs-x86_64" x64-sse2 > "$OUT/compiler_ujit-x64-sse2.txt"
 arch -x86_64 "$OUT/ujit_logs-x86_64" x64-avx2 > "$OUT/compiler_ujit-x64-avx2.txt"
