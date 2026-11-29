@@ -2626,9 +2626,17 @@ mixin UniCompilerX86 on UniCompilerBase {
     _emitX86(X86InstId.kPor, [dst, msk]);
   }
 
-  /// `avx_mov()`.
-  void _avxMovX86(BaseReg dst, Operand src) => _emitX86(
-      src is BaseReg ? X86InstId.kVmovdqa : X86InstId.kVmovdqu, [dst, src]);
+  /// `avx_mov()`: `vmovdqa32`/`vmovdqu32` at 512 bits (VEX `vmovdqa` has no
+  /// ZMM form).
+  void _avxMovX86(BaseReg dst, Operand src) {
+    final int instId;
+    if (dst is X86Zmm) {
+      instId = src is BaseMem ? X86InstId.kVmovdqu32 : X86InstId.kVmovdqa32;
+    } else {
+      instId = src is BaseMem ? X86InstId.kVmovdqu : X86InstId.kVmovdqa;
+    }
+    _emitX86(instId, [dst, src]);
+  }
 
   /// `avx_zero()`.
   void _avxZeroX86(BaseReg dst) {
