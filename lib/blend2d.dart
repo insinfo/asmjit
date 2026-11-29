@@ -2,4 +2,41 @@
 /// (referencias/blend2d-master) to Dart. See doc/roteiro_blend2d.md.
 library;
 
+export 'src/blend2d/core/geometry.dart';
+export 'src/blend2d/core/matrix.dart'
+    show
+        BLMatrix2D,
+        BLTransformType,
+        BLTransformOp,
+        blMatrix2DSetIdentity,
+        blMatrix2DSetTranslation,
+        blMatrix2DSetScaling,
+        blMatrix2DSetSkewing,
+        blMatrix2DSetRotation,
+        blMatrix2DGetType,
+        blMatrix2DApplyOp,
+        blMatrix2DInvert,
+        blMatrix2DMapPointDArray,
+        blMatrix2DMapPointDArrayPoints;
+export 'src/blend2d/core/path.dart'
+    show
+        BLModifyOp,
+        BLRange,
+        kBLSizeMax,
+        BLPathCmd,
+        BLPathFlags,
+        BLPathReverseMode,
+        BLStrokeJoin,
+        BLStrokeCapPosition,
+        BLStrokeCap,
+        BLStrokeTransformOrder,
+        BLFlattenMode,
+        BLOffsetMode,
+        BLApproximationOptions,
+        blDefaultApproximationOptions,
+        BLStrokeOptions,
+        BLPathView,
+        BLPathStrokeSinkFunc,
+        BLPath,
+        blPathStrokeToSink;
 export 'src/blend2d/core/result.dart';
