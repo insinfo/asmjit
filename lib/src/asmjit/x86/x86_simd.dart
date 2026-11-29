@@ -384,6 +384,40 @@ class X86Tmm extends BaseReg {
   int get hashCode => Object.hash(X86Tmm, id);
 }
 
+/// Instruction pointer register (`x86::Rip`, `RegType::kPC`): the base of
+/// a RIP-relative memory operand (`ptr(rip, disp)`).
+class X86Rip extends BaseReg {
+  @override
+  final int id;
+
+  const X86Rip([this.id = 0]);
+
+  @override
+  RegType get type => RegType.pc;
+
+  @override
+  int get size => 8;
+
+  @override
+  RegGroup get group => RegGroup.extra;
+
+  @override
+  BaseReg toPhys(int physId) => X86Rip(physId);
+
+  @override
+  String toString() => 'rip';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is X86Rip && other.id == id;
+
+  @override
+  int get hashCode => Object.hash(X86Rip, id);
+}
+
+/// `x86::rip`.
+const rip = X86Rip();
+
 // =============================================================================
 // Predefined XMM registers (SSE/AVX 128-bit)
 // =============================================================================

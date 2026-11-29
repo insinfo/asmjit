@@ -15,6 +15,7 @@ export 'src/asmjit/core/code_writer.dart';
 export 'src/asmjit/core/fixup.dart';
 export 'src/asmjit/core/labels.dart';
 export 'src/asmjit/core/operand.dart';
+export 'src/asmjit/core/reg_type.dart';
 export 'src/asmjit/core/const_pool.dart';
 export 'src/asmjit/core/formatter.dart'
     hide appendUint, appendInt, appendHex, padEnd;

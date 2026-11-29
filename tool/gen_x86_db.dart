@@ -497,6 +497,32 @@ class X86DbGenerator {
     buffer.writeln('};');
     buffer.writeln('');
 
+    // Alias names (the `aliases` of the `aliases` section of isa_x86.json):
+    // upstream generates `kIdCmovnae = kIdCmovb`... and the alias name
+    // tables of `InstInternal::string_to_inst_id()` from them (only for the
+    // instructions it defines, which the lookup checks).
+    final byName = {for (final inst in byId) inst.name: inst.id};
+    buffer.writeln('/// Instruction id of every alias name (the `aliases` of '
+        'the `aliases` of');
+    buffer.writeln('/// isa_x86.json), as upstream '
+        '`InstInternal::string_to_inst_id()` finds them.');
+    buffer.writeln('const kX86InstAliasNames = <String, int>{');
+    final aliasNames = <String, int>{};
+    for (final MapEntry(:key, :value) in aliases.entries) {
+      final id = byName[key];
+      if (id == null) continue;
+      for (final a
+          in (value as Map<String, dynamic>)['aliases'] as List<dynamic>? ??
+              const []) {
+        aliasNames[a as String] = id;
+      }
+    }
+    for (final name in aliasNames.keys.toList()..sort()) {
+      buffer.writeln("  '$name': ${aliasNames[name]},");
+    }
+    buffer.writeln('};');
+    buffer.writeln('');
+
     // Generate lookup by name
     buffer.writeln('/// Lookup instruction by name.');
     buffer.writeln('X86InstInfo? x86InstByName(String name) {');

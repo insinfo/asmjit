@@ -19,7 +19,7 @@ import '../core/code_holder.dart';
 import '../core/fixup.dart';
 import '../core/emitter.dart' show EncodingOptions;
 import '../core/labels.dart';
-import '../core/operand.dart' show BaseReg, Imm, LabelOp;
+import '../core/operand.dart' show BaseReg, Imm, LabelOp, NoneOperand;
 import 'x86.dart';
 import 'x86_inst_db.g.dart';
 import 'x86_opcode.dart';
@@ -199,7 +199,7 @@ final class _Op {
 
   factory _Op.of(Object? o) {
     switch (o) {
-      case null:
+      case null || NoneOperand():
         return none;
       case int():
         return _Op._(opType: _kOpImm, imm: o);

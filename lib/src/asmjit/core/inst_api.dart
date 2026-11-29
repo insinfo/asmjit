@@ -220,6 +220,22 @@ class CpuFeatureSet {
 /// e.g. `X86EmitOptions`) and the [extraReg] (the AVX-512 `{k}` selector or
 /// the REP counter).
 abstract final class InstAPI {
+  /// `BaseInst::kIdNone`: no instruction. Upstream reserves the id 0 for
+  /// it; the ids of the port's databases start at 0, so it is -1 here.
+  static const int kIdNone = -1;
+
+  /// `InstAPI::string_to_inst_id()`: the id of the instruction named [s] in
+  /// the database of [arch], or [kIdNone].
+  ///
+  /// Only x86 is supported: the port's AArch64 database merges upstream
+  /// instructions (`asr|asrv`), so its ids are not upstream's.
+  static int stringToInstId(Arch arch, String s) {
+    if (arch == Arch.x86 || arch == Arch.x64) {
+      return x86StringToInstId(s);
+    }
+    return kIdNone;
+  }
+
   /// `InstAPI::validate()`.
   static AsmJitError validate(Arch arch, int instId, List<Object?> operands,
       {int options = 0, BaseReg? extraReg, int validationFlags = 0}) {

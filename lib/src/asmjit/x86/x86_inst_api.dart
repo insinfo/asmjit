@@ -147,6 +147,28 @@ bool x86IsDefinedId(int instId) =>
     instId < kX86InstApiData.length &&
     (kX86InstApiData[instId] >> 32) & 1 != 0;
 
+/// Ids of the instructions upstream defines, by name (the name index of
+/// `InstDB::_inst_name_index_table`).
+final Map<String, int> _x86InstIdsByName = {
+  for (final inst in kX86InstDb)
+    if (x86IsDefinedId(inst.id)) inst.name: inst.id
+};
+
+/// `x86::InstInternal::string_to_inst_id()`: the id of the instruction named
+/// [s] (lowercase, as upstream stores the names), or of the instruction an
+/// alias name stands for (`kIdSal` = `kIdShl`...), or [InstAPI.kIdNone].
+int x86StringToInstId(String s) {
+  if (s.isEmpty) return InstAPI.kIdNone;
+
+  final instId = _x86InstIdsByName[s];
+  if (instId != null) return instId;
+
+  final aliasId = kX86InstAliasNames[s];
+  if (aliasId != null && x86IsDefinedId(aliasId)) return aliasId;
+
+  return InstAPI.kIdNone;
+}
+
 /// `CommonInfo::inst_signatures()` of [instId]: the first index and count.
 (int, int) x86InstSignatures(int instId) {
   final d = kX86InstApiData[instId];
