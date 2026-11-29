@@ -446,18 +446,29 @@ abstract final class ArrayInternal {
       BLArrayCore self, int arrayType, int size, int implSize) {
     final BLObjectInfo info = BLObjectInfo.fromTypeWithMarker(arrayType);
     final BLArrayImpl impl = BLArrayImpl();
+    final int itemSize = itemSizeTable[arrayType];
+    final int capacity = capacityFromImplSize(implSize, itemSize);
+
+    // The storage is allocated first: upstream's `bl_object_alloc_impl()`
+    // returns BL_ERROR_OUT_OF_MEMORY when malloc() fails, while a Dart
+    // allocation that can't be satisfied throws (e.g. a corrupted image
+    // header asking for gigabytes on a 32-bit host).
+    try {
+      if (isArrayTypeObjectBased(arrayType)) {
+        impl.objects = List<BLObjectDetail?>.filled(capacity, null);
+      } else {
+        impl.data = Uint8List(capacity * itemSize);
+        impl.bd = impl.data.buffer.asByteData();
+      }
+    } on OutOfMemoryError {
+      return blMakeError(BLResultCode.kErrorOutOfMemory);
+    }
+
     final BLResult r = blObjectAllocImpl(self, info.bits, impl, implSize);
     if (r != BLResultCode.kSuccess) return r;
 
-    final int itemSize = itemSizeTable[arrayType];
-    impl.capacity = capacityFromImplSize(implSize, itemSize);
+    impl.capacity = capacity;
     impl.size = size;
-    if (isArrayTypeObjectBased(arrayType)) {
-      impl.objects = List<BLObjectDetail?>.filled(impl.capacity, null);
-    } else {
-      impl.data = Uint8List(impl.capacity * itemSize);
-      impl.bd = impl.data.buffer.asByteData();
-    }
     return BLResultCode.kSuccess;
   }
 

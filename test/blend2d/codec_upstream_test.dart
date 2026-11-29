@@ -5,6 +5,7 @@
 // encoders must produce byte-identical files, decoders the same result
 // codes, image info and pixels (also for truncated and corrupted data).
 
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -246,7 +247,18 @@ void main() {
           size = data.length;
         }
       }
-      expect(_decodeCase(cn, name, data, size), line);
+      final String actual = _decodeCase(cn, name, data, size);
+      // A corrupted header can ask for more memory than a 32-bit host can
+      // give: the data comes from a 64-bit upstream build, where the
+      // allocation succeeded; on a 32-bit host upstream (and the port)
+      // returns BL_ERROR_OUT_OF_MEMORY instead.
+      if (actual != line &&
+          sizeOf<IntPtr>() == 4 &&
+          actual.split(' ')[13] == '${BLResultCode.kErrorOutOfMemory}') {
+        n++;
+        continue;
+      }
+      expect(actual, line);
       n++;
     }
     expect(n, greaterThan(1000));
