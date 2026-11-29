@@ -15,6 +15,19 @@ mantenha este roteiro atualizado
 FOCO em PERFORMACE micro otimização é importante otimizar o maximo possivel
 ---
 
+## 🔄 Recomeço do port (2026-11-29)
+
+O port anterior (`pipeline_reference.dart`, `pipeline_compiler.dart`...) foi removido (`lib/src/blend2d` estava vazio); as seções "Status de Testes / Crash" e "Status Atual" abaixo descrevem esse port antigo e ficam só como histórico.
+
+Novo método, o mesmo usado no asmjit (ver `doc/roteiro_novo.md`): **port fiel, linha a linha**, nomes do upstream, e validação contra o Blend2D C++ compilado (cmake, estático, Release) — programas C++ em `tool/upstream_blend2d*/` gravam os resultados do upstream em `test/data/blend2d_*.txt`, e os testes em `test/blend2d/` exigem igualdade exata. O JIT do pipeline usará o UJIT do port do asmjit (já fiel ao upstream).
+
+- Esqueleto: `lib/blend2d.dart` + `lib/src/blend2d/core/result.dart` (`BLResultCode`, 85 códigos do `api.h`).
+- Primeira leva (em andamento, subagentes em paralelo, cada um dono de uma pasta):
+  1. **Núcleo**: `support/`, tipos e enums do `api.h`, modelo de objetos, `BLArray`, `BLString`, `BLVar`, `BLBitArray`/`BLBitSet`, `BLRgba*`, `BLFormat`/`BLFormatInfo`, `BLImage`, `BLPixelConverter`, `compopinfo`, `BLRuntime`; script `tool/upstream_blend2d/build.sh` para todos.
+  2. **Geometria**: `geometry/` (bezier, tolerance, sizetable), tipos de `geometry.h`, `BLMatrix2D`, `BLPath`, stroker (`pathstroke`).
+  3. **Compressão e Unicode**: adler32/crc32, deflate (decoder e encoder byte a byte igual ao upstream), `unicode/`.
+- Próximas levas: codecs (BMP/QOI/PNG/JPEG), rasterizador analítico e `raster/`, pipeline de referência (Dart puro), pipeline JIT (UJIT), gradientes/patterns, `BLContext`, OpenType/fontes, threading.
+
 ## 🧪 Status de Testes / Crash
 
 **Data**: 27 Dezembro 2025  
