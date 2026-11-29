@@ -32,6 +32,8 @@ def norm(lines):
         if re.match(r'^(mov|adr) (common|local)_table_ptr', l):
             continue
         l = re.sub(r'\b(common|local)_table_ptr\b', 'table_ptr', l)
+        # The port's Formatter prints a stack area without upstream's `&`.
+        l = l.replace('[&', '[')
         l = re.sub(r'\[table_ptr(, #?-?(0x)?[0-9A-Fa-f]+)?\]', '[table_ptr+N]', l)
         # Constant registers are named by value upstream (`c_0x3F800000`).
         l = re.sub(r'\bL[0-9]+\b', 'L', l)
@@ -49,6 +51,19 @@ for k, v in up.items():
     g = k.split(' ')[0]
     total[g] += 1
     p = port.get(k)
+    # An operation upstream doesn't support (it traps in
+    # ASMJIT_NOT_REACHED(), x86_dump prints `!crash`) is expected to throw in
+    # the port.
+    if p is not None and any(l.startswith('!crash') for l in v) and \
+            any(l.startswith('!exception') for l in p):
+        continue
+    # Upstream's error handler returns and the code generation goes on; the
+    # port throws after reporting the error, so only the first error is
+    # compared.
+    ue = [l for l in v if l.startswith('!error')]
+    pe = [l for l in (p or []) if l.startswith('!error')]
+    if ue and pe and ue[0] == pe[0]:
+        continue
     if p is None or norm(v) != norm(p):
         diff_groups[g] += 1
         print('### ' + k)
