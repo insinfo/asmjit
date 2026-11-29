@@ -22,6 +22,7 @@ import 'dart:typed_data';
 import '../core/geometry.dart';
 import '../core/result.dart';
 import '../support/bitops.dart';
+import '../support/intops.dart';
 import 'analyticrasterizer.dart';
 import 'edgebuilder.dart';
 import 'edgestorage.dart';
@@ -421,7 +422,8 @@ final class AnalyticMaskFill {
   static const int _kPixelsPerOneBit = 4;
   static const int _kPixelsPerBitWord = _kPixelsPerOneBit * 64;
 
-  /// Bit operations (`PrivateBitWordOps`).
+  /// Bit operations (`PrivateBitWordOps`, used through the specialized
+  /// helpers at the end of this file).
   static const ParametrizedBitOps bitOps = ParametrizedBitOps.privateBitWordOps;
 
   /// Destination A8 pixels.
@@ -445,6 +447,20 @@ final class AnalyticMaskFill {
     return (a * globalAlpha) >> 8;
   }
 
+  /// [calcMask] of `cov` kept as a signed 32-bit value and the fill rule
+  /// mask as a signed value (`-1` for non-zero): `(sar & mask) - 256` of
+  /// upstream's `uint32_t` arithmetic is the same number as the signed one
+  /// as `|cov >> 9| < 2^23` (no wrap-around).
+  @pragma('vm:prefer-inline')
+  static int _calcMaskSigned(int cov, int fillRuleMask, int globalAlpha) {
+    const c = A8Info.kScale;
+    final m = ((cov >> (A8Info.kShift + 1)) & fillRuleMask) - c;
+    var a = m < 0 ? -m : m;
+    if (a > c) a = c;
+
+    return (a * globalAlpha) >> 8;
+  }
+
   /// `fill_func(ctx_data, fill_data, fetch_data)`.
   void fillFunc(FillDataAnalytic fillData) {
     var y = fillData.box.y0;
@@ -462,7 +478,8 @@ final class AnalyticMaskFill {
     final cellStride = fillData.cellStride >> 2;
 
     final globalAlpha = fillData.alpha;
-    final fillRuleMask = fillData.fillRuleMask;
+    // Signed (see [_calcMaskSigned]).
+    final fillRuleMask = fillData.fillRuleMask.toSigned(32);
 
     y = fillData.box.y1 - y;
 
@@ -524,9 +541,9 @@ final class AnalyticMaskFill {
       // the passed BitWord followed by matching the bit that ends this
       // match. This would essentially produce the first [x0, x1) span that
       // has to be composited as 'VMask' loop.
-      x0 = bitOps.countZerosFromStart(bitWord);
+      x0 = _countZerosFromStart(bitWord);
       bits[bitPtr - 1] = 0;
-      bitWordTmp = bitOps.shiftToEnd(-1, x0);
+      bitWordTmp = _shiftToEnd(-1, x0);
       x0 = x0 * _kPixelsPerOneBit + xOff;
 
       // Load the given cells to `m0` and clear the BitWord and all cells it
@@ -596,11 +613,11 @@ final class AnalyticMaskFill {
 
         if (scan == kMatch) {
           // L_BitScan_Match:
-          i = bitOps.countZerosFromStart(bitWord);
+          i = _countZerosFromStart(bitWord);
         }
 
         // L_BitScan_End:
-        bitWordTmp = bitOps.shiftToEnd(-1, i);
+        bitWordTmp = _shiftToEnd(-1, i);
         i *= _kPixelsPerOneBit;
         bitWord ^= bitWordTmp;
         i += xOff;
@@ -619,10 +636,10 @@ final class AnalyticMaskFill {
 
         for (;;) {
           // VLoop_CalcMsk:
-          cov = (cov + cells[cellPtr]) & 0xFFFFFFFF;
+          cov = (cov + cells[cellPtr]).toSigned(32);
           cells[cellPtr] = 0;
 
-          msk = calcMask(cov, fillRuleMask, globalAlpha);
+          msk = _calcMaskSigned(cov, fillRuleMask, globalAlpha);
           if (i == 0) break;
 
           i--;
@@ -658,8 +675,8 @@ final class AnalyticMaskFill {
         }
         if (done) break; // goto L_Scanline_Done1;
 
-        i = bitOps.countZerosFromStart(bitWord);
-        bitWord ^= bitOps.shiftToEnd(-1, i);
+        i = _countZerosFromStart(bitWord);
+        bitWord ^= _shiftToEnd(-1, i);
         bits[bitPtr - 1] = 0;
 
         i = i * _kPixelsPerOneBit + xOff - x0;
@@ -672,8 +689,9 @@ final class AnalyticMaskFill {
           dstPtr += i;
         } else {
           // comp_op.compositeCSpan(dst_ptr, i, msk).
-          dst.fillRange(dstPtr, dstPtr + i, msk);
-          dstPtr += i;
+          for (final e = dstPtr + i; dstPtr < e; dstPtr++) {
+            dst[dstPtr] = msk;
+          }
         }
 
         scan = bitWord != 0 ? kMatch : kNext;
@@ -685,3 +703,17 @@ final class AnalyticMaskFill {
     }
   }
 }
+
+// `PrivateBitWordOps` primitives specialized for its bit order
+// (`ParametrizedBitOps.privateBitWordOps`: LSB first, 64-bit words) - the
+// generic `ParametrizedBitOps` dispatches on the order and word size at run
+// time, which costs too much in the rasterization loops.
+
+@pragma('vm:prefer-inline')
+int _shiftToEnd(int x, int n) {
+  assert(ParametrizedBitOps.privateBitWordOps.isLSB);
+  return x << n;
+}
+
+@pragma('vm:prefer-inline')
+int _countZerosFromStart(int x) => IntOps.ctz64(x);

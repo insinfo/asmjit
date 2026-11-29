@@ -188,7 +188,8 @@ final class AnalyticRasterizer extends AnalyticState {
   /// `sizeof(BLBitWord)`.
   static const int kBitWordSize = 8;
 
-  /// Bit operations that the rasterizer uses (`PrivateBitWordOps`).
+  /// Bit operations that the rasterizer uses (`PrivateBitWordOps`, used
+  /// through the specialized helpers at the end of this file).
   static const ParametrizedBitOps bitOps = ParametrizedBitOps.privateBitWordOps;
 
   /// BitWords and Cells, initialized by `init()`, never modified.
@@ -579,7 +580,7 @@ final class AnalyticRasterizer extends AnalyticState {
       _updateMaxX(options, ex0);
 
       final bitIndex = ex0 >>> 2; // / BL_PIPE_PIXELS_PER_ONE_BIT
-      final bitMask = bitOps.indexAsMask(bitIndex & 63);
+      final bitMask = _indexAsMask(bitIndex & 63);
 
       bitPtr += bitIndex >>> 6;
       cellPtr += ex0;
@@ -1286,10 +1287,10 @@ final class AnalyticRasterizer extends AnalyticState {
   @pragma('vm:prefer-inline')
   static void _bitSet(int options, Uint64List bits, int bitPtr, int x) {
     if ((options & kOptionEasyBitStride) != 0) {
-      bits[bitPtr] |= bitOps.indexAsMask(x);
+      bits[bitPtr] |= _indexAsMask(x);
     } else {
       // BitOps::bit_array_set_bit(bit_ptr, x).
-      bits[bitPtr + (x >>> 6)] |= bitOps.indexAsMask(x & 63);
+      bits[bitPtr + (x >>> 6)] |= _indexAsMask(x & 63);
     }
   }
 
@@ -1304,13 +1305,13 @@ final class AnalyticRasterizer extends AnalyticState {
       assert(first < 64);
       assert(last < 64);
 
-      bits[bitPtr] |= bitOps.shiftToEnd(_kOnes, first) ^
-          bitOps.shiftToEnd(_kOnes ^ bitOps.indexAsMask(0), last);
+      bits[bitPtr] |= _shiftToEnd(_kOnes, first) ^
+          _shiftToEnd(_kOnes ^ _indexAsMask(0), last);
     } else {
       var idxCur = first >>> 6;
       final idxEnd = last >>> 6;
 
-      var mask = bitOps.shiftToEnd(_kOnes, first & 63);
+      var mask = _shiftToEnd(_kOnes, first & 63);
       if (idxCur != idxEnd) {
         bits[bitPtr + idxCur] |= mask;
         mask = _kOnes;
@@ -1320,8 +1321,22 @@ final class AnalyticRasterizer extends AnalyticState {
         }
       }
 
-      mask ^= bitOps.shiftToEnd(_kOnes ^ bitOps.indexAsMask(0), last & 63);
+      mask ^= _shiftToEnd(_kOnes ^ _indexAsMask(0), last & 63);
       bits[bitPtr + idxCur] |= mask;
     }
   }
 }
+
+// `PrivateBitWordOps` primitives specialized for its bit order
+// (`ParametrizedBitOps.privateBitWordOps`: LSB first, 64-bit words) - the
+// generic `ParametrizedBitOps` dispatches on the order and word size at run
+// time, which costs too much in the rasterization loops.
+
+@pragma('vm:prefer-inline')
+int _indexAsMask(int index) {
+  assert(ParametrizedBitOps.privateBitWordOps.isLSB);
+  return 1 << index;
+}
+
+@pragma('vm:prefer-inline')
+int _shiftToEnd(int x, int n) => x << n;
