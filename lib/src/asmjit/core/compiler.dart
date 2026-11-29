@@ -17,6 +17,7 @@ import 'const_pool.dart';
 import 'type.dart';
 import 'support.dart' as support;
 import 'emitter.dart';
+import 'formatter.dart';
 import 'inst_api.dart';
 import 'raarch.dart';
 
@@ -317,6 +318,13 @@ class BaseCompiler extends BaseBuilder {
           options: options,
           extraReg: extraReg,
           validationFlags: ValidationFlags.kEnableVirtRegs);
+
+  /// `Formatter::format_instruction()` of the target architecture.
+  @override
+  void formatInstruction(StringBuffer sb, int formatFlags, int instId,
+          List<Operand> operands, int options, BaseReg? extraReg) =>
+      Formatter.formatInstruction(sb, formatFlags, this, arch, instId, operands,
+          options: options, extraReg: extraReg);
 
   Environment get environment => _env;
   Environment get env => _env;

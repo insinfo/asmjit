@@ -1,8 +1,10 @@
 // Logs of assembler sequences (labels, jumps, align, embedded data,
-// sections, comments, indentation) and Compiler node dumps
-// (`Formatter.formatNodeList()`) compared with what upstream asmjit prints
-// for the same sequences: test/data/asmjit_formatter_logs.txt is the output
-// of tool/upstream_formatter/emitter_logs.cpp (see build.sh there).
+// sections, comments, indentation), Compiler node dumps
+// (`Formatter.formatNodeList()`) and the messages of failed instructions
+// (`EmitterUtils::log_instruction_failed()`) compared with what upstream
+// asmjit prints for the same sequences: test/data/asmjit_formatter_logs.txt
+// is the output of tool/upstream_formatter/emitter_logs.cpp (see build.sh
+// there).
 import 'dart:convert';
 import 'dart:io';
 
@@ -213,9 +215,8 @@ String _x86CompilerVoid() {
   final x = cc.newXmm('x');
   final y = cc.newXmmSd('y');
   cc.comment('body');
+  cc.setInlineComment('zero x');
   cc.xorps(x, x);
-  // Upstream `set_inline_comment()` before the instruction.
-  cc.cursor!.setComment('zero x');
   cc.addsd(y, x);
   cc.align(AlignMode.code, 16);
   cc.ret();
@@ -247,6 +248,142 @@ String _a64CompilerFunc() {
   return _dump(cc);
 }
 
+/// Records what the error handler gets: `<error>|<message>` per error.
+final class _RecordingErrorHandler implements ErrorHandler {
+  final StringBuffer messages = StringBuffer();
+
+  @override
+  void handleError(AsmJitError err, String message, BaseEmitter? origin) =>
+      messages.writeln('${errorAsString(err)}|$message');
+}
+
+/// Runs [emit], which fails as upstream returns an error: the port throws
+/// (AsmJitException for validation errors, the encoders' errors otherwise).
+void _failing(void Function() emit) {
+  try {
+    emit();
+  } on AsmJitException {
+    return;
+  } on X86EmitError {
+    return;
+  } on A64EmitError {
+    return;
+  }
+  fail('the instruction did not fail');
+}
+
+String _failures(_RecordingErrorHandler eh, StringLogger logger) =>
+    '${eh.messages}--- log\n${logger.data()}';
+
+String _x64Failed(bool validate) {
+  final logger = StringLogger();
+  final eh = _RecordingErrorHandler();
+  final code = CodeHolder(env: Environment.x64SysV(), baseAddress: 0)
+    ..setLogger(logger);
+  final a = X86Assembler(code)..setErrorHandler(eh);
+  if (validate) a.diagnosticOptions |= DiagnosticOptions.kValidateAssembler;
+
+  // Without validation upstream encodes the instructions the encoder does
+  // not check; the port's encoder, a port of upstream's, does the same.
+  void emit(int instId, List<Object> ops) {
+    if (validate) {
+      _failing(() => a.emit(instId, ops));
+    } else {
+      a.emit(instId, ops);
+    }
+  }
+
+  a.emit(X86InstId.kMov, [eax, 1]);
+  _failing(() => a.emit(X86InstId.kAdd, [eax, rbx]));
+  a.setInlineComment('comment of the failed add');
+  _failing(() => a.emit(X86InstId.kAdd, [eax, rbx]));
+  a.emit(X86InstId.kAdd, [eax, ebx]);
+  a.instOptions = X86EmitOptions.kX86_Lock;
+  emit(X86InstId.kAdd, [eax, ebx]);
+  emit(X86InstId.kAddss, [xmm0, X86Mem.baseDisp(rax, 0, size: 16)]);
+  emit(X86InstId.kAddss, [
+    xmm0,
+    X86Mem(base: rax, index: rcx, scale: 4, displacement: 16, size: 16)
+  ]);
+  a.extraReg = k1;
+  a.instOptions = X86EmitOptions.kX86_ZMask;
+  emit(X86InstId.kVmovd, [xmm0, eax]);
+  a.extraReg = k1;
+  emit(X86InstId.kVpaddd, [zmm0, zmm1, ymm2]);
+  emit(X86InstId.kShl, [eax, ecx]);
+  emit(X86InstId.kMov, [eax, const Imm(0x123456789)]);
+  a.ret();
+  return _failures(eh, logger);
+}
+
+String _x86FailedValidate() {
+  final logger = StringLogger();
+  final eh = _RecordingErrorHandler();
+  final code = CodeHolder(env: Environment.x86(), baseAddress: 0)
+    ..setLogger(logger);
+  final a = X86Assembler(code)
+    ..setErrorHandler(eh)
+    ..diagnosticOptions = DiagnosticOptions.kValidateAssembler;
+
+  _failing(() => a.emit(X86InstId.kAdd, [eax, rbx]));
+  _failing(() => a.emit(X86InstId.kMov, [X86Gp.r32(8), eax]));
+  a.ret();
+  return _failures(eh, logger);
+}
+
+String _x64CompilerFailed() {
+  final logger = StringLogger();
+  final eh = _RecordingErrorHandler();
+  final code = CodeHolder(env: Environment.x64SysV(), baseAddress: 0)
+    ..setLogger(logger);
+  final cc = X86Compiler(env: code.env, labelManager: code.labelManager)
+    ..setErrorHandler(eh)
+    ..diagnosticOptions = DiagnosticOptions.kValidateIntermediate;
+
+  final f = cc.addFunc(FuncSignature.build(
+      [TypeId.uintPtr, TypeId.int32, TypeId.int32], TypeId.void_));
+  final p = cc.newGpPtr('p');
+  final a = cc.newGp32('a');
+  final b = cc.newGp32();
+  final x = cc.newXmm('x');
+  final y = cc.newXmmF32x1();
+  f.setArg(0, 0, p);
+  f.setArg(1, 0, a);
+  f.setArg(2, 0, b);
+
+  _failing(
+      () => cc.inst(X86InstId.kAddss, [x, X86Mem.baseDisp(p, 0, size: 16)]));
+  cc.setInlineComment('compiler comment');
+  _failing(() => cc.inst(X86InstId.kAddss, [
+        y,
+        X86Mem(base: p, index: a.as64, scale: 4, displacement: 4, size: 16)
+      ]));
+  _failing(() => cc.inst(X86InstId.kShl, [a, b]));
+  _failing(() => cc.inst(X86InstId.kAdd, [a, p]));
+  cc.inst(X86InstId.kMovd, [x, b]);
+  cc.endFunc();
+  return _failures(eh, logger);
+}
+
+String _a64Failed() {
+  final logger = StringLogger();
+  final eh = _RecordingErrorHandler();
+  final code = CodeHolder(env: Environment.aarch64(), baseAddress: 0)
+    ..setLogger(logger);
+  final a = A64Assembler(code)
+    ..setErrorHandler(eh)
+    ..diagnosticOptions = DiagnosticOptions.kValidateAssembler;
+
+  a.emit(A64InstId.kAdd, [w0, w1, w2]);
+  _failing(() => a.emit(A64InstId.kAdd, [w0, x1, x2]));
+  a.setInlineComment('comment of the failed sub');
+  _failing(() => a.emit(A64InstId.kSub, [x0, x1, -1]));
+  a.emit(A64InstId.kLdr, [x0, A64Mem.baseOffset(x1, 3)]);
+  _failing(() => a.emit(A64InstId.kAdd, [v0.s4, v1.s4, v2.h8]));
+  a.emit(A64InstId.kRet, [x30]);
+  return _failures(eh, logger);
+}
+
 void main() {
   final upstream = _upstream();
 
@@ -265,6 +402,26 @@ void main() {
     test('a64 labels, branches, align and data', () {
       expect(_a64Labels(FormatFlags.kNone), upstream['a64_labels']);
       expect(_a64Labels(_allFlags), upstream['a64_labels_all']);
+    });
+  });
+
+  // `EmitterUtils::log_instruction_failed()`: the messages the error handler
+  // gets and what is logged around the failed instructions.
+  group('failed instructions', () {
+    test('x64 assembler (encoder errors)', () {
+      expect(_x64Failed(false), upstream['x64_failed']);
+    });
+    test('x64 assembler with kValidateAssembler', () {
+      expect(_x64Failed(true), upstream['x64_failed_validate']);
+    });
+    test('x86 assembler with kValidateAssembler', () {
+      expect(_x86FailedValidate(), upstream['x86_failed_validate']);
+    });
+    test('x64 compiler with kValidateIntermediate', () {
+      expect(_x64CompilerFailed(), upstream['x64_compiler_failed']);
+    });
+    test('a64 assembler', () {
+      expect(_a64Failed(), upstream['a64_failed']);
     });
   });
 

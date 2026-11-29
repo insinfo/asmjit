@@ -223,6 +223,21 @@ enum AsmJitError {
   unknown,
 }
 
+/// `DebugUtils::error_as_string()`: the name of [err] as upstream prints it
+/// (`InvalidInstruction`...; the names of the errors upstream also has are
+/// the upstream ones).
+String errorAsString(AsmJitError err) =>
+    '${err.name[0].toUpperCase()}${err.name.substring(1)}';
+
+/// The error named [name] by [errorAsString] (the error names of the
+/// encoders), or [AsmJitError.unknown].
+AsmJitError errorFromString(String name) {
+  for (final err in AsmJitError.values) {
+    if (errorAsString(err) == name) return err;
+  }
+  return AsmJitError.unknown;
+}
+
 /// Exception thrown by AsmJit operations.
 class AsmJitException implements Exception {
   /// The error code.

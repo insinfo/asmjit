@@ -68,52 +68,66 @@ class X86Assembler extends BaseAssembler {
   /// With [DiagnosticOptions.kValidateAssembler] the instruction is first
   /// validated by `x86Validate()` (upstream "strict validation"); an
   /// invalid instruction throws [AsmJitException] with the upstream error.
+  /// An instruction the encoder cannot encode throws [X86EmitError]. Either
+  /// failure is reported as upstream `EmitterUtils::log_instruction_failed()`
+  /// does (the error handler gets the error and its message, such as
+  /// `InvalidInstruction: add eax, rbx`, which the [AsmJitException] also
+  /// carries) and the state of the next instruction is reset.
   /// With a logger, the instruction is logged as upstream
   /// `EmitterUtils::log_instruction_emitted()` does.
   void emit(int instId, List<Object> ops) {
     instructionCount++;
+    final extraReg = _emitter.extraRegSource;
+    final options = _emitter.instOptions | _emitter.forcedInstOptions;
+    String failed(AsmJitError err) => EmitterUtils.logInstructionFailed(
+        this,
+        err,
+        (sb, flags) => X86Formatter.formatInstruction(
+            sb, flags, this, code.env.arch, instId, ops,
+            options: options, extraReg: extraReg));
+
     if ((diagnosticOptions & DiagnosticOptions.kValidateAssembler) != 0) {
       // `_funcs.validate` is `validate_x86()` or `validate_x64()` by the
       // target architecture, as the encoder's mode.
       final err = x86Validate(code.env.arch != Arch.x86, instId, ops,
-          options: _emitter.instOptions | _emitter.forcedInstOptions,
-          extraReg: _extraReg);
+          options: options, extraReg: _extraReg);
       if (err != AsmJitError.ok) {
-        // `log_instruction_failed()`: the state of the next instruction is
-        // reset and the error reported.
-        _emitter.instOptions = 0;
-        _emitter.extraReg = null;
-        _extraReg = null;
-        final name = instId >= 0 && instId < kX86InstDb.length
-            ? kX86InstDb[instId].name
-            : '#$instId';
-        final message = 'x86 $name: ${err.name}';
-        reportError(err, message);
-        throw AsmJitException(err, message);
+        throw AsmJitException(err, failed(err));
       }
     }
     _extraReg = null;
     _emitter.encodingOptions = encodingOptions;
     try {
-      if (logger == null) {
-        _emitter.emit(instId, ops);
-        return;
-      }
-      final extraReg = _emitter.extraRegSource;
       final start = buffer.length;
-      _emitter.emit(instId, ops);
-      final options = _emitter.lastOptions;
+      try {
+        _emitter.emit(instId, ops);
+      } on X86EmitError catch (e) {
+        failed(errorFromString(e.error));
+        rethrow;
+      }
+      if (logger == null) return;
+      final emittedOptions = _emitter.lastOptions;
       EmitterUtils.logInstructionEmitted(
           this,
           (sb, flags) => X86Formatter.formatInstruction(
               sb, flags, this, code.env.arch, instId, ops,
-              options: options, extraReg: extraReg),
+              options: emittedOptions, extraReg: extraReg),
           buffer.bytes.sublist(start),
           _emitter.lastRelSize,
           _emitter.lastImmSize);
     } finally {
       resetInlineComment();
     }
+  }
+
+  /// `reset_state()`: also the options and the extra register of the next
+  /// instruction.
+  @override
+  void resetState() {
+    _emitter.instOptions = 0;
+    _emitter.extraReg = null;
+    _extraReg = null;
+    super.resetState();
   }
 
   /// Emits moves required to assign arguments if any remapping is needed.

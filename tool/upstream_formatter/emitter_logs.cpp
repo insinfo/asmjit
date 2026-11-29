@@ -1,7 +1,8 @@
 // Prints what upstream asmjit logs for a few assembler sequences (labels,
-// jumps, align, embedded data, sections, comments, indentation) and the
-// Formatter::format_node_list() dump of a few Compiler functions; see
-// tool/upstream_formatter/build.sh. The output is stored in
+// jumps, align, embedded data, sections, comments, indentation), the
+// Formatter::format_node_list() dump of a few Compiler functions and the
+// messages of failed instructions (EmitterUtils::log_instruction_failed());
+// see tool/upstream_formatter/build.sh. The output is stored in
 // test/data/asmjit_formatter_logs.txt (each case starts with `=== <name>`)
 // and checked by test/asmjit/asmjit_formatter_logs_test.dart, which builds
 // the same sequences with the port.
@@ -242,6 +243,126 @@ static void a64_compiler_func(const char* name) {
   print_case(name, sb);
 }
 
+// Failed instructions: the message of `EmitterUtils::log_instruction_failed()`
+// that the error handler receives (one line per error), followed by what the
+// logger logged.
+class RecordingErrorHandler : public ErrorHandler {
+public:
+  String messages;
+
+  void handle_error(Error err, const char* message, BaseEmitter* origin) override {
+    Support::maybe_unused(origin);
+    messages.append_format("%s|%s\n", DebugUtils::error_as_string(err), message);
+  }
+};
+
+static void print_failures(const char* name, const RecordingErrorHandler& eh, const StringLogger& logger) {
+  printf("=== %s\n%s--- log\n%s", name, eh.messages.data(), logger.data());
+}
+
+// x64 assembler: encoder errors (no validation) and validation errors.
+static void x64_failed(bool validate, const char* name) {
+  CodeHolder code;
+  StringLogger logger;
+  RecordingErrorHandler eh;
+  code.init(Environment(Arch::kX64), 0);
+  code.set_logger(&logger);
+  code.set_error_handler(&eh);
+  x86::Assembler a(&code);
+  if (validate) {
+    a.add_diagnostic_options(DiagnosticOptions::kValidateAssembler);
+  }
+  using namespace x86;
+
+  a.mov(eax, 1);
+  a.emit(Inst::kIdAdd, eax, rbx);
+  a.set_inline_comment("comment of the failed add");
+  a.emit(Inst::kIdAdd, eax, rbx);
+  a.add(eax, ebx);
+  a.lock().emit(Inst::kIdAdd, eax, ebx);
+  a.emit(Inst::kIdAddss, xmm0, xmmword_ptr(rax));
+  a.emit(Inst::kIdAddss, xmm0, xmmword_ptr(rax, rcx, 2, 16));
+  a.k(k1).z().emit(Inst::kIdVmovd, xmm0, eax);
+  a.k(k1).emit(Inst::kIdVpaddd, zmm0, zmm1, ymm2);
+  a.emit(Inst::kIdShl, eax, ecx);
+  a.emit(Inst::kIdMov, eax, Imm(0x123456789));
+  a.ret();
+  print_failures(name, eh, logger);
+}
+
+// x86 (32-bit) assembler with validation: 64-bit registers.
+static void x86_failed(const char* name) {
+  CodeHolder code;
+  StringLogger logger;
+  RecordingErrorHandler eh;
+  code.init(Environment(Arch::kX86), 0);
+  code.set_logger(&logger);
+  code.set_error_handler(&eh);
+  x86::Assembler a(&code);
+  a.add_diagnostic_options(DiagnosticOptions::kValidateAssembler);
+  using namespace x86;
+
+  a.emit(Inst::kIdAdd, eax, rbx);
+  a.emit(Inst::kIdMov, r8d, eax);
+  a.ret();
+  print_failures(name, eh, logger);
+}
+
+// x64 compiler with kValidateIntermediate: virtual registers (formatted with
+// FormatFlags::kRegType).
+static void x64_compiler_failed(const char* name) {
+  CodeHolder code;
+  StringLogger logger;
+  RecordingErrorHandler eh;
+  code.init(Environment(Arch::kX64), 0);
+  code.set_logger(&logger);
+  code.set_error_handler(&eh);
+  x86::Compiler cc(&code);
+  cc.add_diagnostic_options(DiagnosticOptions::kValidateIntermediate);
+  using namespace x86;
+
+  FuncNode* f = cc.add_func(FuncSignature::build<void, int*, int, int>());
+  Gp p = cc.new_gp_ptr("p");
+  Gp a = cc.new_gp32("a");
+  Gp b = cc.new_gp32();
+  Vec x = cc.new_vec128("x");
+  Vec y = cc.new_vec128_f32x1();
+  f->set_arg(0, p);
+  f->set_arg(1, a);
+  f->set_arg(2, b);
+
+  cc.emit(Inst::kIdAddss, x, xmmword_ptr(p));
+  cc.set_inline_comment("compiler comment");
+  cc.emit(Inst::kIdAddss, y, xmmword_ptr(p, a.r64(), 2, 4));
+  cc.emit(Inst::kIdShl, a, b);
+  cc.emit(Inst::kIdAdd, a, p);
+  cc.emit(Inst::kIdMovd, x, b);
+  cc.end_func();
+  print_failures(name, eh, logger);
+}
+
+// a64 assembler: encoder errors.
+static void a64_failed(const char* name) {
+  CodeHolder code;
+  StringLogger logger;
+  RecordingErrorHandler eh;
+  code.init(Environment(Arch::kAArch64), 0);
+  code.set_logger(&logger);
+  code.set_error_handler(&eh);
+  a64::Assembler a(&code);
+  a.add_diagnostic_options(DiagnosticOptions::kValidateAssembler);
+  using namespace a64;
+
+  a.add(w0, w1, w2);
+  a.emit(Inst::kIdAdd, w0, x1, x2);
+  a.set_inline_comment("comment of the failed sub");
+  a.emit(Inst::kIdSub, x0, x1, Imm(-1));
+  a.emit(Inst::kIdLdr, x0, ptr(x1, 3));
+  a.emit(Inst::kIdAdd, v0.s4(), v1.s4(), v2.h8());
+  a.ret(x30);
+  print_failures(name, eh, logger);
+}
+
 int main() {
   x64_labels(FormatFlags::kNone, "x64_labels");
   x64_labels(kAllFlags, "x64_labels_all");
@@ -254,5 +375,10 @@ int main() {
   x86_compiler_func(FormatFlags::kRegType, "x86_compiler_func_regtype");
   x86_compiler_void("x86_compiler_void");
   a64_compiler_func("a64_compiler_func");
+  x64_failed(false, "x64_failed");
+  x64_failed(true, "x64_failed_validate");
+  x86_failed("x86_failed_validate");
+  x64_compiler_failed("x64_compiler_failed");
+  a64_failed("a64_failed");
   return 0;
 }

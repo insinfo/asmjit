@@ -47,7 +47,11 @@ class A64Assembler extends BaseAssembler {
   /// With [DiagnosticOptions.kValidateAssembler] the instruction is first
   /// validated by `a64Validate()` (upstream "strict validation", which
   /// accepts every AArch64 instruction as upstream has no AArch64 validator
-  /// yet).
+  /// yet). An instruction the encoder cannot encode throws [A64EmitError];
+  /// a failure is reported as upstream
+  /// `EmitterUtils::log_instruction_failed()` does (the error handler gets
+  /// the error and its message, such as `InvalidInstruction: add w0, x1,
+  /// x2`).
   ///
   /// With a logger, the instruction is logged as upstream
   /// `EmitterUtils::log_instruction_emitted()` does: the upstream instruction
@@ -55,21 +59,28 @@ class A64Assembler extends BaseAssembler {
   /// condition code and no relocation part.
   void emit(int instId, List<Object> ops) {
     instructionCount++;
+    String failed(AsmJitError err) =>
+        EmitterUtils.logInstructionFailed(this, err, (sb, flags) {
+          final (upId, cc, upOps) = A64Emitter.toUpstream(instId, ops);
+          A64Formatter.formatUpstreamInstruction(
+              sb, flags, this, code.env.arch, upId, cc, upOps);
+        });
+
     if ((diagnosticOptions & DiagnosticOptions.kValidateAssembler) != 0) {
       final err = a64Validate(instId, ops);
       if (err != AsmJitError.ok) {
-        final message = 'a64 #$instId: ${err.name}';
-        reportError(err, message);
-        throw AsmJitException(err, message);
+        throw AsmJitException(err, failed(err));
       }
     }
     try {
-      if (logger == null) {
-        _emitter.emit(instId, ops);
-        return;
-      }
       final start = buffer.length;
-      _emitter.emit(instId, ops);
+      try {
+        _emitter.emit(instId, ops);
+      } on A64EmitError catch (e) {
+        failed(errorFromString(e.error));
+        rethrow;
+      }
+      if (logger == null) return;
       final (_, cc, upOps) = A64Emitter.toUpstream(instId, ops);
       final upId = _emitter.lastInstId;
       EmitterUtils.logInstructionEmitted(
@@ -82,6 +93,13 @@ class A64Assembler extends BaseAssembler {
     } finally {
       resetInlineComment();
     }
+  }
+
+  /// `reset_state()`: also the options of the next instruction.
+  @override
+  void resetState() {
+    _emitter.instOptions = 0;
+    super.resetState();
   }
 
   // ===========================================================================

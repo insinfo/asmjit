@@ -4,7 +4,8 @@
 /// that can be modified before serialization to machine code.
 
 import 'code_holder.dart' show Section;
-import 'emitter.dart' show DiagnosticOptions;
+import 'emitter.dart' show DiagnosticOptions, ErrorHandler;
+import 'emitter_utils.dart';
 import 'error.dart';
 import 'globals.dart';
 import 'labels.dart';
@@ -568,6 +569,34 @@ class BaseBuilder {
   /// validated by [validateInstruction] before it is added.
   int diagnosticOptions = 0;
 
+  /// The error handler (`error_handler()`), which gets the errors of
+  /// [inst] (the port's builders are not emitters, so the handler gets no
+  /// origin).
+  ErrorHandler? errorHandler;
+
+  /// Sets the error handler (`set_error_handler()`).
+  void setErrorHandler(ErrorHandler? handler) => errorHandler = handler;
+
+  /// Inline comment of the next instruction (`inline_comment()`): [inst]
+  /// attaches it to the instruction node (`InstNode::inline_comment()`,
+  /// logged when the node is serialized) and resets it.
+  String? inlineComment;
+
+  /// Sets the inline comment of the next instruction
+  /// (`set_inline_comment()`).
+  void setInlineComment(String? s) => inlineComment = s;
+
+  /// Resets the inline comment (`reset_inline_comment()`).
+  void resetInlineComment() => inlineComment = null;
+
+  /// Resets the state of the next instruction (`reset_state()`): its
+  /// options, extra register and inline comment.
+  void resetState() {
+    instOptions = 0;
+    extraReg = null;
+    resetInlineComment();
+  }
+
   /// `_funcs.validate` of upstream `BaseBuilder::_emit()`: validates an
   /// instruction for the target architecture (the compilers validate with
   /// `ValidationFlags::kEnableVirtRegs`). The base builder has no target
@@ -576,29 +605,45 @@ class BaseBuilder {
           int instId, List<Operand> operands, int options, BaseReg? extraReg) =>
       AsmJitError.ok;
 
+  /// `_funcs.format_instruction` of the target architecture: appends the
+  /// instruction to [sb] (the message of a failed instruction). The base
+  /// builder has no target architecture and appends nothing.
+  void formatInstruction(StringBuffer sb, int formatFlags, int instId,
+      List<Operand> operands, int options, BaseReg? extraReg) {}
+
   /// Add an instruction node.
   ///
-  /// The pending [instOptions] and [extraReg] are attached to the node and
-  /// reset, as upstream `BaseEmitter` does after every instruction.
+  /// The pending [instOptions], [extraReg] and [inlineComment] are attached
+  /// to the node and reset, as upstream `BaseBuilder::_emit()`.
   ///
   /// With `DiagnosticOptions.kValidateIntermediate` (upstream "strict
-  /// validation") an invalid instruction throws [AsmJitException] with the
-  /// upstream error and is not added.
+  /// validation") an invalid instruction is not added: it is reported as
+  /// upstream `EmitterUtils::log_instruction_failed()` (the error handler
+  /// gets the error and a message such as `InvalidInstruction: addss
+  /// x@xmm, xmmword ptr [p@gpq]`), the state is reset and
+  /// [AsmJitException] is thrown with the error and the message.
   InstNode inst(int instId, List<Operand> operands,
       {int options = 0, NodeType type = NodeType.inst}) {
+    options |= instOptions;
     if ((diagnosticOptions & DiagnosticOptions.kValidateIntermediate) != 0) {
-      final err = validateInstruction(
-          instId, operands, options | instOptions, extraReg);
+      final err = validateInstruction(instId, operands, options, extraReg);
       if (err != AsmJitError.ok) {
-        instOptions = 0;
-        extraReg = null;
-        throw AsmJitException(err, 'Instruction #$instId: ${err.name}');
+        final instExtraReg = extraReg;
+        final message = EmitterUtils.instructionFailedMessage(
+            err,
+            (sb, flags) => formatInstruction(
+                sb, flags, instId, operands, options, instExtraReg),
+            inlineComment);
+        resetState();
+        errorHandler?.handleError(err, message, null);
+        throw AsmJitException(err, message);
       }
     }
+    final comment = inlineComment;
     final node = InstNode(instId, operands,
-        options: options | instOptions, extraReg: extraReg, type: type);
-    instOptions = 0;
-    extraReg = null;
+        options: options, extraReg: extraReg, type: type);
+    if (comment != null) node.comment = comment;
+    resetState();
     addNode(node);
     return node;
   }
@@ -729,6 +774,11 @@ abstract class SerializerContext {
   /// Called when a comment is encountered.
   void onComment(String text);
 
+  /// Called before every node with its inline comment
+  /// (`dst->set_inline_comment(node->inline_comment())` of upstream
+  /// `serialize_to()`); the default ignores it.
+  void onInlineComment(String? comment) {}
+
   /// Called when a sentinel is encountered.
   void onSentinel(SentinelType type);
 }
@@ -736,6 +786,7 @@ abstract class SerializerContext {
 /// Serialize a node list to a context.
 void serializeNodes(NodeList nodes, SerializerContext ctx) {
   for (final node in nodes.nodes) {
+    ctx.onInlineComment(node.comment);
     switch (node.nodeType) {
       case NodeType.label:
         ctx.onLabel((node as LabelNode).label);

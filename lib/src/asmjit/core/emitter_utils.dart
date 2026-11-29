@@ -1,11 +1,13 @@
 /// Logging helpers of the assemblers.
 ///
 /// Port of the logging part of asmjit/core/emitterutils.cpp
-/// (`EmitterUtils::finish_formatted_line()`, `log_label_bound()` and
-/// `log_instruction_emitted()`).
+/// (`EmitterUtils::finish_formatted_line()`, `log_label_bound()`,
+/// `log_instruction_emitted()` and `log_instruction_failed()`).
 library;
 
 import 'assembler.dart';
+import 'emitter.dart';
+import 'error.dart';
 import 'formatter.dart';
 import 'logger.dart';
 
@@ -97,5 +99,44 @@ abstract final class EmitterUtils {
       finishFormattedLine(sb, logger.options, null, 0, 0, self.inlineComment);
     }
     logger.logBuffer(sb);
+  }
+
+  /// The message of a failed instruction (`log_instruction_failed()`): the
+  /// error name, the instruction appended by [format] with
+  /// [FormatFlags.kRegType] and the [inlineComment] (`" ; " comment`).
+  static String instructionFailedMessage(
+      AsmJitError err,
+      void Function(StringBuffer sb, int formatFlags) format,
+      String? inlineComment) {
+    final sb = StringBuffer();
+    sb.write(errorAsString(err));
+    sb.write(': ');
+
+    // Upstream ignores the result of `format_instruction()`: what was
+    // formatted before an error stays in the message.
+    try {
+      format(sb, FormatFlags.kRegType);
+    } on Object {
+      // Keep the partially formatted instruction.
+    }
+
+    if (inlineComment != null) {
+      sb.write(' ; ');
+      sb.write(inlineComment);
+    }
+    return sb.toString();
+  }
+
+  /// Reports an instruction [self] failed to emit (`log_instruction_failed()`):
+  /// formats the message ([instructionFailedMessage]), resets the state of
+  /// [self] (`reset_state()`) and reports [err] with the message to the
+  /// error handler (`report_error()`). Returns the message; the caller
+  /// throws (upstream returns the error).
+  static String logInstructionFailed(BaseEmitter self, AsmJitError err,
+      void Function(StringBuffer sb, int formatFlags) format) {
+    final message = instructionFailedMessage(err, format, self.inlineComment);
+    self.resetState();
+    self.reportError(err, message);
+    return message;
   }
 }

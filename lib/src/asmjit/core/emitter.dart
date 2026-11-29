@@ -84,6 +84,11 @@ class BaseEmitter {
   /// Resets the inline comment (`reset_inline_comment()`).
   void resetInlineComment() => inlineComment = null;
 
+  /// Resets the state of the next instruction (`reset_state()`): its
+  /// options, extra register and inline comment. The architecture
+  /// assemblers also reset their instruction options and extra register.
+  void resetState() => resetInlineComment();
+
   /// Sets an error handler.
   void setErrorHandler(ErrorHandler handler) {
     errorHandler = handler;
@@ -94,7 +99,7 @@ class BaseEmitter {
     logger?.log(message);
   }
 
-  /// Reports an error to the handler (if any).
+  /// Reports an error to the handler (if any), as `report_error()`.
   void reportError(AsmJitError err, String message) {
     errorHandler?.handleError(err, message, this);
   }

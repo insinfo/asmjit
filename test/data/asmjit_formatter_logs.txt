@@ -154,3 +154,50 @@ L2:
 [FuncRet] %2
 L0:
 [FuncEnd]
+=== x64_failed
+OperandSizeMismatch|OperandSizeMismatch: add eax, rbx
+OperandSizeMismatch|OperandSizeMismatch: add eax, rbx ; comment of the failed add
+--- log
+mov eax, 1
+add eax, ebx
+lock add eax, ebx
+addss xmm0, xmmword ptr [rax]
+addss xmm0, xmmword ptr [rax+rcx*4+16]
+vmovd xmm0 {k1}{z}, eax
+vpaddd zmm0 {k1}, zmm1, ymm2
+shl eax, ecx
+mov eax, 4886718345
+ret
+=== x64_failed_validate
+InvalidInstruction|InvalidInstruction: add eax, rbx
+InvalidInstruction|InvalidInstruction: add eax, rbx ; comment of the failed add
+InvalidLockPrefix|InvalidLockPrefix: lock add eax, ebx
+InvalidInstruction|InvalidInstruction: addss xmm0, xmmword ptr [rax]
+InvalidInstruction|InvalidInstruction: addss xmm0, xmmword ptr [rax+rcx*4+16]
+InvalidKZeroUse|InvalidKZeroUse: vmovd xmm0 {k1}{z}, eax
+InvalidInstruction|InvalidInstruction: vpaddd zmm0 {k1}, zmm1, ymm2
+InvalidInstruction|InvalidInstruction: shl eax, ecx
+InvalidImmediate|InvalidImmediate: mov eax, 4886718345
+--- log
+mov eax, 1
+add eax, ebx
+ret
+=== x86_failed_validate
+InvalidUseOfGpq|InvalidUseOfGpq: add eax, rbx
+InvalidPhysId|InvalidPhysId: mov r8d, eax
+--- log
+ret
+=== x64_compiler_failed
+InvalidInstruction|InvalidInstruction: addss x@xmm, xmmword ptr [p@gpq]
+InvalidInstruction|InvalidInstruction: addss %4@xmm, xmmword ptr [p@gpq+a@gpq*4+4] ; compiler comment
+InvalidInstruction|InvalidInstruction: shl a@gpd, %2@gpd
+InvalidInstruction|InvalidInstruction: add a@gpd, p@gpq
+--- log
+=== a64_failed
+InvalidInstruction|InvalidInstruction: add w0, x1, x2
+InvalidImmediate|InvalidImmediate: sub x0, x1, -1 ; comment of the failed sub
+InvalidInstruction|InvalidInstruction: add v0.4s, v1.4s, v2.8h
+--- log
+add w0, w1, w2
+ldur x0, [x1, 3]
+ret x30
