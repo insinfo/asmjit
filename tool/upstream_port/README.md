@@ -15,6 +15,10 @@ e `lib/src/asmjit/arm/a64_emit.dart` (de `a64::Assembler::_emit()`), além de
 - `assemble.py`: junta cabeçalho + corpo + rodapé (estados de erro, enum
   `_S`, mapa encoding -> estado).
 - `build.sh`: roda tudo e grava os erros do `dart analyze`.
+- `split_emit.py`: divide a máquina de estados do `_emit()` em métodos
+  `_emitPart<N>()` de ~500 linhas (o JIT do Dart não otimiza um método
+  do tamanho do `_emit()` inteiro); os locais do `_emit()` viram campos
+  do emitter (reescritos à mão antes de rodar o script).
 
 Os scripts usam caminhos do scratchpad da sessão em que foram escritos
 (variável `S`) e esperam o corpo do `_emit()` extraído do upstream em

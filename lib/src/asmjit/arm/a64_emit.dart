@@ -899,55 +899,117 @@ final class A64Emitter {
     return (upId, instCc, ops);
   }
 
+  // The locals of upstream's `_emit()` are fields, so that its states can be
+  // split into the `_emitPart<N>()` methods (tool/upstream_port/
+  // split_emit.py): the Dart VM's JIT does not optimize a method as large as
+  // the whole state machine, which made the encoder 3 times slower under
+  // `dart run`/`dart test`. [_emit] initializes all of them for every
+  // instruction.
+  int instId = 0;
+  int instCc = 0;
+  List<_Op> opArray = const [];
+  _Op o0 = _Op.none, o1 = _Op.none, o2 = _Op.none, o3 = _Op.none;
+  List<_Op> opExt = const [];
+
+  _Writer _w = _Writer(CodeBuffer(0));
+  int options = 0;
+
+  A64UpInstInfo instInfo = kA64UpInstInfo[0];
+  int encodingIndex = 0;
+
+  Opcode opcode = Opcode();
+  int isign4 = 0;
+  int instFlags = 0;
+  _Op? rmRel;
+
+  // `uint32_t x` of the cases that call `check_gp_type(..., &x)`.
+  int x = 0;
+  bool checkGpTypeX(_Op o0, Object a1, [Object? a2, Object? a3]) {
+    final ops = [
+      o0,
+      for (final a in [a1, a2, a3])
+        if (a is _Op) a
+    ];
+    final allowed = [a1, a2, a3].whereType<int>().first;
+    final r = [0];
+    final ok = checkGpType(o0, allowed, r);
+    x = r[0];
+    if (!ok) return false;
+    return ops.length == 1 ||
+        checkSignature(ops[0], ops[1], ops.length > 2 ? ops[2] : null);
+  }
+
+  List<int> multipleOpData = <int>[];
+  int multipleOpCount = 0;
+
+  OffsetFormat offsetFormat = OffsetFormat();
+  int offsetValue = 0;
+
   void _emit(int instId, int instCc, List<_Op> opArray) {
-    final o0 = opArray[0], o1 = opArray[1], o2 = opArray[2];
-    final opExt = opArray;
-    final o3 = opArray[3];
+    this.instId = instId;
+    this.instCc = instCc;
+    this.opArray = opArray;
+    o0 = opArray[0];
+    o1 = opArray[1];
+    o2 = opArray[2];
+    opExt = opArray;
+    o3 = opArray[3];
 
-    final _w = _Writer(buffer);
-    var options = (instId == 0 ? 1 : 0) | instOptions;
+    _w = _Writer(buffer);
+    options = (instId == 0 ? 1 : 0) | instOptions;
 
-    if (instId < 0 || instId >= kA64UpInstInfo.length) instId = 0;
-    var instInfo = kA64UpInstInfo[instId];
-    var encodingIndex = instInfo.encodingDataIndex;
+    if (instId < 0 || instId >= kA64UpInstInfo.length) this.instId = 0;
+    instInfo = kA64UpInstInfo[this.instId];
+    encodingIndex = instInfo.encodingDataIndex;
 
-    final opcode = Opcode();
-    int isign4;
-    int instFlags;
-    _Op? rmRel;
+    opcode = Opcode();
+    isign4 = 0;
+    instFlags = 0;
+    rmRel = null;
 
-    // `uint32_t x` of the cases that call `check_gp_type(..., &x)`.
-    var x = 0;
-    bool checkGpTypeX(_Op o0, Object a1, [Object? a2, Object? a3]) {
-      final ops = [
-        o0,
-        for (final a in [a1, a2, a3])
-          if (a is _Op) a
-      ];
-      final allowed = [a1, a2, a3].whereType<int>().first;
-      final r = [0];
-      final ok = checkGpType(o0, allowed, r);
-      x = r[0];
-      if (!ok) return false;
-      return ops.length == 1 ||
-          checkSignature(ops[0], ops[1], ops.length > 2 ? ops[2] : null);
-    }
+    x = 0;
 
-    final multipleOpData = <int>[];
-    var multipleOpCount = 0;
+    multipleOpData = <int>[];
+    multipleOpCount = 0;
 
-    final offsetFormat = OffsetFormat();
-    var offsetValue = 0;
+    offsetFormat = OffsetFormat();
+    offsetValue = 0;
 
-    if (instId == 0) _fail('InvalidInstruction', instId);
-    if (instCc != _CC.kAL && instId != _upIds['b']) {
-      _fail('InvalidInstruction', instId);
+    if (this.instId == 0) _fail('InvalidInstruction', this.instId);
+    if (instCc != _CC.kAL && this.instId != _upIds['b']) {
+      _fail('InvalidInstruction', this.instId);
     }
 
     isign4 = o0.opType + (o1.opType << 3) + (o2.opType << 6) + (o3.opType << 9);
     instFlags = instInfo.flags;
 
     var state = _encodingStates[instInfo.encoding];
+    for (;;) {
+      final next = switch (_emitPartOf[state.index]) {
+        0 => _emitPart0(state),
+        1 => _emitPart1(state),
+        2 => _emitPart2(state),
+        3 => _emitPart3(state),
+        4 => _emitPart4(state),
+        5 => _emitPart5(state),
+        6 => _emitPart6(state),
+        7 => _emitPart7(state),
+        8 => _emitPart8(state),
+        9 => _emitPart9(state),
+        10 => _emitPart10(state),
+        11 => _emitPart11(state),
+        12 => _emitPart12(state),
+        13 => _emitPart13(state),
+        14 => _emitPart14(state),
+        _ => throw StateError('$state'),
+      };
+      if (next == null) return;
+      state = next;
+    }
+  }
+
+  /// States encBaseOp, encBaseOpX16, encBaseOpImm... of [_emit].
+  _S? _emitPart0(_S state) {
     loop:
     while (true) {
       switch (state) {
@@ -1423,6 +1485,17 @@ final class A64Emitter {
 
           state = _S.encBaseMovKNZ;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encBaseMovKNZ, encBaseAdr, encBaseAddSub... of [_emit].
+  _S? _emitPart1(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encBaseMovKNZ:
           {
             final op_data = baseMovKNZ[encodingIndex];
@@ -1839,6 +1912,17 @@ final class A64Emitter {
 
           state = _S.encBaseCmpCmn;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encBaseCmpCmn, encBaseMvnNeg, encBaseTst... of [_emit].
+  _S? _emitPart2(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encBaseCmpCmn:
           {
             final op_data = baseCmpCmn[encodingIndex];
@@ -2339,6 +2423,17 @@ final class A64Emitter {
 
           state = _S.encBaseExtend;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encBaseExtend, encBaseExtract, encBaseRev... of [_emit].
+  _S? _emitPart3(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encBaseExtend:
           {
             final op_data = baseExtend[encodingIndex];
@@ -2771,6 +2866,17 @@ final class A64Emitter {
 
           state = _S.encBaseMinMax;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encBaseMinMax, encBaseAtDcIcTlbi, encBaseMrs... of [_emit].
+  _S? _emitPart4(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encBaseMinMax:
           {
             final op_data = baseMinMax[encodingIndex];
@@ -3244,6 +3350,17 @@ final class A64Emitter {
 
           state = _S.encBasePrfm;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encBasePrfm, encBaseLdSt, encBaseLdpStp... of [_emit].
+  _S? _emitPart5(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encBasePrfm:
           {
             final op_data = basePrfm[encodingIndex];
@@ -3722,6 +3839,17 @@ final class A64Emitter {
 
           state = _S.encBaseRM_SImm9;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encBaseRM_SImm9, Case_BaseLdurStur, encBaseRM_SImm10... of [_emit].
+  _S? _emitPart6(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encBaseRM_SImm9:
         case _S.Case_BaseLdurStur:
           {
@@ -4206,6 +4334,17 @@ final class A64Emitter {
 
           state = _S.encSimdFcadd;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encSimdFcadd, encSimdFccmpFccmpe, encSimdFcm... of [_emit].
+  _S? _emitPart7(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encSimdFcadd:
           {
             final op_data = simdFcadd[encodingIndex];
@@ -4675,6 +4814,17 @@ final class A64Emitter {
 
           state = _S.encSimdFcvtSV;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encSimdFcvtSV, encSimdFmlal, encSimdFmov... of [_emit].
+  _S? _emitPart8(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encSimdFcvtSV:
           {
             final op_data = simdFcvtSV[encodingIndex];
@@ -5152,6 +5302,17 @@ final class A64Emitter {
 
           state = _S.encISimdSV;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encISimdSV, encISimdVV, encISimdVVx... of [_emit].
+  _S? _emitPart9(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encISimdSV:
           {
             final op_data = iSimdSV[encodingIndex];
@@ -5584,6 +5745,17 @@ final class A64Emitter {
 
           state = _S.encSimdBicOrr;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encSimdBicOrr, encSimdCmp, encSimdDot... of [_emit].
+  _S? _emitPart10(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encSimdBicOrr:
           {
             final op_data = simdBicOrr[encodingIndex];
@@ -6065,6 +6237,17 @@ final class A64Emitter {
 
           state = _S.encSimdMoviMvni;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encSimdMoviMvni, encSimdShift, encSimdShiftES... of [_emit].
+  _S? _emitPart11(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encSimdMoviMvni:
           {
             final op_data = simdMoviMvni[encodingIndex];
@@ -6493,6 +6676,17 @@ final class A64Emitter {
 
           state = _S.encSimdTblTbx;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encSimdTblTbx, encSimdLdSt, encSimdLdpStp... of [_emit].
+  _S? _emitPart12(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encSimdTblTbx:
           {
             final op_data = simdTblTbx[encodingIndex];
@@ -6898,6 +7092,17 @@ final class A64Emitter {
 
           state = _S.encSimdLdNStN;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States encSimdLdNStN, EmitOp_Rd0, EmitOp_Rn5... of [_emit].
+  _S? _emitPart13(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.encSimdLdNStN:
           {
             final op_data = simdLdNStN[encodingIndex];
@@ -7398,6 +7603,17 @@ final class A64Emitter {
 
           state = _S.EmitOp;
           continue loop; // (after block)
+        default:
+          return state;
+      }
+    }
+  }
+
+  /// States EmitOp, EmitDone, OutOfMemory... of [_emit].
+  _S? _emitPart14(_S state) {
+    loop:
+    while (true) {
+      switch (state) {
         case _S.EmitOp:
           _w.emit32uLe(opcode.get());
           {
@@ -7417,7 +7633,7 @@ final class A64Emitter {
           // Upstream logs the instruction here (`log_instruction_emitted()`)
           // with the final `inst_id` (an alternative such as LDUR of LDR).
           lastInstId = instId;
-          return;
+          return null;
 
         case _S.OutOfMemory:
           _fail('OutOfMemory', instId);
@@ -7441,6 +7657,8 @@ final class A64Emitter {
           _fail('InvalidRegType', instId);
         case _S.Failed:
           _fail('Failed', instId);
+        default:
+          return state;
       }
     }
   }
@@ -7691,4 +7909,133 @@ const _encodingStates = [
   _S.encSimdSmovUmov,
   _S.encSimdSxtlUxtl,
   _S.encSimdTblTbx,
+];
+
+/// The `_emitPart<N>()` method of every state of [_S] (in the order of
+/// [_S]); written by tool/upstream_port/split_emit.py.
+const _emitPartOf = <int>[
+  0, // encBaseOp
+  0, // encBaseOpX16
+  0, // encBaseOpImm
+  0, // encBaseR
+  0, // encBaseRR
+  0, // encBaseRRR
+  0, // encBaseRRRR
+  0, // encBaseRRII
+  0, // encBaseMov
+  1, // encBaseMovKNZ
+  1, // encBaseAdr
+  1, // encBaseAddSub
+  1, // encBaseLogical
+  2, // encBaseCmpCmn
+  2, // encBaseMvnNeg
+  2, // encBaseTst
+  2, // encBaseBfc
+  2, // encBaseBfi
+  2, // encBaseBfm
+  2, // encBaseBfx
+  3, // encBaseExtend
+  3, // encBaseExtract
+  3, // encBaseRev
+  3, // encBaseShift
+  3, // encBaseCCmp
+  3, // encBaseCInc
+  3, // encBaseCSel
+  3, // encBaseCSet
+  4, // encBaseMinMax
+  4, // encBaseAtDcIcTlbi
+  4, // encBaseMrs
+  4, // encBaseMsr
+  4, // encBaseSys
+  4, // encBaseBranchReg
+  4, // encBaseBranchRel
+  4, // encBaseBranchCmp
+  4, // encBaseBranchTst
+  5, // encBasePrfm
+  5, // encBaseLdSt
+  5, // encBaseLdpStp
+  5, // encBaseStx
+  5, // encBaseLdxp
+  5, // encBaseStxp
+  5, // encBaseRM_NoImm
+  6, // encBaseRM_SImm9
+  6, // Case_BaseLdurStur
+  6, // encBaseRM_SImm10
+  6, // encBaseAtomicOp
+  6, // encBaseAtomicSt
+  6, // encBaseAtomicCasp
+  6, // encFSimdSV
+  6, // encFSimdVV
+  6, // encFSimdVVV
+  6, // encFSimdVVVe
+  6, // encFSimdVVVV
+  7, // encSimdFcadd
+  7, // encSimdFccmpFccmpe
+  7, // encSimdFcm
+  7, // encSimdFcmla
+  7, // encSimdFcmpFcmpe
+  7, // encSimdFcsel
+  7, // encSimdFcvt
+  7, // encSimdFcvtLN
+  8, // encSimdFcvtSV
+  8, // encSimdFmlal
+  8, // encSimdFmov
+  8, // encFSimdPair
+  9, // encISimdSV
+  9, // encISimdVV
+  9, // encISimdVVx
+  9, // encISimdVVV
+  9, // encISimdVVVx
+  9, // encISimdWWV
+  9, // encISimdVVVe
+  9, // encISimdVVVI
+  9, // encISimdVVVV
+  9, // encISimdVVVVx
+  9, // encISimdPair
+  10, // encSimdBicOrr
+  10, // encSimdCmp
+  10, // encSimdDot
+  10, // encSimdDup
+  10, // SimdDup
+  10, // encSimdIns
+  10, // SimdIns
+  10, // encSimdMov
+  11, // encSimdMoviMvni
+  11, // encSimdShift
+  11, // encSimdShiftES
+  11, // encSimdSm3tt
+  11, // encSimdSmovUmov
+  11, // SimdUmov
+  11, // encSimdSxtlUxtl
+  12, // encSimdTblTbx
+  12, // encSimdLdSt
+  12, // encSimdLdpStp
+  12, // encSimdLdurStur
+  12, // Case_SimdLdurStur
+  13, // encSimdLdNStN
+  13, // EmitOp_Rd0
+  13, // EmitOp_Rn5
+  13, // EmitOp_Rn5_Rm16
+  13, // EmitOp_Rd0_Rn5
+  13, // EmitOp_Rd0_Rn5_Rm16_Ra10
+  13, // EmitOp_Rd0_Rn5_Rm16
+  13, // EmitOp_Multiple
+  13, // EmitOp_MemBase_Rn5
+  13, // EmitOp_MemBaseNoImm_Rn5
+  13, // EmitOp_MemBaseIndex_Rn5_Rm16
+  13, // EmitOp_Rel
+  13, // EmitOp_DispImm
+  14, // EmitOp
+  14, // EmitDone
+  14, // OutOfMemory
+  14, // InvalidAddress
+  14, // InvalidAddressScale
+  14, // InvalidDisplacement
+  14, // InvalidElementIndex
+  14, // InvalidLabel
+  14, // InvalidImmediate
+  14, // InvalidInstruction
+  14, // InvalidPhysId
+  14, // InvalidRegType
+  14, // Failed
 ];

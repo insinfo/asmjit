@@ -250,10 +250,12 @@ final class _Op {
           broadcast: o.broadcast,
           label: o.label,
         );
+      case X86Gp():
+        return _Op._(opType: _kOpReg, regType: _gpType(o), id: o.id);
+      case BaseReg():
+        return _Op._(opType: _kOpReg, regType: o.type.value, id: o.id);
       default:
-        final t = _regTypeOf(o);
-        if (t == null) throw ArgumentError('x86: unsupported operand $o');
-        return _Op._(opType: _kOpReg, regType: t, id: (o as dynamic).id as int);
+        throw ArgumentError('x86: unsupported operand $o');
     }
   }
 
@@ -647,114 +649,171 @@ final class X86Emitter {
     }
   }
 
+  // The locals of upstream's `_emit()` are fields, so that its states can be
+  // split into the `_emitPart<N>()` methods (tool/upstream_port/
+  // split_emit.py): the Dart VM's JIT does not optimize a method as large as
+  // the whole state machine, which made the encoder 3-4 times slower under
+  // `dart run`/`dart test`. [_emit] initializes all of them for every
+  // instruction.
+  static const kVSHR_W = X86Opcode.kW_Shift - 23;
+  static const kVSHR_PP = X86Opcode.kPP_Shift - 16;
+  static const kVSHR_PP_EW = X86Opcode.kPP_Shift - 16;
+
+  static const kRequiresSpecialHandling = _IO.kReserved |
+      _IO.kX86_Rep |
+      _IO.kX86_Repne |
+      _IO.kX86_Lock |
+      _IO.kX86_XAcquire |
+      _IO.kX86_XRelease;
+
+  int instId = 0;
+  List<_Op> opArray = const [];
+  _Op o0 = _Op.none, o1 = _Op.none, o2 = _Op.none;
+  List<_Op> opExt = const [];
+
+  int opcode = 0;
+  int options = 0;
+  int isign3 = 0;
+
+  _Op? rmRel;
+  int rmInfo = 0;
+  int rbReg = 0;
+  int rxReg = 0;
+  int opReg = 0;
+
+  Label? label;
+  // Relocation of a 32-bit [LABEL|RIP] operand, linked to the label fixup
+  // created by EmitRel when the label is not bound yet.
+  RelocEntry? re;
+  int relOffset = 0;
+  int relSize = 0;
+  int memOpAoMark = -1;
+
+  int immValue = 0;
+  int immSize = 0;
+
+  // Locals of EmitJmpCall shared with EmitJmpCallRel.
+  int rel32 = 0, opcode8 = 0, inst8_size = 0, inst32_size = 0;
+
+  _Writer _w = _Writer(CodeBuffer(0));
+  int instStart = 0;
+
+  X86InstInfo instInfo = kX86InstDb[0];
+  bool isNone = false;
+  int ciFlags = 0;
+  int avx512 = 0;
+
+  bool _ciHasFlag(int f) => (ciFlags & f) != 0;
+  bool _ciIsTsibOp() => _ciHasFlag(X86InstDbFlags.kTsib);
+  bool _ciPreferEvex() => _ciHasFlag(X86InstDbFlags.kPreferEvex);
+  bool _ciHasAvx() =>
+      _ciHasFlag(X86InstDbFlags.kVex) || _ciHasFlag(X86InstDbFlags.kEvex);
+  int _ciBroadcastSize() {
+    final f = instInfo.avx512Flags;
+    return (f & X86Avx512Flags.kB64) != 0
+        ? 8
+        : (f & X86Avx512Flags.kB32) != 0
+            ? 4
+            : (f & X86Avx512Flags.kB16) != 0
+                ? 2
+                : 0;
+  }
+
+  int altOpcodeOf(Object _) => instInfo.altOpcode;
+  bool _ciHasAvx512K() => (avx512 & X86Avx512Flags.kK) != 0;
+  bool _ciHasAvx512Z() => (avx512 & X86Avx512Flags.kZ) != 0;
+  bool _ciHasAvx512Er() => (avx512 & X86Avx512Flags.kER) != 0;
+  bool _ciHasAvx512Sae() => (avx512 & X86Avx512Flags.kSAE) != 0;
+  bool _ciHasAvx512Bcst() =>
+      (avx512 &
+          (X86Avx512Flags.kB16 | X86Avx512Flags.kB32 | X86Avx512Flags.kB64)) !=
+      0;
+
+  // `x86_get_movabs_inst_size_64bit()` + `x86_should_use_movabs()`.
+  bool _shouldUseMovabs(int registerSize, int options, _Op rmRel) {
+    if (_is32Bit) {
+      // There is no relative addressing, just decide whether to use MOV
+      // encoded with MOD R/M or absolute.
+      return !_test(options, _IO.kX86_ModMR | _IO.kX86_ModRM);
+    }
+    if (rmRel.addrType == _Addr.kRel ||
+        _test(options, _IO.kX86_ModMR | _IO.kX86_ModRM)) {
+      return false;
+    }
+    final addrValue = rmRel.offset;
+    final baseAddress = code.baseAddress;
+    if (rmRel.addrType == _Addr.kDefault &&
+        baseAddress != null &&
+        !rmRel.hasSegment()) {
+      final instructionSize = (rmRel.segmentId != 0 ? 1 : 0) +
+          (registerSize == 2 ? 1 : 0) +
+          (registerSize == 8 || _test(options, _IO.kX86_Rex) ? 1 : 0) +
+          1 +
+          8;
+      final rip64 = baseAddress + buffer.length + instructionSize;
+      if (_isIntN(32, addrValue - rip64)) return false;
+    } else {
+      if (_isIntN(32, addrValue)) return false;
+    }
+    return addrValue < 0 || addrValue > 0xFFFFFFFF;
+  }
+
+  // FIXUP_GPB: BPL|SPL|SIL|DIL|R8B-15B force a REX prefix; AH|BH|CH|DH are
+  // encoded as 4..7 and disallow REX.
+  int fixupGpb(_Op regOp, int regId) {
+    if (!regOp.isGp8Hi()) {
+      if (regId >= 4) options |= _IO.kX86_Rex;
+      return regId;
+    }
+    options |= _IO.kX86_InvalidRex;
+    return regId + 4;
+  }
+
   void _emit(int instId, List<_Op> opArray) {
-    const kVSHR_W = X86Opcode.kW_Shift - 23;
-    const kVSHR_PP = X86Opcode.kPP_Shift - 16;
-    const kVSHR_PP_EW = X86Opcode.kPP_Shift - 16;
+    this.instId = instId;
+    this.opArray = opArray;
+    o0 = opArray[0];
+    o1 = opArray[1];
+    o2 = opArray[2];
+    opExt = opArray;
 
-    const kRequiresSpecialHandling = _IO.kReserved |
-        _IO.kX86_Rep |
-        _IO.kX86_Repne |
-        _IO.kX86_Lock |
-        _IO.kX86_XAcquire |
-        _IO.kX86_XRelease;
+    opcode = 0;
+    options = 0;
+    isign3 = 0;
 
-    final o0 = opArray[0], o1 = opArray[1], o2 = opArray[2];
-    final opExt = opArray;
+    rmRel = null;
+    rmInfo = 0;
+    rbReg = 0;
+    rxReg = 0;
+    opReg = 0;
 
-    int opcode;
-    int options;
-    int isign3;
+    label = null;
+    re = null;
+    relOffset = 0;
+    relSize = 0;
+    memOpAoMark = -1;
 
-    _Op? rmRel;
-    int rmInfo = 0;
-    int rbReg = 0;
-    int rxReg = 0;
-    int opReg;
+    immValue = 0;
+    immSize = 0;
 
-    Label? label;
-    // Relocation of a 32-bit [LABEL|RIP] operand, linked to the label fixup
-    // created by EmitRel when the label is not bound yet.
-    RelocEntry? re;
-    int relOffset = 0;
-    int relSize = 0;
-    int memOpAoMark = -1;
+    rel32 = 0;
+    opcode8 = 0;
+    inst8_size = 0;
+    inst32_size = 0;
 
-    int immValue = 0;
-    int immSize = 0;
-
-    // Locals of EmitJmpCall shared with EmitJmpCallRel.
-    int rel32 = 0, opcode8 = 0, inst8_size = 0, inst32_size = 0;
-
-    final _w = _Writer(buffer);
-    final instStart = buffer.length;
+    _w = _Writer(buffer);
+    instStart = buffer.length;
 
     // Upstream id 0 is `kIdNone`; in the port's DB an instruction without
     // encoder data (encoding `None`) plays that role.
-    final instInfo = instId >= 0 && instId < kX86InstDb.length
+    instInfo = instId >= 0 && instId < kX86InstDb.length
         ? kX86InstDb[instId]
         : kX86InstDb[0];
-    final isNone = instId < 0 ||
+    isNone = instId < 0 ||
         instId >= kX86InstDb.length ||
         instInfo.encoding == X86Encoding.kEncodingNone;
-    final ciFlags = instInfo.dbFlags;
-    bool _ciHasFlag(int f) => (ciFlags & f) != 0;
-    bool _ciIsTsibOp() => _ciHasFlag(X86InstDbFlags.kTsib);
-    bool _ciPreferEvex() => _ciHasFlag(X86InstDbFlags.kPreferEvex);
-    bool _ciHasAvx() =>
-        _ciHasFlag(X86InstDbFlags.kVex) || _ciHasFlag(X86InstDbFlags.kEvex);
-    int _ciBroadcastSize() {
-      final f = instInfo.avx512Flags;
-      return (f & X86Avx512Flags.kB64) != 0
-          ? 8
-          : (f & X86Avx512Flags.kB32) != 0
-              ? 4
-              : (f & X86Avx512Flags.kB16) != 0
-                  ? 2
-                  : 0;
-    }
-
-    int altOpcodeOf(Object _) => instInfo.altOpcode;
-    final avx512 = instInfo.avx512Flags;
-    bool _ciHasAvx512K() => (avx512 & X86Avx512Flags.kK) != 0;
-    bool _ciHasAvx512Z() => (avx512 & X86Avx512Flags.kZ) != 0;
-    bool _ciHasAvx512Er() => (avx512 & X86Avx512Flags.kER) != 0;
-    bool _ciHasAvx512Sae() => (avx512 & X86Avx512Flags.kSAE) != 0;
-    bool _ciHasAvx512Bcst() =>
-        (avx512 &
-            (X86Avx512Flags.kB16 |
-                X86Avx512Flags.kB32 |
-                X86Avx512Flags.kB64)) !=
-        0;
-
-    // `x86_get_movabs_inst_size_64bit()` + `x86_should_use_movabs()`.
-    bool _shouldUseMovabs(int registerSize, int options, _Op rmRel) {
-      if (_is32Bit) {
-        // There is no relative addressing, just decide whether to use MOV
-        // encoded with MOD R/M or absolute.
-        return !_test(options, _IO.kX86_ModMR | _IO.kX86_ModRM);
-      }
-      if (rmRel.addrType == _Addr.kRel ||
-          _test(options, _IO.kX86_ModMR | _IO.kX86_ModRM)) {
-        return false;
-      }
-      final addrValue = rmRel.offset;
-      final baseAddress = code.baseAddress;
-      if (rmRel.addrType == _Addr.kDefault &&
-          baseAddress != null &&
-          !rmRel.hasSegment()) {
-        final instructionSize = (rmRel.segmentId != 0 ? 1 : 0) +
-            (registerSize == 2 ? 1 : 0) +
-            (registerSize == 8 || _test(options, _IO.kX86_Rex) ? 1 : 0) +
-            1 +
-            8;
-        final rip64 = baseAddress + buffer.length + instructionSize;
-        if (_isIntN(32, addrValue - rip64)) return false;
-      } else {
-        if (_isIntN(32, addrValue)) return false;
-      }
-      return addrValue < 0 || addrValue > 0xFFFFFFFF;
-    }
+    ciFlags = instInfo.dbFlags;
+    avx512 = instInfo.avx512Flags;
 
     // Signature of the first 3 operands.
     isign3 = o0.opType + (o1.opType << 3) + (o2.opType << 6);
@@ -804,18 +863,32 @@ final class X86Emitter {
     opReg = X86Opcode.extractModO(opcode);
     opcode |= instInfo.mainOpcode & 0xFF;
 
-    // FIXUP_GPB: BPL|SPL|SIL|DIL|R8B-15B force a REX prefix; AH|BH|CH|DH are
-    // encoded as 4..7 and disallow REX.
-    int fixupGpb(_Op regOp, int regId) {
-      if (!regOp.isGp8Hi()) {
-        if (regId >= 4) options |= _IO.kX86_Rex;
-        return regId;
-      }
-      options |= _IO.kX86_InvalidRex;
-      return regId + 4;
-    }
-
     var s = isNone ? _S.InvalidInstruction : _encodingStates[instInfo.encoding];
+    for (;;) {
+      final next = switch (_emitPartOf[s.index]) {
+        0 => _emitPart0(s),
+        1 => _emitPart1(s),
+        2 => _emitPart2(s),
+        3 => _emitPart3(s),
+        4 => _emitPart4(s),
+        5 => _emitPart5(s),
+        6 => _emitPart6(s),
+        7 => _emitPart7(s),
+        8 => _emitPart8(s),
+        9 => _emitPart9(s),
+        10 => _emitPart10(s),
+        11 => _emitPart11(s),
+        12 => _emitPart12(s),
+        13 => _emitPart13(s),
+        _ => throw StateError('$s'),
+      };
+      if (next == null) return;
+      s = next;
+    }
+  }
+
+  /// States encNone, encX86Op, encX86Op_Mod11RM... of [_emit].
+  _S? _emitPart0(_S s) {
     loop:
     while (true) {
       switch (s) {
@@ -1316,6 +1389,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encX86Arith, encX86Bswap, encX86Bt... of [_emit].
+  _S? _emitPart1(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encX86Arith:
           if (isign3 == 9 /* ENC_OPS2(Reg, Reg) */) {
             opcode = _addArithBySize(opcode, o0.x86RmSize);
@@ -1734,6 +1818,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encX86Imul, encX86In, encX86Ins... of [_emit].
+  _S? _emitPart2(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encX86Imul:
           // First process all forms distinct of `kEncodingX86M_OptB_MulDiv`.
           if (isign3 == 265 /* ENC_OPS3(Reg, Reg, Imm) */) {
@@ -2103,6 +2198,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encX86Mov, encX86Movabs, encX86MovsxMovzx... of [_emit].
+  _S? _emitPart3(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encX86Mov:
           // Reg <- Reg
           if (isign3 == 9 /* ENC_OPS2(Reg, Reg) */) {
@@ -2594,6 +2700,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encX86Outs, encX86Pushw, encX86Push... of [_emit].
+  _S? _emitPart4(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encX86Outs:
           if (isign3 == 17 /* ENC_OPS2(Reg, Mem) */) {
             if (o0.id != _kIdDx || !isImplicitMem(o1, _kIdSi)) {
@@ -3003,6 +3120,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encX86Test, encX86Xchg, encX86Xadd... of [_emit].
+  _S? _emitPart5(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encX86Test:
           if (isign3 == 9 /* ENC_OPS2(Reg, Reg) */) {
             if (o0.x86RmSize != o1.x86RmSize) {
@@ -3475,6 +3603,17 @@ final class X86Emitter {
         // Ext Instructions (Legacy Extensions)
         // ------------------------------------
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encExtPextrw, encExtExtract, encExtMov... of [_emit].
+  _S? _emitPart6(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encExtPextrw:
           if (isign3 == 265 /* ENC_OPS3(Reg, Reg, Imm) */) {
             opcode = _add66hIf(opcode, o1.isVec128());
@@ -3958,6 +4097,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encExtRmi, encExtRmi_P, encExtExtrq... of [_emit].
+  _S? _emitPart7(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encExtRmi:
           immValue = o2.imm;
           immSize = 1;
@@ -4458,6 +4608,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encVexRvm, CaseVexRvm, encVexRvm_ZDX_Wx... of [_emit].
+  _S? _emitPart8(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encVexRvm:
         case _S.CaseVexRvm:
           if (isign3 == 73 /* ENC_OPS3(Reg, Reg, Reg) */) {
@@ -4928,6 +5089,17 @@ final class X86Emitter {
             continue loop;
           }
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encVexRvmRmi, encVexRvmRmvRmi, encVexRvmMr... of [_emit].
+  _S? _emitPart9(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encVexRvmRmi:
           if (isign3 == 73 /* ENC_OPS3(Reg, Reg, Reg) */) {
             opReg = packRegAndVvvvv(o0.id, o1.id);
@@ -5423,6 +5595,17 @@ final class X86Emitter {
         // FMA4 Instructions
         // -----------------
 
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States encFma4_Lx, encFma4, encAmxCfg... of [_emit].
+  _S? _emitPart10(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.encFma4_Lx:
           // It's fine to just check the first operand, second is just for sanity.
           opcode |= opcodeLBySize(o0.x86RmSize | o1.x86RmSize);
@@ -5808,6 +5991,17 @@ final class X86Emitter {
 
           s = _S.EmitModSib;
           continue loop;
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States EmitModSib, EmitFpuOp, EmitVexOp... of [_emit].
+  _S? _emitPart11(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.EmitModSib:
           if ((rmInfo & (_kMemInfoIndex | _kMemInfo67H_X86)) == 0) {
             // ==========|> [BASE + DISP8|DISP32].
@@ -6171,6 +6365,17 @@ final class X86Emitter {
 
           s = _S.EmitVexEvexR;
           continue loop; // (after block)
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States EmitVexEvexR, EmitVexEvexM, EmitJmpCall... of [_emit].
+  _S? _emitPart12(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.EmitVexEvexR:
           {
             // Construct `x` - a complete EVEX|VEX prefix.
@@ -6667,6 +6872,17 @@ final class X86Emitter {
 
           s = _S.EmitRel;
           continue loop; // (after block)
+        default:
+          return s;
+      }
+    }
+  }
+
+  /// States EmitRel, CaseX86PushPop_Gp, CaseFpuArith_Reg... of [_emit].
+  _S? _emitPart13(_S s) {
+    loop:
+    while (true) {
+      switch (s) {
         case _S.EmitRel:
           {
             // ASMJIT_ASSERT(relSize == 1 || relSize == 4);
@@ -6678,7 +6894,7 @@ final class X86Emitter {
 
             final fixup =
                 code.newFixup(label!, section.id, offset, relOffset, of);
-            if (re != null) fixup.labelOrRelocId = re.id;
+            if (re != null) fixup.labelOrRelocId = re!.id;
 
             // Emit dummy zeros, must be patched later when the reference becomes known.
             _w.emitZeros(relSize);
@@ -6754,7 +6970,7 @@ final class X86Emitter {
           if ((rmInfo & _kMemInfoBaseLabel) != 0) {
             // [LABEL->ABS].
             label = rmRel!.label;
-            re = code.newRelocEntry(RelocType.relToAbs);
+            final re = this.re = code.newRelocEntry(RelocType.relToAbs);
 
             re.sourceSectionId = section.id;
             re.sourceOffset = instStart;
@@ -6780,7 +6996,7 @@ final class X86Emitter {
             }
           } else {
             // [RIP->ABS].
-            re = code.newRelocEntry(RelocType.relToAbs);
+            final re = this.re = code.newRelocEntry(RelocType.relToAbs);
 
             re.sourceSectionId = section.id;
             re.targetSectionId = section.id;
@@ -6899,7 +7115,7 @@ final class X86Emitter {
           lastOptions = options;
           lastRelSize = relSize;
           lastImmSize = immSize;
-          return;
+          return null;
 
         case _S.InvalidInstruction:
           _fail('InvalidInstruction', instId, opArray);
@@ -6941,6 +7157,8 @@ final class X86Emitter {
           _fail('InvalidAddressIndex', instId, opArray);
         case _S.InvalidAddress64Bit:
           _fail('InvalidAddress64Bit', instId, opArray);
+        default:
+          return s;
       }
     }
   }
@@ -7341,4 +7559,222 @@ const _encodingStates = [
   _S.encAmxRm,
   _S.encAmxMr,
   _S.encAmxRmv,
+];
+
+/// The `_emitPart<N>()` method of every state of [_S] (in the order of
+/// [_S]); written by tool/upstream_port/split_emit.py.
+const _emitPartOf = <int>[
+  0, // encNone
+  0, // encX86Op
+  0, // encX86Op_Mod11RM
+  0, // encX86Op_Mod11RM_I8
+  0, // encX86Op_xAddr
+  0, // encX86Op_xAX
+  0, // encX86Op_xDX_xAX
+  0, // encX86Op_MemZAX
+  0, // encX86I_xAX
+  0, // encX86M_NoMemSize
+  0, // encX86M
+  0, // encX86M_NoSize
+  0, // CaseX86M_NoSize
+  0, // encX86M_GPB_MulDiv
+  0, // CaseX86M_GPB_MulDiv
+  0, // encX86M_GPB
+  0, // encX86M_Only_EDX_EAX
+  0, // encX86M_Only
+  0, // encX86M_Nop
+  0, // encX86R_FromM
+  0, // encX86R32_EDX_EAX
+  0, // encX86R_Native
+  0, // encX86Rm
+  0, // encX86Rm_NoSize
+  0, // encX86Rm_Raw66H
+  0, // encX86Mr
+  0, // encX86Mr_NoSize
+  1, // encX86Arith
+  1, // encX86Bswap
+  1, // encX86Bt
+  1, // encX86Call
+  1, // encX86Cmpxchg
+  1, // encX86Cmpxchg8b_16b
+  1, // encX86Crc
+  1, // encX86Enter
+  2, // encX86Imul
+  2, // encX86In
+  2, // encX86Ins
+  2, // encX86IncDec
+  2, // encX86Int
+  2, // encX86Jcc
+  2, // encX86JecxzLoop
+  2, // encX86Jmp
+  2, // encX86JmpRel
+  2, // encX86LcallLjmp
+  2, // encX86Lea
+  3, // encX86Mov
+  3, // encX86Movabs
+  3, // encX86MovsxMovzx
+  3, // encX86MovntiMovdiri
+  3, // encX86EnqcmdMovdir64b
+  3, // encX86Out
+  4, // encX86Outs
+  4, // encX86Pushw
+  4, // encX86Push
+  4, // encX86Pop
+  4, // encX86Ret
+  4, // encX86Rot
+  4, // encX86Set
+  4, // encX86ShldShrd
+  4, // encX86StrRm
+  4, // encX86StrMr
+  4, // encX86StrMm
+  5, // encX86Test
+  5, // encX86Xchg
+  5, // encX86Xadd
+  5, // encX86Fence
+  5, // encX86Bndmov
+  5, // encFpuOp
+  5, // encFpuArith
+  5, // encFpuCom
+  5, // encFpuFldFst
+  5, // encFpuM
+  5, // encFpuRDef
+  5, // encFpuR
+  5, // encFpuStsw
+  6, // encExtPextrw
+  6, // encExtExtract
+  6, // encExtMov
+  6, // encExtMovbe
+  6, // encExtMovd
+  6, // CaseExtMovd
+  6, // encExtMovq
+  6, // encExtRm_XMM0
+  6, // encExtRm_ZDI
+  6, // encExtRm_Wx
+  6, // encExtRm_Wx_GpqOnly
+  6, // encExtRm
+  6, // CaseExtRm
+  6, // encExtRm_P
+  6, // encExtRmRi
+  6, // encExtRmRi_P
+  7, // encExtRmi
+  7, // encExtRmi_P
+  7, // encExtExtrq
+  7, // encExtInsertq
+  7, // encExt3dNow
+  7, // encVexOp
+  7, // encVexOpMod
+  7, // encVexKmov
+  7, // encVexR_Wx
+  7, // encVexM
+  7, // encVexMr_Lx
+  7, // encVexMr_VM
+  7, // encVexMri_Vpextrw
+  7, // encVexMvr_Wx
+  7, // encVexMri_Lx
+  7, // encVexMri
+  7, // CaseVexMri
+  7, // encVexRm_ZDI
+  7, // encVexRm_Wx
+  7, // encVexRm_Lx_Narrow
+  7, // encVexRm_Lx_Bcst
+  7, // encVexRm_Lx
+  7, // encVexRm
+  7, // CaseVexRm
+  7, // encVexRm_VM
+  7, // encVexRmi_Wx
+  7, // encVexRmi_Lx
+  7, // encVexRmi
+  7, // CaseVexRmi
+  8, // encVexRvm
+  8, // CaseVexRvm
+  8, // encVexRvm_ZDX_Wx
+  8, // encVexRvm_Wx
+  8, // encVexRvm_Lx_KEvex
+  8, // encVexRvm_Lx
+  8, // encVexRvm_Lx_2xK
+  8, // encVexRvmr_Lx
+  8, // encVexRvmr
+  8, // encVexRvmi_KEvex
+  8, // encVexRvmi_Lx_KEvex
+  8, // encVexRvmi_Lx
+  8, // encVexRvmi
+  8, // VexRvmi
+  8, // encVexRmv_Wx
+  8, // encVexRmv
+  8, // encVexRmvRm_VM
+  8, // encVexRmv_VM
+  8, // encVexRmvi
+  8, // encVexMovdMovq
+  8, // encVexRmMr_Lx
+  8, // encVexRmMr
+  8, // encVexRvmRmv
+  8, // encVexRvmRmi_Lx
+  9, // encVexRvmRmi
+  9, // encVexRvmRmvRmi
+  9, // encVexRvmMr
+  9, // encVexRvmMvr_Lx
+  9, // encVexRvmMvr
+  9, // encVexRvmVmi_Lx_MEvex
+  9, // encVexRvmVmi_Lx
+  9, // encVexRvmVmi
+  9, // encVexVm_Wx
+  9, // encVexVm
+  9, // encVexVmi_Lx_MEvex
+  9, // encVexVmi_Lx
+  9, // encVexVmi
+  9, // CaseVexVmi_AfterImm
+  9, // encVexVmi4_Wx
+  9, // encVexRvrmRvmr_Lx
+  9, // encVexRvrmRvmr
+  9, // encVexRvrmiRvmri_Lx
+  9, // encVexMovssMovsd
+  10, // encFma4_Lx
+  10, // encFma4
+  10, // encAmxCfg
+  10, // encAmxR
+  10, // encAmxRm
+  10, // encAmxMr
+  10, // encAmxRmv
+  10, // EmitX86OpMovAbs
+  10, // EmitX86Op
+  10, // EmitX86OpReg
+  10, // EmitX86OpImplicitMem
+  10, // EmitX86R
+  10, // EmitX86RFromM
+  10, // EmitX86M
+  11, // EmitModSib
+  11, // EmitFpuOp
+  11, // EmitVexOp
+  12, // EmitVexEvexR
+  12, // EmitVexEvexM
+  12, // EmitJmpCall
+  13, // EmitRel
+  13, // CaseX86PushPop_Gp
+  13, // CaseFpuArith_Reg
+  13, // CaseFpuArith_Mem
+  13, // CaseVexRvm_R
+  13, // EmitModSib_LabelRip_X86
+  13, // EmitModVSib
+  13, // EmitJmpCallRel
+  13, // EmitDone
+  13, // InvalidInstruction
+  13, // AmbiguousOperandSize
+  13, // InvalidAddress
+  13, // OperandSizeMismatch
+  13, // Failed
+  13, // InvalidRexPrefix
+  13, // InvalidEROrSAE
+  13, // InvalidDisplacement
+  13, // OutOfMemory
+  13, // InvalidSegment
+  13, // InvalidRepPrefix
+  13, // InvalidLabel
+  13, // InvalidImmediate
+  13, // InvalidBroadcast
+  13, // InvalidXReleasePrefix
+  13, // InvalidXAcquirePrefix
+  13, // InvalidPhysId
+  13, // InvalidLockPrefix
+  13, // InvalidAddressIndex
+  13, // InvalidAddress64Bit
 ];
