@@ -18,6 +18,10 @@
 # Set ONLY="<name> <name>..." (basenames without .cpp) to compile only those
 # programs (the library build is incremental, so re-running is cheap).
 #
+# Everything (library and dumps) is compiled with -ffp-contract=off: clang
+# fuses a*b+c into FMA on arm64 by default, which Dart never does (and the
+# x86_64 baseline can't), so arm64 and x86_64 results would differ.
+#
 # The dump programs include upstream's private headers (blend2d/core/*_p.h,
 # blend2d/support/*_p.h), so they are compiled with the same defines as the
 # library and -I<blend2d-src> -I<asmjit-src>.
@@ -57,6 +61,7 @@ echo "blend2d: $B2D"
 echo "asmjit:  $AJ"
 cmake -S "$B2D" -B "$OUT/lib" -DCMAKE_BUILD_TYPE=Release \
   -DBLEND2D_STATIC=ON -DBLEND2D_TEST=ON -DASMJIT_DIR="$AJ" $CMAKE_ARCH \
+  -DCMAKE_CXX_FLAGS=-ffp-contract=off \
   > "$OUT/cmake.log"
 cmake --build "$OUT/lib" -j 8 --target blend2d bl_test_runner \
   > "$OUT/build.log"
@@ -77,7 +82,7 @@ for src in "$HERE"/*.cpp; do
       *) continue ;;
     esac
   fi
-  clang++ -std=c++17 -O1 $ARCH_FLAGS -fno-exceptions -fno-rtti \
+  clang++ -std=c++17 -O1 $ARCH_FLAGS -ffp-contract=off -fno-exceptions -fno-rtti \
     -DBL_STATIC -DASMJIT_STATIC -DASMJIT_NO_FOREIGN -DASMJIT_NO_STDCXX \
     -DASMJIT_ABI_NAMESPACE=abi_bl \
     -I"$B2D" -I"$AJ" "$src" $LIBS $EXTRA -o "$OUT/$name"

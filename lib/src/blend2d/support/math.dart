@@ -544,9 +544,9 @@ abstract final class Math {
       a.isFinite && b.isFinite && c.isFinite && d.isFinite;
 
   static bool isNear(double x, double y, [double eps = epsilon]) =>
-      (x - y).abs() <= eps;
+      blAbs(x - y) <= eps;
 
-  static bool isNearZero(double x, [double eps = epsilon]) => x.abs() <= eps;
+  static bool isNearZero(double x, [double eps = epsilon]) => blAbs(x) <= eps;
 
   static bool isNearZeroPositive(double x, [double eps = epsilon]) =>
       x >= 0.0 && x <= eps;
@@ -704,8 +704,24 @@ abstract final class Math {
       y = t;
     }
     if (x == 0.0) return 0.0;
-    final double r = y / x;
-    return x * math.sqrt(1.0 + r * r);
+
+    // Scale into a range where squares can't overflow or underflow (powers
+    // of two, so the scaling is exact).
+    double scale = 1.0;
+    if (x > 1e150) {
+      scale = 4.149515568880993e180; // 2^600
+    } else if (x < 1e-150) {
+      scale = 2.409919865102884e-181; // 2^-600
+    }
+    if (scale != 1.0) {
+      x /= scale;
+      y /= scale;
+    }
+
+    // A compensated version (Dekker products + a Newton step) agrees with
+    // the recorded upstream (Apple libm) results less often than the plain
+    // formula, which matches ~97% of them exactly and the rest within 1 ulp.
+    return math.sqrt(x * x + y * y) * scale;
   }
 
   static double sin(double x) => blSin(x);
@@ -728,129 +744,29 @@ abstract final class Math {
   /// `fast_lerp(a, b)`.
   static double fastLerpHalf(double a, double b) => 0.5 * (a + b);
 
-  /// `quad_roots(dst, a, b, c, t_min, t_max)`.
-  static int quadRoots(List<double> dst, double a, double b, double c,
-      double tMin, double tMax) {
-    final double d = _maxD(b * b - 4.0 * a * c, 0.0);
-    final double s = sqrt(d);
-    final double q = -0.5 * (b + copySign(s, b));
+  /// `quad_roots()` (see the top-level [quadRoots]).
+  static int quadRoots(Float64List dst, double a, double b, double c,
+          double tMin, double tMax) =>
+      _quadRoots(dst, 0, a, b, c, tMin, tMax);
 
-    final double t0 = q / a;
-    final double t1 = c / q;
-
-    final double x0 = _min(t0, t1);
-    final double x1 = _max(t1, t0);
-
-    dst[0] = x0;
-    int n = (x0 >= tMin && x0 <= tMax) ? 1 : 0;
-
-    dst[n] = x1;
-    n += (x1 > x0 && x1 >= tMin && x1 <= tMax) ? 1 : 0;
-    return n;
-  }
-
-  /// `simplified_quad_roots(dst, a, b, c)`.
+  /// `simplified_quad_roots()` (see the top-level [simplifiedQuadRoots]).
   static int simplifiedQuadRoots(
-      List<double> dst, double a, double b, double c) {
-    final double d = _maxD(b * b - 4.0 * a * c, 0.0);
-    final double s = sqrt(d);
-    final double q = -0.5 * (b + copySign(s, b));
-    dst[0] = q / a;
-    dst[1] = c / q;
-    return 2;
-  }
+          Float64List dst, double a, double b, double c) =>
+      _simplifiedQuadRoots(dst, 0, a, b, c);
 
-  /// `cubic_roots(dst, poly, t_min, t_max)` (math.cpp).
+  /// `cubic_roots(dst, poly, t_min, t_max)` (see the top-level
+  /// [cubicRoots]).
   static int cubicRoots(
-      List<double> dst, List<double> poly, double tMin, double tMax) {
-    const double k1Div3 = 1.0 / 3.0;
-    const double k1Div6 = 1.0 / 6.0;
-    const double k1Div9 = 1.0 / 9.0;
-    const double k1Div27 = 1.0 / 27.0;
-
-    int nRoots = 0;
-    final double norm = poly[0];
-    double a = poly[1];
-    double b = poly[2];
-    double c = poly[3];
-
-    if (norm == 0.0) return quadRoots(dst, a, b, c, tMin, tMax);
-
-    // Convert to a normalized form `x^3 + Ax^2 + Bx + C == 0`.
-    a /= norm;
-    b /= norm;
-    c /= norm;
-
-    // Substitute x = y - A/3 to eliminate quadric term `x^3 + px + q = 0`.
-    final double sa = a * a;
-    final double p = -k1Div9 * sa + k1Div3 * b;
-    final double q = (k1Div27 * sa - k1Div6 * b) * a + 0.5 * c;
-
-    // Use Cardano's formula.
-    final double p3 = p * p * p;
-    final double d = q * q + p3;
-
-    // Resubstitution constant.
-    final double sub = -k1Div3 * a;
-
-    if (isNearZero(d)) {
-      // One triple solution.
-      if (isNearZero(q)) {
-        dst[0] = sub;
-        return (sub >= tMin && sub <= tMax) ? 1 : 0;
-      }
-
-      // One single and one double solution.
-      final double u = cbrt(-q);
-      nRoots = 2;
-      dst[0] = sub + 2.0 * u;
-      dst[1] = sub - u;
-
-      // Sort.
-      if (dst[0] > dst[1]) _swap(dst, 0, 1);
-    } else if (d < 0.0) {
-      // Three real solutions.
-      final double phi = k1Div3 * acos(-q / sqrt(-p3));
-      final double t = 2.0 * sqrt(-p);
-
-      nRoots = 3;
-      dst[0] = sub + t * cos(phi);
-      dst[1] = sub - t * cos(phi + kPI_DIV_3);
-      dst[2] = sub - t * cos(phi - kPI_DIV_3);
-
-      // Sort.
-      if (dst[0] > dst[1]) _swap(dst, 0, 1);
-      if (dst[1] > dst[2]) _swap(dst, 1, 2);
-      if (dst[0] > dst[1]) _swap(dst, 0, 1);
-    } else {
-      // One real solution.
-      final double sqrtD = sqrt(d);
-      final double u = cbrt(sqrtD - q);
-      final double v = -cbrt(sqrtD + q);
-
-      nRoots = 1;
-      dst[0] = sub + u + v;
-    }
-
-    int n = 0;
-    for (int i = 0; i < nRoots; i++) {
-      if (dst[i] >= tMin && dst[i] <= tMax) dst[n++] = dst[i];
-    }
-    return n;
-  }
-
-  static void _swap(List<double> a, int i, int j) {
-    final double t = a[i];
-    a[i] = a[j];
-    a[j] = t;
-  }
-
-  // `bl_min` / `bl_max` of upstream: `b < a ? b : a` / `a < b ? b : a`.
-  static double _min(double a, double b) => b < a ? b : a;
-  static double _max(double a, double b) => a < b ? b : a;
-
-  static double _maxD(double a, double b) => a < b ? b : a;
+          Float64List dst, Float64List poly, double tMin, double tMax) =>
+      _cubicRoots(dst, 0, poly, tMin, tMax);
 }
+
+const int Function(Float64List, int, double, double, double, double, double)
+    _quadRoots = quadRoots;
+const int Function(Float64List, int, double, double, double)
+    _simplifiedQuadRoots = simplifiedQuadRoots;
+const int Function(Float64List, int, Float64List, double, double) _cubicRoots =
+    cubicRoots;
 
 /// Integer `bl_clamp()`.
 int blClampInt(int x, int lo, int hi) => blMinInt(hi, blMaxInt(lo, x));

@@ -435,11 +435,21 @@ abstract final class IntOps {
   static int clampToWordU32(int x) =>
       (x & kMask32) > 0xFFFF ? 0xFFFF : (x & kMask32);
 
-  /// `pmod(x, y)` for signed values (`x % y` adjusted to `[0, y)` for a
-  /// positive `y`), computed with C's truncated `%`.
+  /// `pmod<int32_t>(x, y)`, exactly as upstream computes it:
+  /// `result = x % y; result + (y + (result >> 31))` (wrapping `int32_t`
+  /// arithmetic). NOTE: despite its name this doesn't give `x mod y`: a
+  /// non-negative remainder gets `y` added and a negative one `y - 1`
+  /// (proven by tool/upstream_blend2d/support_dump.cpp); nothing in Blend2D
+  /// calls it, the port keeps upstream's arithmetic.
+  static int pmodI32(int x, int y) {
+    final int result = toI32(x).remainder(toI32(y));
+    return toI32(result + (toI32(y) + (result >> 31)));
+  }
+
+  /// `pmod<int64_t>(x, y)` (same arithmetic as [pmodI32] on 64 bits).
   static int pmod(int x, int y) {
     final int result = x.remainder(y);
-    return result + (y & (result >> 63));
+    return result + (y + (result >> 63));
   }
 
   /// `pmod(x, y)` for unsigned values.
