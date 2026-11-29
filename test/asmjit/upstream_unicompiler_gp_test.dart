@@ -3,7 +3,7 @@
 // operations, with upstream's inputs and expected values.
 //
 // x86: the GP profiles of `test_x86_ops()` filtered by the host features
-// (baseline, +ADX/BMI, +BMI2/LZCNT/POPCNT, all host features). AArch64: the
+// (baseline, +ADX/BMI, +BMI2/LZCNT/MOVBE/POPCNT, all host features). AArch64: the
 // host features (`test_a64_ops()`).
 import 'package:asmjit/asmjit.dart';
 import 'package:test/test.dart';

@@ -798,8 +798,7 @@ CpuFeatures _base() => CpuFeatures()
     X86Feature.kSSE2,
   ]);
 
-/// The GP profiles of `test_x86_ops()` (MOVBE is left out: the UniCompiler
-/// port does not use it yet).
+/// The GP profiles of `test_x86_ops()`.
 List<FeatureProfile> x86GpProfiles(CpuFeatures hostFeatures) {
   final profiles = List<CpuFeatures>.generate(4, (_) => CpuFeatures());
   profiles[0] = _base();
@@ -811,6 +810,7 @@ List<FeatureProfile> x86GpProfiles(CpuFeatures hostFeatures) {
     ..addAll(const [
       X86Feature.kBMI2,
       X86Feature.kLZCNT,
+      X86Feature.kMOVBE,
       X86Feature.kPOPCNT,
     ]);
 
@@ -819,10 +819,6 @@ List<FeatureProfile> x86GpProfiles(CpuFeatures hostFeatures) {
 }
 
 /// The SIMD profiles of `test_x86_ops()` (SSE2+, AVX+, and AVX512+ cases).
-/// Extensions the UniCompiler port does not use yet (MOVBE, AVX_IFMA,
-/// AVX_NE_CONVERT, AVX_VNNI*, AVX512_IFMA/VBMI/BITALG/VBMI2/VPOPCNTDQ/BF16/
-/// FP16) are left out, so those profiles reduce to the previous one and are
-/// skipped.
 List<FeatureProfile> x86SimdProfiles(CpuFeatures hostFeatures) {
   final p = List<CpuFeatures>.generate(15, (_) => CpuFeatures());
   p[0] = _base();
@@ -836,6 +832,7 @@ List<FeatureProfile> x86SimdProfiles(CpuFeatures hostFeatures) {
       X86Feature.kBMI,
       X86Feature.kBMI2,
       X86Feature.kLZCNT,
+      X86Feature.kMOVBE,
       X86Feature.kPOPCNT,
     ]);
   p[5] = CpuFeatures.from(p[4])..add(X86Feature.kPCLMULQDQ);
@@ -848,7 +845,14 @@ List<FeatureProfile> x86SimdProfiles(CpuFeatures hostFeatures) {
       X86Feature.kVAES,
       X86Feature.kVPCLMULQDQ,
     ]);
-  p[9] = CpuFeatures.from(p[8]);
+  p[9] = CpuFeatures.from(p[8])
+    ..addAll(const [
+      X86Feature.kAVX_IFMA,
+      X86Feature.kAVX_NE_CONVERT,
+      X86Feature.kAVX_VNNI,
+      X86Feature.kAVX_VNNI_INT8,
+      X86Feature.kAVX_VNNI_INT16,
+    ]);
   // We start deliberately from a profile that doesn't contains AVX_xxx
   // extensions as these didn't exist when the first AVX512 CPUs were shipped.
   p[10] = CpuFeatures.from(p[8])
@@ -859,9 +863,17 @@ List<FeatureProfile> x86SimdProfiles(CpuFeatures hostFeatures) {
       X86Feature.kAVX512_CD,
       X86Feature.kAVX512_VL,
     ]);
-  p[11] = CpuFeatures.from(p[10]);
-  p[12] = CpuFeatures.from(p[11])..add(X86Feature.kAVX512_VNNI);
-  p[13] = CpuFeatures.from(p[12]);
+  p[11] = CpuFeatures.from(p[10])
+    ..addAll(const [X86Feature.kAVX512_IFMA, X86Feature.kAVX512_VBMI]);
+  p[12] = CpuFeatures.from(p[11])
+    ..addAll(const [
+      X86Feature.kAVX512_BITALG,
+      X86Feature.kAVX512_VBMI2,
+      X86Feature.kAVX512_VNNI,
+      X86Feature.kAVX512_VPOPCNTDQ,
+    ]);
+  p[13] = CpuFeatures.from(p[12])
+    ..addAll(const [X86Feature.kAVX512_BF16, X86Feature.kAVX512_FP16]);
   p[14] = hostFeatures;
   return _filterProfiles(p, hostFeatures);
 }
