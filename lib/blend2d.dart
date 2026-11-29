@@ -41,7 +41,24 @@ export 'src/blend2d/core/path.dart'
         blPathStrokeToSink;
 export 'src/blend2d/core/api.dart';
 export 'src/blend2d/core/array.dart' hide ArrayInternal;
+export 'src/blend2d/core/format.dart' hide FormatInternal;
+export 'src/blend2d/core/geometry_int.dart';
+export 'src/blend2d/core/image.dart' hide ImageInternal;
 export 'src/blend2d/core/object.dart';
+export 'src/blend2d/core/pixelconverter.dart'
+    show
+        BLPixelConverter,
+        BLPixelConverterCore,
+        BLPixelConverterCreateFlags,
+        BLPixelConverterFunc,
+        BLPixelConverterOptions,
+        blPixelConverterAssign,
+        blPixelConverterConvert,
+        blPixelConverterCreate,
+        blPixelConverterDestroy,
+        blPixelConverterInit,
+        blPixelConverterInitWeak,
+        blPixelConverterReset;
 export 'src/blend2d/core/result.dart';
 export 'src/blend2d/core/rgba.dart';
 export 'src/blend2d/core/runtime.dart';

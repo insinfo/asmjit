@@ -119,8 +119,10 @@ final class BLFormatInfo {
     setShifts(shifts4[0], shifts4[1], shifts4[2], shifts4[3]);
   }
 
-  /// Creates an indexed format info.
-  BLFormatInfo.indexed(this.depth, this.flags, this.palette);
+  /// Creates an indexed format info ([BLFormatFlags.kIndexed] is added to
+  /// [flags]); [palette] must have `1 << depth` entries.
+  BLFormatInfo.indexed(this.depth, int flags, this.palette)
+      : flags = flags | BLFormatFlags.kIndexed;
 
   int get rSize => sizes[0];
   int get gSize => sizes[1];
