@@ -15,6 +15,9 @@
 # - Sources default to referencias/blend2d-master and referencias/asmjit-master
 #   of the main checkout (they are untracked; never copy them into the repo).
 #
+# Set ONLY="<name> <name>..." (basenames without .cpp) to compile only those
+# programs (the library build is incremental, so re-running is cheap).
+#
 # The dump programs include upstream's private headers (blend2d/core/*_p.h,
 # blend2d/support/*_p.h), so they are compiled with the same defines as the
 # library and -I<blend2d-src> -I<asmjit-src>/src.
@@ -68,6 +71,12 @@ n=0
 for src in "$HERE"/*.cpp; do
   [ -f "$src" ] || continue
   name="$(basename "$src" .cpp)"
+  if [ -n "$ONLY" ]; then
+    case " $ONLY " in
+      *" $name "*) ;;
+      *) continue ;;
+    esac
+  fi
   clang++ -std=c++17 -O1 $ARCH_FLAGS -fno-exceptions -fno-rtti \
     -DBL_STATIC -DASMJIT_STATIC -DASMJIT_NO_FOREIGN -DASMJIT_NO_STDCXX \
     -DASMJIT_ABI_NAMESPACE=abi_bl \
