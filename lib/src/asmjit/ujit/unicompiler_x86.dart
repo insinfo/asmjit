@@ -924,7 +924,9 @@ mixin UniCompilerX86 on UniCompilerBase {
               _emitX86(X86InstId.kVmovd, [x, expanded]);
               _emitX86(X86InstId.kVpshufd, [x, x, Imm(_shufImm4(0, 0, 0, 0))]);
               if (dst is! X86Xmm) {
-                _emitX86(X86InstId.kVinsertf128, [dst, dst, x, Imm(0)]);
+                // Deviation, see [_avxBroadcastHighLane].
+                _emitX86(X86InstId.kVinsertf128,
+                    [dst, dst, x, Imm(_avxBroadcastHighLane)]);
               }
               return;
             }
@@ -979,7 +981,9 @@ mixin UniCompilerX86 on UniCompilerBase {
               }
             }
             if (dst is! X86Xmm) {
-              _emitX86(X86InstId.kVinsertf128, [dst, dst, dstXmm, Imm(0)]);
+              // Deviation, see [_avxBroadcastHighLane].
+              _emitX86(X86InstId.kVinsertf128,
+                  [dst, dst, dstXmm, Imm(_avxBroadcastHighLane)]);
             }
             return;
           }
@@ -3603,6 +3607,20 @@ mixin UniCompilerX86 on UniCompilerBase {
       }
     }
   }
+
+  /// The lane of the `vinsertf128 ymm, ymm, xmm, lane` that completes the
+  /// 256-bit broadcasts of `emit_2v()` without AVX2 (from a GP or an XMM
+  /// register, and the 8/16-bit ones also from memory).
+  ///
+  /// Deviation from upstream (a proven upstream bug, see
+  /// tool/upstream_repro/ujit_avx_broadcast.cpp, run on an AVX2 CPU with
+  /// the AVX-only features and the width forced to 256 bits): upstream
+  /// inserts the low half into itself (lane 0), and the VEX.128
+  /// instructions that made the low half zeroed the high half, so the upper
+  /// 16 bytes of the broadcast are 0. The port inserts it into the high
+  /// half (lane 1). Upstream's `max_vec_width_from_cpu_features()` requires
+  /// AVX2 for 256 bits, so this code only runs when the width is forced.
+  static const int _avxBroadcastHighLane = 1;
 
   /// `mem.clone_index(index)`: keeps the other attributes (a stack area is
   /// a register home of its virtual register).
