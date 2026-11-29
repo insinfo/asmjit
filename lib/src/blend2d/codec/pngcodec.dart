@@ -10,6 +10,15 @@
 // Upstream aligns the temporary deinterlacing buffer to 16 bytes (inside the
 // last interlace pass or in an extra allocation); its content never depends
 // on the alignment, so the port uses the unaligned position.
+//
+// DEVIATION (upstream bug, proven by running upstream - EXC_BAD_ACCESS in
+// `decoder_read_info_impl()`, see section `png_short_info` of
+// tool/upstream_blend2d/codec_dump.cpp): `decoder_read_info_internal()`
+// creates its chunk reader with `end = p + size - 8`, so for 33..40 bytes of
+// data the reader is past `end` after IHDR, `remaining_bytes()` wraps around
+// and the APNG detection loop reads chunks beyond the data. In the port the
+// remaining size is negative there, so the loop sees no chunk (for other
+// sizes the behavior is upstream's).
 
 import 'dart:typed_data';
 
@@ -1082,6 +1091,10 @@ void _deinterlaceBytes(
 // bl::Png::Codec - Decoder - ChunkReader
 // ======================================
 
+/// `ChunkReader` - the asserts check the bounds of the data instead of
+/// `end` (upstream's `BL_ASSERT`s compare with `end`, which is 8 bytes before
+/// the end of the data in `decoder_read_info_internal()`, see the file
+/// comment; release builds read those bytes).
 final class _ChunkReader {
   final Uint8List data;
   int ptr;
@@ -1092,7 +1105,7 @@ final class _ChunkReader {
   int remainingBytes() => end - ptr;
 
   void advance(int size) {
-    assert(size <= remainingBytes());
+    assert(ptr + size <= data.length);
     ptr += size;
   }
 
@@ -1128,17 +1141,17 @@ final class _ChunkReader {
   }
 
   int readUInt8(int offset) {
-    assert(offset + 1 <= remainingBytes());
+    assert(ptr + offset + 1 <= data.length);
     return data[ptr + offset];
   }
 
   int readUInt16(int offset) {
-    assert(offset + 2 <= remainingBytes());
+    assert(ptr + offset + 2 <= data.length);
     return _readU16BE(data, ptr + offset);
   }
 
   int readUInt32(int offset) {
-    assert(offset + 4 <= remainingBytes());
+    assert(ptr + offset + 4 <= data.length);
     return _readU32BE(data, ptr + offset);
   }
 }

@@ -6,7 +6,13 @@
 // Without arguments it decodes test/data/blend2d_codec/jpeg_leaves.jpg (the
 // 512x512 progressive JPEG of upstream's blend2d-testing resources). Compare
 // with upstream: `<build-dir>/codec_jpeg_dump bench <file> <iterations>`
-// (tool/upstream_blend2d/codec_jpeg_dump.cpp).
+// (tool/upstream_blend2d/codec_jpeg_dump.cpp; its bench mode decodes any
+// format with `read_from_data()`).
+//
+// `/tmp/bench_codecs --write <dir>` decodes jpeg_leaves.jpg and writes it as
+// <dir>/leaves.{bmp,png,qoi} (PNG at the default compression level) - the
+// port's encoders are byte-identical to upstream's, so these files are the
+// inputs for comparing the BMP/PNG/QOI decoders.
 
 import 'dart:io';
 import 'dart:typed_data';
@@ -45,6 +51,15 @@ void _benchDecode(String path) {
 }
 
 void main(List<String> args) {
+  if (args.length == 2 && args[0] == '--write') {
+    final BLImage img = BLImage();
+    img.readFromFile('test/data/blend2d_codec/jpeg_leaves.jpg');
+    for (final String ext in <String>['bmp', 'png', 'qoi']) {
+      final int r = img.writeToFile('${args[1]}/leaves.$ext');
+      stdout.writeln('${args[1]}/leaves.$ext: $r');
+    }
+    return;
+  }
   final List<String> files = args.isNotEmpty
       ? args
       : <String>['test/data/blend2d_codec/jpeg_leaves.jpg'];

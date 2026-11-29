@@ -11,7 +11,8 @@
 // index with a stride that is a multiple of 4; all Dart targets are little
 // endian like the hosts upstream's `MemOps::writeU32a()` is used on here).
 //
-// DEVIATION (upstream bug, proven by running upstream, see
+// DEVIATION (upstream bug, proven with an AddressSanitizer build of
+// upstream - heap-buffer-overflow WRITE in `decodeRLE8()`, see
 // tool/upstream_blend2d/codec_dump.cpp, section `bmp_rle_move_overflow`):
 // `decodeRLE4()` / `decodeRLE8()` handle a "move" escape whose target row
 // is the last row + 1 (`to_y == h`) by filling the remaining rows and then
