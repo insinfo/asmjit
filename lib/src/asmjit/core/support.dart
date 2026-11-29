@@ -166,10 +166,11 @@ int bitMaskMany(List<int> indices) {
   return mask;
 }
 
+/// `Support::fill_trailing_bits()` (64-bit): every bit below the most
+/// significant set bit of [value] set (0 for 0).
 int fillTrailingBits(int value) {
-  if (value == 0) return 1;
-  int leadingCount = clz(value);
-  return (-1 >>> leadingCount) | value;
+  final leadingCount = clz(value | 1);
+  return ((-1 >>> 1) >>> leadingCount) | value;
 }
 
 // Support - Is LSB & Consecutive Mask
@@ -186,8 +187,9 @@ bool isConsecutiveMask(int value) {
 // Support - Is Power of 2
 // =======================
 
+/// `Support::is_power_of_2()` of [x] as a 64-bit unsigned value.
 bool isPowerOf2(int x) {
-  return x > 0 && (x & (x - 1)) == 0;
+  return x != 0 && (x & (x - 1)) == 0;
 }
 
 bool isZeroOrPowerOf2(int x) {
@@ -238,10 +240,8 @@ int alignUpDiff(int x, int alignment) {
   return alignUp(x, alignment) - x;
 }
 
-int alignUpPowerOf2(int x) {
-  if (x <= 1) return 1;
-  return 1 << (64 - clz(x - 1));
-}
+/// `Support::align_up_power_of_2()` (64-bit; 0 stays 0).
+int alignUpPowerOf2(int x) => fillTrailingBits(x - 1) + 1;
 
 // Support - BytePack
 // ==================
