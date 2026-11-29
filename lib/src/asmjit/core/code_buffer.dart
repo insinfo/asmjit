@@ -5,6 +5,8 @@
 
 import 'dart:typed_data';
 
+import 'globals.dart';
+
 /// A buffer for emitting machine code.
 ///
 /// Provides efficient methods for writing bytes, integers,
@@ -64,11 +66,22 @@ class CodeBuffer {
     final needed = _length + extra;
     if (needed <= _data.length) return;
 
-    // Grow the buffer
-    var newCapacity = _data.length;
-    while (newCapacity < needed) {
-      newCapacity = newCapacity < 1024 ? newCapacity * 2 : newCapacity + 1024;
+    // Grow the buffer as `CodeHolder::grow_buffer()`: at least 8 KiB, then
+    // doubling up to 16 MiB steps (the buffer used to grow by 1 KiB steps,
+    // which copied the whole buffer for every KiB of code).
+    const initialCapacity = 8192 - Globals.kAllocOverhead;
+    var capacity = _data.length;
+    if (capacity < initialCapacity) {
+      capacity = initialCapacity;
+    } else {
+      capacity += Globals.kAllocOverhead;
     }
+    do {
+      capacity += capacity < Globals.kGrowThreshold
+          ? capacity
+          : Globals.kGrowThreshold;
+    } while (capacity - Globals.kAllocOverhead < needed);
+    final newCapacity = capacity - Globals.kAllocOverhead;
 
     final newData = Uint8List(newCapacity);
     newData.setRange(0, _length, _data);
