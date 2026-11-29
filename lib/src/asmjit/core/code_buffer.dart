@@ -77,9 +77,8 @@ class CodeBuffer {
       capacity += Globals.kAllocOverhead;
     }
     do {
-      capacity += capacity < Globals.kGrowThreshold
-          ? capacity
-          : Globals.kGrowThreshold;
+      capacity +=
+          capacity < Globals.kGrowThreshold ? capacity : Globals.kGrowThreshold;
     } while (capacity - Globals.kAllocOverhead < needed);
     final newCapacity = capacity - Globals.kAllocOverhead;
 
