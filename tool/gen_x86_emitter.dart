@@ -335,6 +335,12 @@ const _explicitTemplate = r'''
   /// The target environment (`environment()`).
   Environment get environment;
 
+  /// Creates a label (`new_label()`).
+  Label newLabel();
+
+  /// Binds [label] to the current position (`bind()`).
+  void bind(Label label);
+
   /// `embed_uint8()` ... `embed_uint64()`.
   void embedUInt8(int value, [int repeatCount = 1]);
   void embedUInt16(int value, [int repeatCount = 1]);
@@ -345,6 +351,10 @@ const _explicitTemplate = r'''
 
   /// `register_size()`: 4 or 8 by the target architecture.
   int get registerSize => environment.arch.is64Bit ? 8 : 4;
+
+  /// `is_32bit()` / `is_64bit()`: the target architecture is X86 / X64.
+  bool get is32Bit => environment.arch.is32Bit;
+  bool get is64Bit => environment.arch.is64Bit;
 
   /// `gpz(id)` / `gpz(reg)`: the 32-bit or 64-bit GP register of the given
   /// id (or of [idOrReg]'s id) by the target architecture.

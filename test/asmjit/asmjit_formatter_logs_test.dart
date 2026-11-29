@@ -202,7 +202,7 @@ String _x86CompilerFunc(int flags) {
   cc.bind(lSkip);
   cc.imul(t, b, const Imm(3));
   cc.bind(lNamed);
-  cc.ret([t]);
+  cc.ret(t);
   cc.endFunc();
   return _dump(cc, flags);
 }
@@ -243,7 +243,7 @@ String _a64CompilerFunc() {
       type: ir.NodeType.jump);
   cc.inst(A64InstId.kSub, [t, t, const Imm(1)]);
   cc.bind(l0);
-  cc.ret([t]);
+  cc.ret(t);
   cc.endFunc();
   return _dump(cc);
 }

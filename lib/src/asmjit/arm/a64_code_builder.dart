@@ -260,7 +260,7 @@ class A64CodeBuilder extends ir.BaseBuilder {
     }
 
     final serializer = _A64FuncSerializer(asm, frameSize, alloc, spillBase);
-    serialize(serializer);
+    serializeTo(serializer);
 
     if (useCache) {
       return runtime.addCached(code, key: cacheKey);
@@ -279,7 +279,7 @@ class A64CodeBuilder extends ir.BaseBuilder {
       asm.emitPrologue(stackSize: frameSize);
     }
     final serializer = _A64FuncSerializer(asm, frameSize, alloc, spillBase);
-    serialize(serializer);
+    serializeTo(serializer);
     return asm.finalize();
   }
 
@@ -462,7 +462,7 @@ class _A64FuncSerializer extends A64Serializer {
       if (spill.isVec) {
         asm.ldrVec(spill.reg as A64Vec, sp, spill.offset);
       } else {
-        asm.ldr(spill.reg as A64Gp, sp, spill.offset);
+        asm.ldr(spill.reg as A64Gp, A64Mem.baseOffset(sp, spill.offset));
       }
       return;
     }
@@ -471,7 +471,7 @@ class _A64FuncSerializer extends A64Serializer {
     if (spill.isVec) {
       asm.ldrVec(spill.reg as A64Vec, addr, 0);
     } else {
-      asm.ldr(spill.reg as A64Gp, addr, 0);
+      asm.ldr(spill.reg as A64Gp, A64Mem.baseOffset(addr, 0));
     }
   }
 
@@ -480,7 +480,7 @@ class _A64FuncSerializer extends A64Serializer {
       if (spill.isVec) {
         asm.strVec(spill.reg as A64Vec, sp, spill.offset);
       } else {
-        asm.str(spill.reg as A64Gp, sp, spill.offset);
+        asm.str(spill.reg as A64Gp, A64Mem.baseOffset(sp, spill.offset));
       }
       return;
     }
@@ -489,7 +489,7 @@ class _A64FuncSerializer extends A64Serializer {
     if (spill.isVec) {
       asm.strVec(spill.reg as A64Vec, addr, 0);
     } else {
-      asm.str(spill.reg as A64Gp, addr, 0);
+      asm.str(spill.reg as A64Gp, A64Mem.baseOffset(addr, 0));
     }
   }
 

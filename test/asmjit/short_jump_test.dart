@@ -162,7 +162,7 @@ void main() {
       final target = code.newLabel();
 
       // Force short jump (dangerous if distance too large!)
-      asm.jmp(target, forceShort: true);
+      asm.short_().jmp(target);
       asm.nop();
       asm.nop();
       code.bind(target);

@@ -33,9 +33,9 @@ void main() {
       asm.clsVec(v0.s, v1.s);
       asm.clzVec(v0.s, v1.s);
       asm.cntVec(v0.b, v1.b);
-      asm.rev64(v0.s, v1.s);
-      asm.rev32(v0.h, v1.h);
-      asm.rev16(v0.b, v1.b);
+      asm.rev64(v0.s4, v1.s4);
+      asm.rev32(v0.h8, v1.h8);
+      asm.rev16(v0.b16, v1.b16);
 
       final bytes = asm.finalize().textBytes;
       expect(bytes.length, equals(9 * 4));
@@ -69,9 +69,9 @@ void main() {
 
       asm.bicVec(v0.s, v1.s, v2.s);
       asm.ornVec(v0.s, v1.s, v2.s);
-      asm.bsl(v0.s, v1.s, v2.s);
-      asm.bit(v0.s, v1.s, v2.s);
-      asm.bif(v0.s, v1.s, v2.s);
+      asm.bsl(v0.b16, v1.b16, v2.b16);
+      asm.bit(v0.b16, v1.b16, v2.b16);
+      asm.bif(v0.b16, v1.b16, v2.b16);
 
       final bytes = asm.finalize().textBytes;
       expect(bytes.length, equals(5 * 4));
@@ -86,7 +86,7 @@ void main() {
       asm.fminVec(v0.d, v1.d, v2.d);
       asm.fmaxnmVec(v0.s, v1.s, v2.s);
       asm.fminnmVec(v0.d, v1.d, v2.d);
-      asm.faddp(v0.s, v1.s, v2.s);
+      asm.faddp(v0.s4, v1.s4, v2.s4);
 
       final bytes = asm.finalize().textBytes;
       expect(bytes.length, equals(5 * 4));
@@ -97,11 +97,11 @@ void main() {
       final code = CodeHolder(env: env);
       final asm = A64Assembler(code);
 
-      asm.dup(v0.s, v1.s, 0);
-      asm.dup(v0.b, v1.b, 7);
-      asm.ins(v0.s, 0, v1.s, 1);
-      asm.umov(x0, v0.b, 0);
-      asm.smov(x0.w, v0.b, 0);
+      asm.dup(v0.s, v1.at(3, 0));
+      asm.dup(v0.b, v1.at(1, 7));
+      asm.ins(v0.at(3, 0), v1.at(3, 1));
+      asm.umov(x0.w, v0.at(1, 0));
+      asm.smov(x0.w, v0.at(1, 0));
 
       final bytes = asm.finalize().textBytes;
       expect(bytes.length, equals(5 * 4));

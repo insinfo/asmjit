@@ -36,9 +36,9 @@ Map<String, String> _encodeAll() {
       }
     }
     for (final (n, f) in [
-      ('mul', (X86Assembler a, Object x) => a.mul(x)),
-      ('div', (X86Assembler a, Object x) => a.div(x)),
-      ('idiv', (X86Assembler a, Object x) => a.idiv(x))
+      ('mul', (X86Assembler a, Operand x) => a.mul(x)),
+      ('div', (X86Assembler a, Operand x) => a.div(x)),
+      ('idiv', (X86Assembler a, Operand x) => a.idiv(x))
     ]) {
       for (final (t, x) in r) {
         emit('$n $t', (a) => f(a, x));
@@ -70,11 +70,11 @@ Map<String, String> _encodeAll() {
       emit('$cn $s, $ptr ptr $memText', (a) => a.cmovcc(c, sr, mem(bits ~/ 8)));
     }
     for (final (n, f) in [
-      ('bsr', (X86Assembler a, X86Gp x, Object y) => a.bsr(x, y)),
-      ('bsf', (X86Assembler a, X86Gp x, Object y) => a.bsf(x, y)),
-      ('lzcnt', (X86Assembler a, X86Gp x, Object y) => a.lzcnt(x, y)),
-      ('tzcnt', (X86Assembler a, X86Gp x, Object y) => a.tzcnt(x, y)),
-      ('popcnt', (X86Assembler a, X86Gp x, Object y) => a.popcnt(x, y)),
+      ('bsr', (X86Assembler a, X86Gp x, Operand y) => a.bsr(x, y)),
+      ('bsf', (X86Assembler a, X86Gp x, Operand y) => a.bsf(x, y)),
+      ('lzcnt', (X86Assembler a, X86Gp x, Operand y) => a.lzcnt(x, y)),
+      ('tzcnt', (X86Assembler a, X86Gp x, Operand y) => a.tzcnt(x, y)),
+      ('popcnt', (X86Assembler a, X86Gp x, Operand y) => a.popcnt(x, y)),
     ]) {
       emit('$n $d, $s', (a) => f(a, dr, sr));
       emit('$n $s, $ptr ptr $memText', (a) => f(a, sr, mem(bits ~/ 8)));

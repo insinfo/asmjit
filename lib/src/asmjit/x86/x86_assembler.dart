@@ -23,6 +23,7 @@ import 'x86_simd.dart';
 import 'x86_inst_db.g.dart';
 import 'x86_emit.dart';
 import 'x86_emit_helper.dart';
+import 'x86_emitter.dart';
 import 'x86_formatter.dart';
 import 'x86_inst_api.dart';
 
@@ -30,7 +31,8 @@ import 'x86_inst_api.dart';
 ///
 /// Provides a high-level API for emitting x86/x64 instructions.
 /// Handles label binding, relocations, and instruction encoding.
-class X86Assembler extends BaseAssembler {
+class X86Assembler extends BaseAssembler
+    with X86EmitterExplicit<X86Assembler>, X86EmitterImplicit<X86Assembler> {
   /// The buffer of the current section.
   CodeBuffer get _buf => buffer;
 
@@ -203,14 +205,8 @@ class X86Assembler extends BaseAssembler {
   // Basic instructions
   // ===========================================================================
 
-  /// RET - Return from procedure.
-  void ret() => emit(X86InstId.kRet, []);
-
   /// RET imm16 - Return and pop bytes from stack.
   void retImm(int imm16) => emit(X86InstId.kRet, [imm16]);
-
-  /// NOP - No operation.
-  void nop() => emit(X86InstId.kNop, []);
 
   /// Multi-byte NOP: [bytes] bytes of the NOP sequences upstream
   /// `x86::Assembler::align()` uses with `EncodingOptions::kOptimizedAlign`.
@@ -235,9 +231,6 @@ class X86Assembler extends BaseAssembler {
     [0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
   ];
 
-  /// INT3 - Breakpoint.
-  void int3() => emit(X86InstId.kInt3, []);
-
   /// INT n - Software interrupt.
   void intN(int n) => emit(X86InstId.kInt, [n]);
 
@@ -258,9 +251,6 @@ class X86Assembler extends BaseAssembler {
 
   /// MOV reg, imm (the immediate size follows the register size).
   void movRI(X86Gp dst, int imm) => emit(X86InstId.kMov, [dst, imm]);
-
-  /// MOV (generic).
-  void mov(Operand dst, Object src) => emit(X86InstId.kMov, [dst, src]);
 
   /// MOV reg, [mem] — operand size follows the register size.
   void movRM(X86Gp dst, X86Mem mem) => emit(X86InstId.kMov, [dst, mem]);
@@ -388,12 +378,6 @@ class X86Assembler extends BaseAssembler {
   // Stack instructions
   // ===========================================================================
 
-  /// PUSH r64.
-  void push(X86Gp reg) => emit(X86InstId.kPush, [reg]);
-
-  /// POP r64.
-  void pop(X86Gp reg) => emit(X86InstId.kPop, [reg]);
-
   /// PUSH imm8.
   void pushImm8(int imm) => emit(X86InstId.kPush, [imm]);
 
@@ -407,21 +391,8 @@ class X86Assembler extends BaseAssembler {
   // Control flow instructions
   // ===========================================================================
 
-  /// JMP to label.
-  ///
-  /// As upstream: a jump to a bound label uses the short form (rel8) when the
-  /// displacement fits; a jump to an unbound label uses rel32 unless
-  /// [forceShort] (`kShortForm`) is given.
-  void jmp(Label target, {bool forceShort = false}) {
-    if (forceShort) instOptions |= X86EmitOptions.kShortForm;
-    emit(X86InstId.kJmp, [target]);
-  }
-
   /// JMP r64.
   void jmpR(X86Gp reg) => emit(X86InstId.kJmp, [reg]);
-
-  /// CALL to label.
-  void call(Label target) => emit(X86InstId.kCall, [target]);
 
   /// CALL r64.
   void callR(X86Gp reg) => emit(X86InstId.kCall, [reg]);
@@ -458,45 +429,6 @@ class X86Assembler extends BaseAssembler {
     emit(_jccIds[cond.code], [target]);
   }
 
-  /// JE/JZ - Jump if equal/zero.
-  void je(Label target) => jcc(X86Cond.e, target);
-  void jz(Label target) => jcc(X86Cond.e, target);
-
-  /// JNE/JNZ - Jump if not equal/not zero.
-  void jne(Label target) => jcc(X86Cond.ne, target);
-  void jnz(Label target) => jcc(X86Cond.ne, target);
-
-  /// JL - Jump if less (signed).
-  void jl(Label target) => jcc(X86Cond.l, target);
-
-  /// JLE - Jump if less or equal (signed).
-  void jle(Label target) => jcc(X86Cond.le, target);
-
-  /// JG - Jump if greater (signed).
-  void jg(Label target) => jcc(X86Cond.g, target);
-
-  /// JGE - Jump if greater or equal (signed).
-  void jge(Label target) => jcc(X86Cond.ge, target);
-
-  /// JB - Jump if below (unsigned).
-  void jb(Label target) => jcc(X86Cond.b, target);
-
-  /// JBE - Jump if below or equal (unsigned).
-  void jbe(Label target) => jcc(X86Cond.be, target);
-
-  /// JA - Jump if above (unsigned).
-  void ja(Label target) => jcc(X86Cond.a, target);
-
-  /// JAE - Jump if above or equal (unsigned).
-  void jae(Label target) => jcc(X86Cond.ae, target);
-
-  // ===========================================================================
-  // LEA instruction
-  // ===========================================================================
-
-  /// LEA r64, [mem].
-  void lea(X86Gp dst, X86Mem mem) => emit(X86InstId.kLea, [dst, mem]);
-
   // ===========================================================================
   // Prologue/Epilogue helpers
   // ===========================================================================
@@ -530,9 +462,6 @@ class X86Assembler extends BaseAssembler {
     pop(rbp);
     ret();
   }
-
-  /// Emits LEAVE instruction (equivalent to mov rsp, rbp; pop rbp).
-  void leave() => emit(X86InstId.kLeave, []);
 
   // ===========================================================================
   // ABI helpers
@@ -581,15 +510,6 @@ class X86Assembler extends BaseAssembler {
   // Unary instructions
   // ===========================================================================
 
-  /// INC reg.
-  void inc(X86Gp reg) => emit(X86InstId.kInc, [reg]);
-
-  /// DEC reg.
-  void dec(X86Gp reg) => emit(X86InstId.kDec, [reg]);
-
-  /// NEG reg (two's complement negation).
-  void neg(X86Gp reg) => emit(X86InstId.kNeg, [reg]);
-
   /// NOT reg (one's complement).
   void not(X86Gp reg) => emit(X86InstId.kNot, [reg]);
 
@@ -622,45 +542,12 @@ class X86Assembler extends BaseAssembler {
   void rorRI(X86Gp reg, int imm) => emit(X86InstId.kRor, [reg, imm]);
 
   // ===========================================================================
-  // Exchange instruction
-  // ===========================================================================
-
-  /// XCHG a, b (exchange values).
-  void xchg(X86Gp a, X86Gp b) => emit(X86InstId.kXchg, [a, b]);
-
-  // ===========================================================================
   // Conditional move (CMOVcc)
   // ===========================================================================
 
   /// CMOVcc dst, src (conditional move).
   void cmovcc(X86Cond cond, X86Gp dst, Object src) =>
       emit(_cmovIds[cond.code], [dst, src]);
-
-  /// CMOVE dst, src (move if equal).
-  void cmove(X86Gp dst, X86Gp src) => cmovcc(X86Cond.e, dst, src);
-  void cmovz(X86Gp dst, X86Gp src) => cmovcc(X86Cond.e, dst, src);
-
-  /// CMOVNE dst, src (move if not equal).
-  void cmovne(X86Gp dst, X86Gp src) => cmovcc(X86Cond.ne, dst, src);
-  void cmovnz(X86Gp dst, X86Gp src) => cmovcc(X86Cond.ne, dst, src);
-
-  /// CMOVL dst, src (move if less, signed).
-  void cmovl(X86Gp dst, X86Gp src) => cmovcc(X86Cond.l, dst, src);
-
-  /// CMOVG dst, src (move if greater, signed).
-  void cmovg(X86Gp dst, X86Gp src) => cmovcc(X86Cond.g, dst, src);
-
-  /// CMOVLE dst, src (move if less or equal, signed).
-  void cmovle(X86Gp dst, X86Gp src) => cmovcc(X86Cond.le, dst, src);
-
-  /// CMOVGE dst, src (move if greater or equal, signed).
-  void cmovge(X86Gp dst, X86Gp src) => cmovcc(X86Cond.ge, dst, src);
-
-  /// CMOVB dst, src (move if below, unsigned).
-  void cmovb(X86Gp dst, X86Gp src) => cmovcc(X86Cond.b, dst, src);
-
-  /// CMOVA dst, src (move if above, unsigned).
-  void cmova(X86Gp dst, X86Gp src) => cmovcc(X86Cond.a, dst, src);
 
   // ===========================================================================
   // Set byte on condition (SETcc)
@@ -669,18 +556,6 @@ class X86Assembler extends BaseAssembler {
   /// SETcc reg (set byte based on condition).
   void setcc(X86Cond cond, X86Gp reg) =>
       emit(_setIds[cond.code], [reg.bits == 8 ? reg : reg.as8]);
-
-  /// SETE reg (set if equal).
-  void sete(X86Gp reg) => setcc(X86Cond.e, reg);
-
-  /// SETNE reg (set if not equal).
-  void setne(X86Gp reg) => setcc(X86Cond.ne, reg);
-
-  /// SETL reg (set if less, signed).
-  void setl(X86Gp reg) => setcc(X86Cond.l, reg);
-
-  /// SETG reg (set if greater, signed).
-  void setg(X86Gp reg) => setcc(X86Cond.g, reg);
 
   // ===========================================================================
   // Move with extension
@@ -693,9 +568,6 @@ class X86Assembler extends BaseAssembler {
   /// MOVZX dst, src (zero-extend word to qword).
   void movzxW(X86Gp dst, X86Gp src) => emit(X86InstId.kMovzx, [dst, src.as16]);
 
-  /// MOVSXD dst, src (sign-extend dword to qword).
-  void movsxd(X86Gp dst, X86Gp src) => emit(X86InstId.kMovsxd, [dst, src]);
-
   // ===========================================================================
   // Bit manipulation
   // ===========================================================================
@@ -705,9 +577,6 @@ class X86Assembler extends BaseAssembler {
 
   /// ARPL [mem16], r16.
   void arplMR(X86Mem dst, X86Gp src) => emit(X86InstId.kArpl, [dst, src]);
-
-  /// BOUND r16/r32, [mem].
-  void bound(X86Gp dst, X86Mem mem) => emit(X86InstId.kBound, [dst, mem]);
 
   /// BSF dst, [mem].
   void bsfRM(X86Gp dst, X86Mem mem) => emit(X86InstId.kBsf, [dst, mem]);
@@ -752,36 +621,6 @@ class X86Assembler extends BaseAssembler {
   void btsRR(X86Gp dst, X86Gp src) => emit(X86InstId.kBts, [dst, src]);
 
   // ===========================================================================
-  // Division
-  // ===========================================================================
-
-  /// CDQ - Sign-extend EAX into EDX:EAX
-  void cdq() => emit(X86InstId.kCdq, []);
-
-  /// CQO - Sign-extend RAX into RDX:RAX
-  void cqo() => emit(X86InstId.kCqo, []);
-
-  /// CBW - Convert byte to word (AL -> AX)
-  void cbw() => emit(X86InstId.kCbw, []);
-
-  /// CWDE - Convert word to doubleword (AX -> EAX)
-  void cwde() => emit(X86InstId.kCwde, []);
-
-  /// CDQE - Convert doubleword to quadword (EAX -> RAX)
-  void cdqe() => emit(X86InstId.kCdqe, []);
-
-  /// CWD - Convert word to doubleword (AX -> DX:AX)
-  void cwd() => emit(X86InstId.kCwd, []);
-
-  /// IDIV reg - Signed divide RDX:RAX by reg
-  /// Result: quotient in RAX, remainder in RDX
-  void idiv(Object src) => emit(X86InstId.kIdiv, [src]);
-
-  /// DIV reg - Unsigned divide RDX:RAX by reg
-  /// Result: quotient in RAX, remainder in RDX
-  void div(Object src) => emit(X86InstId.kDiv, [src]);
-
-  // ===========================================================================
   // High-precision arithmetic (for cryptography)
   // ===========================================================================
 
@@ -806,19 +645,9 @@ class X86Assembler extends BaseAssembler {
   /// SBB dst, [mem] - Subtract with borrow (register <- register - memory)
   void sbbRM(X86Gp dst, X86Mem src) => emit(X86InstId.kSbb, [dst, src]);
 
-  /// MUL src - Unsigned multiply RDX:RAX = RAX * src
-  void mul(Object src) => emit(X86InstId.kMul, [src]);
-
   /// ROL/ROR/SHL/SHR/SAR by CL.
   void rolRCl(X86Gp reg) => emit(X86InstId.kRol, [reg, cl]);
   void rorRCl(X86Gp reg) => emit(X86InstId.kRor, [reg, cl]);
-
-  /// BSR/BSF/LZCNT/TZCNT/POPCNT reg, r/m.
-  void bsr(X86Gp dst, Object src) => emit(X86InstId.kBsr, [dst, src]);
-  void bsf(X86Gp dst, Object src) => emit(X86InstId.kBsf, [dst, src]);
-  void lzcnt(X86Gp dst, Object src) => emit(X86InstId.kLzcnt, [dst, src]);
-  void tzcnt(X86Gp dst, Object src) => emit(X86InstId.kTzcnt, [dst, src]);
-  void popcnt(X86Gp dst, Object src) => emit(X86InstId.kPopcnt, [dst, src]);
 
   /// IMUL reg, [mem], imm.
   void imulRMI(X86Gp dst, X86Mem src, int imm) =>
@@ -827,82 +656,10 @@ class X86Assembler extends BaseAssembler {
   /// IMUL reg, [mem].
   void imulRM(X86Gp dst, X86Mem src) => emit(X86InstId.kImul, [dst, src]);
 
-  /// MOVBE reg, [mem].
-  void movbe(X86Gp dst, X86Mem src) => emit(X86InstId.kMovbe, [dst, src]);
-
-  /// BSWAP reg.
-  void bswap(X86Gp reg) => emit(X86InstId.kBswap, [reg]);
-
-  /// BT r/m, reg and BT r/m, imm8.
-  void bt(Object dst, X86Gp bit) => emit(X86InstId.kBt, [dst, bit]);
   void btI(X86Gp dst, int bit) => emit(X86InstId.kBt, [dst, bit]);
 
   /// SBB reg, reg.
   void sbbRR(X86Gp dst, X86Gp src) => emit(X86InstId.kSbb, [dst, src]);
-
-  /// PREFETCHT0 [mem].
-  void prefetcht0(X86Mem mem) => emit(X86InstId.kPrefetcht0, [mem]);
-
-  /// BMI: ANDN dst, src1, src2 (dst = ~src1 & src2).
-  void andn(X86Gp dst, X86Gp src1, Object src2) =>
-      emit(X86InstId.kAndn, [dst, src1, src2]);
-
-  /// BMI2: SHLX/SHRX/SARX dst, src, count.
-  void shlx(X86Gp dst, Object src, X86Gp count) =>
-      emit(X86InstId.kShlx, [dst, src, count]);
-  void shrx(X86Gp dst, Object src, X86Gp count) =>
-      emit(X86InstId.kShrx, [dst, src, count]);
-  void sarx(X86Gp dst, Object src, X86Gp count) =>
-      emit(X86InstId.kSarx, [dst, src, count]);
-
-  /// MULX hi, lo, src (BMI2) - Unsigned multiply without flags
-  void mulx(X86Gp hi, X86Gp lo, X86Gp src) =>
-      emit(X86InstId.kMulx, [hi, lo, src]);
-
-  // ==========================================================================
-  // BMI2
-  // ==========================================================================
-
-  /// BZHI dst, src, idx (BMI2) - Zero high bits starting from idx.
-  void bzhi(X86Gp dst, X86Gp src, X86Gp idx) =>
-      emit(X86InstId.kBzhi, [dst, src, idx]);
-
-  /// PDEP dst, src, mask (BMI2) - Parallel bit deposit.
-  void pdep(X86Gp dst, X86Gp src, X86Gp mask) =>
-      emit(X86InstId.kPdep, [dst, src, mask]);
-
-  /// PEXT dst, src, mask (BMI2) - Parallel bit extract.
-  void pext(X86Gp dst, X86Gp src, X86Gp mask) =>
-      emit(X86InstId.kPext, [dst, src, mask]);
-
-  /// RORX dst, src, imm8 (BMI2) - Rotate right without affecting flags.
-  void rorx(X86Gp dst, Object src, int imm8) =>
-      emit(X86InstId.kRorx, [dst, src, imm8]);
-
-  /// ADCX dst, src (ADX) - Add with carry (uses CF only)
-  void adcx(X86Gp dst, X86Gp src) => emit(X86InstId.kAdcx, [dst, src]);
-
-  /// ADOX dst, src (ADX) - Add with overflow (uses OF only)
-  void adox(X86Gp dst, X86Gp src) => emit(X86InstId.kAdox, [dst, src]);
-
-  // ===========================================================================
-  // Flag manipulation
-  // ===========================================================================
-
-  /// CLC - Clear carry flag
-  void clc() => emit(X86InstId.kClc, []);
-
-  /// STC - Set carry flag
-  void stc() => emit(X86InstId.kStc, []);
-
-  /// CMC - Complement carry flag
-  void cmc() => emit(X86InstId.kCmc, []);
-
-  /// CLD - Clear direction flag
-  void cld() => emit(X86InstId.kCld, []);
-
-  /// STD - Set direction flag (use with caution)
-  void std() => emit(X86InstId.kStd, []);
 
   // ===========================================================================
   // String operations
@@ -934,22 +691,6 @@ class X86Assembler extends BaseAssembler {
             ? [dst, X86Mem.base(zsi, size: size)]
             : [dst, size == 8 ? rax : al]);
   }
-
-  // ===========================================================================
-  // Memory fences
-  // ===========================================================================
-
-  /// MFENCE - Full memory fence
-  void mfence() => emit(X86InstId.kMfence, []);
-
-  /// SFENCE - Store fence
-  void sfence() => emit(X86InstId.kSfence, []);
-
-  /// LFENCE - Load fence
-  void lfence() => emit(X86InstId.kLfence, []);
-
-  /// PAUSE - Spin loop hint
-  void pause() => emit(X86InstId.kPause, []);
 
   // ===========================================================================
   // SSE/SSE2 - Move instructions
@@ -1096,51 +837,25 @@ class X86Assembler extends BaseAssembler {
   // SSE/SSE2 - Packed single-precision arithmetic
   // ===========================================================================
 
-  /// ADDPS xmm, xmm (add packed single)
-  void addps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kAddps, [dst, src]);
-
   /// ADDPS xmm, [mem]
   void addpsXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kAddps, [dst, mem]);
-
-  /// SUBPS xmm, xmm (subtract packed single)
-  void subps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kSubps, [dst, src]);
 
   /// SUBPS xmm, [mem]
   void subpsXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kSubps, [dst, mem]);
 
-  /// MULPS xmm, xmm (multiply packed single)
-  void mulps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMulps, [dst, src]);
-
   /// MULPS xmm, [mem]
   void mulpsXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kMulps, [dst, mem]);
-
-  /// DIVPS xmm, xmm (divide packed single)
-  void divps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kDivps, [dst, src]);
 
   /// DIVPS xmm, [mem]
   void divpsXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kDivps, [dst, mem]);
 
-  /// ADDPD xmm, xmm (add packed double)
-  void addpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kAddpd, [dst, src]);
   void addpdXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kAddpd, [dst, mem]);
 
-  /// SUBPD xmm, xmm (subtract packed double)
-  void subpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kSubpd, [dst, src]);
   void subpdXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kSubpd, [dst, mem]);
 
-  /// MULPD xmm, xmm (multiply packed double)
-  void mulpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMulpd, [dst, src]);
   void mulpdXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kMulpd, [dst, mem]);
 
-  /// DIVPD xmm, xmm (divide packed double)
-  void divpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kDivpd, [dst, src]);
   void divpdXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kDivpd, [dst, mem]);
-
-  /// MINPS xmm, xmm (minimum packed single)
-  void minps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMinps, [dst, src]);
-
-  /// MAXPS xmm, xmm (maximum packed single)
-  void maxps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMaxps, [dst, src]);
 
   /// RCPPS xmm, xmm
   void rcppsXX(X86Xmm dst, X86Xmm src) => emit(X86InstId.kRcpps, [dst, src]);
@@ -1168,26 +883,12 @@ class X86Assembler extends BaseAssembler {
   /// SQRTPD xmm, [mem]
   void sqrtpdXM(X86Xmm dst, X86Mem src) => emit(X86InstId.kSqrtpd, [dst, src]);
 
-  /// SQRTPS xmm, xmm (alias)
-  void sqrtps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kSqrtps, [dst, src]);
-
-  /// SQRTPD xmm, xmm (alias)
-  void sqrtpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kSqrtpd, [dst, src]);
-
-  /// RCPPS xmm, xmm (alias)
-  void rcpps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kRcpps, [dst, src]);
-
-  /// RSQRTPS xmm, xmm (alias)
-  void rsqrtps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kRsqrtps, [dst, src]);
-
   /// MINPS xmm, xmm
   void minpsXX(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMinps, [dst, src]);
 
   /// MINPS xmm, [mem]
   void minpsXM(X86Xmm dst, X86Mem src) => emit(X86InstId.kMinps, [dst, src]);
 
-  /// MINPD xmm, xmm
-  void minpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMinpd, [dst, src]);
   void minpdXX(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMinpd, [dst, src]);
 
   /// MINPD xmm, [mem]
@@ -1199,26 +900,15 @@ class X86Assembler extends BaseAssembler {
   /// MAXPS xmm, [mem]
   void maxpsXM(X86Xmm dst, X86Mem src) => emit(X86InstId.kMaxps, [dst, src]);
 
-  /// MAXPD xmm, xmm
-  void maxpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMaxpd, [dst, src]);
   void maxpdXX(X86Xmm dst, X86Xmm src) => emit(X86InstId.kMaxpd, [dst, src]);
 
   /// MAXPD xmm, [mem]
   void maxpdXM(X86Xmm dst, X86Mem src) => emit(X86InstId.kMaxpd, [dst, src]);
 
   // ===========================================================================
-  // SSE/SSE2 - Logical (convenience aliases)
-  // ===========================================================================
-
-  /// XORPS xmm, xmm (XOR packed single) - also used to zero registers
-  void xorps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kXorps, [dst, src]);
-
-  // ===========================================================================
   // SSE/SSE2 - Logical
   // ===========================================================================
 
-  /// PXOR xmm, xmm (packed XOR, zero register: pxor xmm, xmm)
-  void pxor(X86Xmm dst, X86Xmm src) => emit(X86InstId.kPxor, [dst, src]);
   void pxorXX(X86Xmm dst, X86Xmm src) => emit(X86InstId.kPxor, [dst, src]);
 
   /// PXOR xmm, [mem]
@@ -1230,8 +920,6 @@ class X86Assembler extends BaseAssembler {
   /// XORPS xmm, [mem]
   void xorpsXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kXorps, [dst, mem]);
 
-  /// XORPD xmm, xmm (XOR packed double)
-  void xorpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kXorpd, [dst, src]);
   void xorpdXX(X86Xmm dst, X86Xmm src) => emit(X86InstId.kXorpd, [dst, src]);
 
   /// XORPD xmm, [mem]
@@ -2018,19 +1706,6 @@ class X86Assembler extends BaseAssembler {
       emit(X86InstId.kVfmadd231sd, [dst, src1, src2]);
 
   // ===========================================================================
-  // AVX - Special
-  // ===========================================================================
-
-  /// VZEROUPPER - Zero upper 128 bits of all YMM registers.
-  ///
-  /// CRITICAL: Call this before transitioning from AVX to SSE code!
-  /// Avoids expensive AVX-SSE transition penalty.
-  void vzeroupper() => emit(X86InstId.kVzeroupper, []);
-
-  /// VZEROALL - Zero all YMM registers completely.
-  void vzeroall() => emit(X86InstId.kVzeroall, []);
-
-  // ===========================================================================
   // AVX-512 Instructions (EVEX-encoded)
   // ===========================================================================
 
@@ -2494,18 +2169,6 @@ class X86Assembler extends BaseAssembler {
   /// PSRLD xmm, imm8
   void psrldXI(X86Xmm dst, int imm8) => emit(X86InstId.kPsrld, [dst, imm8]);
 
-  /// VPSLLD xmm, xmm, imm8 (AVX)
-  void vpslld(X86Xmm dst, X86Xmm src, int imm8) =>
-      emit(X86InstId.kVpslld, [dst, src, imm8]);
-
-  /// VPSRLD xmm, xmm, imm8 (AVX)
-  void vpsrld(X86Xmm dst, X86Xmm src, int imm8) =>
-      emit(X86InstId.kVpsrld, [dst, src, imm8]);
-
-  /// VPSHUFD xmm, xmm, imm8 (AVX)
-  void vpshufd(X86Xmm dst, X86Xmm src, int imm8) =>
-      emit(X86InstId.kVpshufd, [dst, src, imm8]);
-
   /// PSRLQ xmm, xmm
   void psrlqXX(X86Xmm dst, X86Xmm src) => emit(X86InstId.kPsrlq, [dst, src]);
 
@@ -2813,13 +2476,11 @@ class X86Assembler extends BaseAssembler {
   /// POR xmm, [mem]
   void porXM(X86Xmm dst, X86Mem src) => emit(X86InstId.kPor, [dst, src]);
 
-  void vmovups(X86Xmm dst, X86Xmm src) => emit(X86InstId.kVmovups, [dst, src]);
   void vmovupsXM(X86Xmm dst, X86Mem mem) =>
       emit(X86InstId.kVmovups, [dst, mem]);
   void vmovupsMX(X86Mem mem, X86Xmm src) =>
       emit(X86InstId.kVmovups, [mem, src]);
 
-  void vmovaps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kVmovaps, [dst, src]);
   void vmovapsXM(X86Xmm dst, X86Mem mem) =>
       emit(X86InstId.kVmovaps, [dst, mem]);
   void vmovapsMX(X86Mem mem, X86Xmm src) =>
@@ -2857,14 +2518,10 @@ class X86Assembler extends BaseAssembler {
       emit(X86InstId.kVdivpd, [dst, src1, mem]);
 
   // SSE Logical operations
-  void andps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kAndps, [dst, src]);
   void andpsXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kAndps, [dst, mem]);
-  void andpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kAndpd, [dst, src]);
   void andpdXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kAndpd, [dst, mem]);
 
-  void orps(X86Xmm dst, X86Xmm src) => emit(X86InstId.kOrps, [dst, src]);
   void orpsXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kOrps, [dst, mem]);
-  void orpd(X86Xmm dst, X86Xmm src) => emit(X86InstId.kOrpd, [dst, src]);
   void orpdXM(X86Xmm dst, X86Mem mem) => emit(X86InstId.kOrpd, [dst, mem]);
 
   // SSE Compare operations (min/max)
@@ -2980,132 +2637,6 @@ class X86Assembler extends BaseAssembler {
       emit(X86InstId.kExtractps, [dst, src, imm8]);
   void extractpsMX(X86Mem dst, X86Xmm src, int imm8) =>
       emit(X86InstId.kExtractps, [dst, src, imm8]);
-
-  // ===========================================================================
-  // AVX-512 Mask Operations (k*)
-  // ===========================================================================
-
-  void kandb(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandb, [k1, k2, k3]);
-  void kandw(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandw, [k1, k2, k3]);
-  void kandd(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandd, [k1, k2, k3]);
-  void kandq(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandq, [k1, k2, k3]);
-
-  void kandnb(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandnb, [k1, k2, k3]);
-  void kandnw(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandnw, [k1, k2, k3]);
-  void kandnd(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandnd, [k1, k2, k3]);
-  void kandnq(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKandnq, [k1, k2, k3]);
-
-  void korb(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKorb, [k1, k2, k3]);
-  void korw(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKorw, [k1, k2, k3]);
-  void kord(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKord, [k1, k2, k3]);
-  void korq(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKorq, [k1, k2, k3]);
-
-  void kxnorb(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxnorb, [k1, k2, k3]);
-  void kxnorw(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxnorw, [k1, k2, k3]);
-  void kxnord(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxnord, [k1, k2, k3]);
-  void kxnorq(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxnorq, [k1, k2, k3]);
-
-  void kxorb(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxorb, [k1, k2, k3]);
-  void kxorw(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxorw, [k1, k2, k3]);
-  void kxord(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxord, [k1, k2, k3]);
-  void kxorq(X86KReg k1, X86KReg k2, X86KReg k3) =>
-      emit(X86InstId.kKxorq, [k1, k2, k3]);
-
-  void kmovb(Object dst, Object src) => emit(X86InstId.kKmovb, [dst, src]);
-  void kmovw(Object dst, Object src) => emit(X86InstId.kKmovw, [dst, src]);
-  void kmovd(Object dst, Object src) => emit(X86InstId.kKmovd, [dst, src]);
-  void kmovq(Object dst, Object src) => emit(X86InstId.kKmovq, [dst, src]);
-
-  void knotb(X86KReg dst, X86KReg src) => emit(X86InstId.kKnotb, [dst, src]);
-  void knotw(X86KReg dst, X86KReg src) => emit(X86InstId.kKnotw, [dst, src]);
-  void knotd(X86KReg dst, X86KReg src) => emit(X86InstId.kKnotd, [dst, src]);
-  void knotq(X86KReg dst, X86KReg src) => emit(X86InstId.kKnotq, [dst, src]);
-
-  // ===========================================================================
-  // AVX-512 Zero/Sign Extension
-  // ===========================================================================
-
-  void vpmovzxbd(Object dst, Object src) =>
-      emit(X86InstId.kVpmovzxbd, [dst, src]);
-  void vpmovzxbq(Object dst, Object src) =>
-      emit(X86InstId.kVpmovzxbq, [dst, src]);
-  void vpmovzxbw(Object dst, Object src) =>
-      emit(X86InstId.kVpmovzxbw, [dst, src]);
-  void vpmovzxdq(Object dst, Object src) =>
-      emit(X86InstId.kVpmovzxdq, [dst, src]);
-  void vpmovzxwd(Object dst, Object src) =>
-      emit(X86InstId.kVpmovzxwd, [dst, src]);
-  void vpmovzxwq(Object dst, Object src) =>
-      emit(X86InstId.kVpmovzxwq, [dst, src]);
-
-  void vpmovsxbd(Object dst, Object src) =>
-      emit(X86InstId.kVpmovsxbd, [dst, src]);
-  void vpmovsxbq(Object dst, Object src) =>
-      emit(X86InstId.kVpmovsxbq, [dst, src]);
-  void vpmovsxbw(Object dst, Object src) =>
-      emit(X86InstId.kVpmovsxbw, [dst, src]);
-  void vpmovsxdq(Object dst, Object src) =>
-      emit(X86InstId.kVpmovsxdq, [dst, src]);
-  void vpmovsxwd(Object dst, Object src) =>
-      emit(X86InstId.kVpmovsxwd, [dst, src]);
-  void vpmovsxwq(Object dst, Object src) =>
-      emit(X86InstId.kVpmovsxwq, [dst, src]);
-
-  // ===========================================================================
-  // SSE4.1 Rounding Instructions
-  // ===========================================================================
-
-  /// ROUNDPS xmm, xmm/m128, imm8 - Round packed single-precision values.
-  /// imm8: 0=round to nearest, 1=floor, 2=ceil, 3=truncate
-  void roundps(Object dst, Object src, int imm8) =>
-      emit(X86InstId.kRoundps, [dst, src, Imm(imm8)]);
-
-  /// ROUNDPD xmm, xmm/m128, imm8 - Round packed double-precision values.
-  void roundpd(Object dst, Object src, int imm8) =>
-      emit(X86InstId.kRoundpd, [dst, src, Imm(imm8)]);
-
-  /// ROUNDSS xmm, xmm/m32, imm8 - Round scalar single-precision value.
-  void roundss(Object dst, Object src, int imm8) =>
-      emit(X86InstId.kRoundss, [dst, src, Imm(imm8)]);
-
-  /// ROUNDSD xmm, xmm/m64, imm8 - Round scalar double-precision value.
-  void roundsd(Object dst, Object src, int imm8) =>
-      emit(X86InstId.kRoundsd, [dst, src, Imm(imm8)]);
-
-  /// VROUNDPS - AVX version of ROUNDPS.
-  void vroundps(Object dst, Object src, int imm8) =>
-      emit(X86InstId.kVroundps, [dst, src, Imm(imm8)]);
-
-  /// VROUNDPD - AVX version of ROUNDPD.
-  void vroundpd(Object dst, Object src, int imm8) =>
-      emit(X86InstId.kVroundpd, [dst, src, Imm(imm8)]);
-
-  /// VROUNDSS - AVX version of ROUNDSS.
-  void vroundss(Object dst, Object src1, Object src2, int imm8) =>
-      emit(X86InstId.kVroundss, [dst, src1, src2, Imm(imm8)]);
-
-  /// VROUNDSD - AVX version of ROUNDSD.
-  void vroundsd(Object dst, Object src1, Object src2, int imm8) =>
-      emit(X86InstId.kVroundsd, [dst, src1, src2, Imm(imm8)]);
 }
 
 extension FuncFrameX86Extensions on FuncFrame {

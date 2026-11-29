@@ -4,7 +4,7 @@
 
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:asmjit/src/asmjit/core/environment.dart';
+import '../core/environment.dart';
 
 import '../core/compiler.dart';
 import '../core/code_holder.dart';
@@ -513,7 +513,7 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
   /// Emits a return.
   /// Emits a return.
   void ret([List<Operand> operands = const []]) {
-    cc.ret(operands);
+    cc.addNode(FuncRetNode(operands));
   }
 
   /// Sets function argument.

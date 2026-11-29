@@ -171,7 +171,7 @@ void main() {
               cc.mov(sum, Imm(0));
             }
             cc
-              ..ret([sum])
+              ..ret(sum)
               ..endFunc();
           });
           expect(_callGpArgs(fn, argCount), argCount * (argCount + 1) ~/ 2);
@@ -239,7 +239,7 @@ void main() {
             cc.inst(A64InstId.kAdd, [sum, sum, r]);
           }
           cc
-            ..ret([sum])
+            ..ret(sum)
             ..endFunc();
         });
         expect(fn.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(),
@@ -256,7 +256,7 @@ void main() {
         cc
           ..inst(A64InstId.kAdr, [addr, LabelOp(lTable)])
           ..inst(A64InstId.kLdrsw, [val, A64Mem.baseOffset(addr, 8)])
-          ..ret([val])
+          ..ret(val)
           ..endFunc();
         cc
           ..bind(lTable)
@@ -316,7 +316,7 @@ void main() {
           ..setArg(1, y)
           ..setRet(0, r);
         cc
-          ..ret([r])
+          ..ret(r)
           ..endFunc();
       });
       expect(
@@ -345,7 +345,7 @@ void main() {
             ..setArg(1, swap ? x : y)
             ..setRet(0, r);
           cc
-            ..ret([r])
+            ..ret(r)
             ..endFunc();
         });
         final f =
@@ -410,7 +410,7 @@ void main() {
             ..bind(lDiv)
             ..fdiv(a, a, b)
             ..bind(lEnd)
-            ..ret([a])
+            ..ret(a)
             ..endFunc();
 
           cc.bind(lTable);

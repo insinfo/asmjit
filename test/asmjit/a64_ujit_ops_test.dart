@@ -70,7 +70,7 @@ void main() {
         final v0 = A64Vec(0, 128);
         final v1 = A64Vec(1, 128);
 
-        a.scvtf(v0, v1);
+        a.scvtf(v0.d2, v1.d2);
 
         final result = code.text.buffer.bytes;
         expect(result.length, greaterThan(0));
@@ -80,7 +80,7 @@ void main() {
         final v0 = A64Vec(0, 128);
         final v1 = A64Vec(1, 128);
 
-        a.fcvtzs(v0, v1);
+        a.fcvtzs(v0.d2, v1.d2);
 
         final result = code.text.buffer.bytes;
         expect(result.length, greaterThan(0));

@@ -137,7 +137,7 @@ void emitCodeA64(A64Compiler cc, int complexity, int regCount) {
 
   for (var i = 0; i < regCount; i++) {
     final offset = (i * 8) & 1023;
-    cc.ldr(virtRegs[i], argPtr, asmjit.Imm(offset));
+    cc.ldr(virtRegs[i], asmjit.A64Mem.baseOffset(argPtr, offset));
   }
 
   asmjit.Label nextLabel() {
@@ -205,7 +205,7 @@ void emitCodeA64(A64Compiler cc, int complexity, int regCount) {
 
   for (var i = 0; i < regCount; i++) {
     final offset = (i * 8) & 1023;
-    cc.str(virtRegs[i], argPtr, asmjit.Imm(offset));
+    cc.str(virtRegs[i], asmjit.A64Mem.baseOffset(argPtr, offset));
   }
 
   cc.endFunc();

@@ -6,7 +6,8 @@ import 'dart:typed_data';
 import 'package:asmjit/asmjit.dart';
 import 'package:test/test.dart';
 
-A64Vec v(int id, A64Layout l) => A64Vec(id, 128, l);
+A64Vec v(int id, A64Layout l) => A64Vec(
+    id, l == b8 || l == h4 || l == s2 || l == A64Layout.d1 ? 64 : 128, l);
 A64Vec vv(int id, A64Layout l, [int bits = 128]) => A64Vec(id, bits, l);
 
 const s4 = A64Layout.s4, d2 = A64Layout.d2, b16 = A64Layout.b16;
@@ -24,10 +25,22 @@ int _word(void Function(A64Assembler a) emit) {
 
 void main() {
   final cases = <String, (void Function(A64Assembler), int)>{
-    'mov d0, v1.d[1]': ((a) => a.dup(A64Vec(0, 64), v(1, d2), 1), 0x5E180420),
-    'mov s2, v3.s[3]': ((a) => a.dup(A64Vec(2, 32), v(3, s4), 3), 0x5E1C0462),
-    'dup v4.4s, v5.s[2]': ((a) => a.dup(v(4, s4), v(5, s4), 2), 0x4E1404A4),
-    'dup v6.2d, v7.d[1]': ((a) => a.dup(v(6, d2), v(7, d2), 1), 0x4E1804E6),
+    'mov d0, v1.d[1]': (
+      (a) => a.dup(A64Vec(0, 64), v(1, d2).at(4, 1)),
+      0x5E180420
+    ),
+    'mov s2, v3.s[3]': (
+      (a) => a.dup(A64Vec(2, 32), v(3, s4).at(3, 3)),
+      0x5E1C0462
+    ),
+    'dup v4.4s, v5.s[2]': (
+      (a) => a.dup(v(4, s4), v(5, s4).at(3, 2)),
+      0x4E1404A4
+    ),
+    'dup v6.2d, v7.d[1]': (
+      (a) => a.dup(v(6, d2), v(7, d2).at(4, 1)),
+      0x4E1804E6
+    ),
     'tbl v1.16b, {v2.16b}, v3.16b': (
       (a) => a.tbl(v(1, b16), v(2, b16), v(3, b16)),
       0x4E030041
@@ -302,15 +315,16 @@ void main() {
       0x0F20A401
     ),
     'mov v1.s[2], v0.s[1]': (
-      (a) => a.ins(vv(1, A64Layout.s4), 2, vv(0, A64Layout.s4), 1),
+      (a) => a.ins(vv(1, A64Layout.s4).at(3, 2), vv(0, A64Layout.s4).at(3, 1)),
       0x6E142401
     ),
     'mov v3.d[1], v4.d[0]': (
-      (a) => a.ins(vv(3, A64Layout.d2), 1, vv(4, A64Layout.d2), 0),
+      (a) => a.ins(vv(3, A64Layout.d2).at(4, 1), vv(4, A64Layout.d2).at(4, 0)),
       0x6E180483
     ),
     'mov v3.b[15], v4.b[3]': (
-      (a) => a.ins(vv(3, A64Layout.b16), 15, vv(4, A64Layout.b16), 3),
+      (a) =>
+          a.ins(vv(3, A64Layout.b16).at(1, 15), vv(4, A64Layout.b16).at(1, 3)),
       0x6E1F1C83
     ),
     'urshr v1.4s, v0.4s, #8': (
@@ -440,19 +454,19 @@ void main() {
     'fcvt d1, s0': ((a) => a.fcvt(A64Vec(1, 64), A64Vec(0, 32)), 0x1E22C001),
     'fcvt s1, d0': ((a) => a.fcvt(A64Vec(1, 32), A64Vec(0, 64)), 0x1E624001),
     'dup v1.4s, v0.s[2]': (
-      (a) => a.dup(vv(1, A64Layout.s4), vv(0, A64Layout.s4), 2),
+      (a) => a.dup(vv(1, A64Layout.s4), vv(0, A64Layout.s4).at(3, 2)),
       0x4E140401
     ),
     'dup v1.16b, v0.b[5]': (
-      (a) => a.dup(vv(1, A64Layout.b16), vv(0, A64Layout.b16), 5),
+      (a) => a.dup(vv(1, A64Layout.b16), vv(0, A64Layout.b16).at(1, 5)),
       0x4E0B0401
     ),
     'dup v1.2d, v0.d[1]': (
-      (a) => a.dup(vv(1, A64Layout.d2), vv(0, A64Layout.d2), 1),
+      (a) => a.dup(vv(1, A64Layout.d2), vv(0, A64Layout.d2).at(4, 1)),
       0x4E180401
     ),
     'dup v1.8h, v0.h[7]': (
-      (a) => a.dup(vv(1, A64Layout.h8), vv(0, A64Layout.h8), 7),
+      (a) => a.dup(vv(1, A64Layout.h8), vv(0, A64Layout.h8).at(2, 7)),
       0x4E1E0401
     ),
     'dup v1.4s, w2': (

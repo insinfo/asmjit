@@ -264,6 +264,12 @@ const _template = r'''
   /// The target environment (`environment()`).
   Environment get environment;
 
+  /// Creates a label (`new_label()`).
+  Label newLabel();
+
+  /// Binds [label] to the current position (`bind()`).
+  void bind(Label label);
+
   // Native registers
 
   /// `gpz(id)` / `gpz(reg)`: the 64-bit GP register of the given id (or of

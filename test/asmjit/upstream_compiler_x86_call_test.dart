@@ -127,7 +127,7 @@ void main() {
         ..setArg(2, v0)
         ..setRet(0, v0);
       cc
-        ..ret([v0])
+        ..ret(v0)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I3N>>().asFunction<_I3D>()(3, 2, 1), 36);
@@ -185,7 +185,7 @@ void main() {
         ..cmp(p1, p2)
         ..setz(ret.as8)
         ..bind(lExit)
-        ..ret([ret])
+        ..ret(ret)
         ..endFunc();
     });
     // Must be zero, stack addresses must be different.
@@ -212,7 +212,7 @@ void main() {
         ..setArg(2, z)
         ..setRet(0, x);
       cc
-        ..ret([x])
+        ..ret(x)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I3N>>().asFunction<_I3D>()(1, 42, 3),
@@ -235,7 +235,7 @@ void main() {
         ..setArg(0, v)
         ..setRet(0, v);
       cc
-        ..ret([v])
+        ..ret(v)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I1N>>().asFunction<_I1D>()(9),
@@ -373,7 +373,7 @@ void main() {
         f2Node.setArg(1, 0, xmmB);
         cc
           ..paddw(xmmA, xmmB)
-          ..ret([xmmA])
+          ..ret(xmmA)
           ..endFunc();
       }
     });
@@ -450,7 +450,7 @@ void main() {
       }
       invokeNode.setRet(0, v[0]);
       cc
-        ..ret([v[0]])
+        ..ret(v[0])
         ..endFunc();
     });
     expect(
@@ -476,7 +476,7 @@ void main() {
       }
       invokeNode.setRet(0, a);
       cc
-        ..ret([a])
+        ..ret(a)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(),
@@ -511,7 +511,7 @@ void main() {
       }
       invokeNode.setRet(0, rv);
       cc
-        ..ret([rv])
+        ..ret(rv)
         ..endFunc();
     });
     expect(
@@ -536,7 +536,7 @@ void main() {
       }
       invokeNode.setRet(0, rv);
       cc
-        ..ret([rv])
+        ..ret(rv)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(), 55);
@@ -569,7 +569,7 @@ void main() {
         ..setArg(3, arg4)
         ..setRet(0, rv);
       cc
-        ..ret([rv])
+        ..ret(rv)
         ..endFunc();
     });
     final m = calloc<Int32>(4);
@@ -602,7 +602,7 @@ void main() {
         ..setArg(1, b)
         ..setRet(0, ret);
       cc
-        ..ret([ret])
+        ..ret(ret)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_F2N>>().asFunction<_F2D>()(15.5, 2.0), 31.0);
@@ -623,7 +623,7 @@ void main() {
         ..setArg(1, b)
         ..setRet(0, ret);
       cc
-        ..ret([ret])
+        ..ret(ret)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_D2N>>().asFunction<_D2D>()(15.5, 2.0), 31.0);
@@ -653,7 +653,7 @@ void main() {
       var result = cc.newGp32('result_0');
       cc
         ..mov(result, Imm(0))
-        ..ret([result])
+        ..ret(result)
         ..bind(opAdd);
 
       final sig =
@@ -664,7 +664,7 @@ void main() {
         ..setArg(1, y)
         ..setRet(0, result);
       cc
-        ..ret([result])
+        ..ret(result)
         ..bind(opMul);
 
       result = cc.newGp32('result_2');
@@ -673,7 +673,7 @@ void main() {
         ..setArg(1, y)
         ..setRet(0, result);
       cc
-        ..ret([result])
+        ..ret(result)
         ..endFunc();
     });
     final f = p.cast<NativeFunction<_I3N>>().asFunction<_I3D>();
@@ -724,7 +724,7 @@ void main() {
 
       cc
         ..add(acc0, acc1)
-        ..ret([acc0])
+        ..ret(acc0)
         ..endFunc();
     });
     final m = calloc<Int32>(4);
@@ -767,7 +767,7 @@ void main() {
       cc
         ..mul(cc.newGp32(), val, tmp)
         ..bind(skip)
-        ..ret([val])
+        ..ret(val)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I1N>>().asFunction<_I1D>()(5),
@@ -806,7 +806,7 @@ void main() {
         ..setArg(4, a3)
         ..setRet(0, a0);
       cc
-        ..ret([a0])
+        ..ret(a0)
         ..endFunc();
     });
     expect(
@@ -849,7 +849,7 @@ void main() {
         ..setArg(4, a3)
         ..setRet(0, a0);
       cc
-        ..ret([a0])
+        ..ret(a0)
         ..endFunc();
     });
     expect(
@@ -872,7 +872,7 @@ void main() {
       funcNode.setArg(0, 0, reg);
       cc
         ..add(reg, Imm(1))
-        ..ret([reg])
+        ..ret(reg)
         ..endFunc();
     });
     expect(
@@ -898,7 +898,7 @@ void main() {
         ..setArg(1, b);
       cc
         ..lea(r, X86Mem(base: a, index: b))
-        ..ret([r])
+        ..ret(r)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I2N>>().asFunction<_I2D>()(44, 199), 243);
@@ -918,7 +918,7 @@ void main() {
         ..setArg(0, arg)
         ..setRet(0, ret);
       cc
-        ..ret([ret])
+        ..ret(ret)
         ..endFunc();
     });
     final m = calloc<Double>()..value = 2;
@@ -949,7 +949,7 @@ void main() {
       cc
         ..xorps(arg, arg)
         ..subsd(arg, ret)
-        ..ret([arg])
+        ..ret(arg)
         ..endFunc();
     });
     final m = calloc<Double>()..value = 2;
@@ -980,7 +980,7 @@ void main() {
       final ret = cc.newXmmSd('ret');
       invokeNode.setRet(0, ret);
       cc
-        ..ret([ret])
+        ..ret(ret)
         ..endFunc();
     });
     expect(
@@ -1014,7 +1014,7 @@ void main() {
         if (vars[i] != null) cc.add(vars[0]!, vars[i]!);
       }
       cc
-        ..ret([vars[0]!])
+        ..ret(vars[0]!)
         ..endFunc();
     });
     expect(p.cast<NativeFunction<_I0N>>().asFunction<_I0D>()(), 14);
@@ -1049,7 +1049,7 @@ void main() {
 
       cc
         ..add(retVal, argVal)
-        ..ret([retVal])
+        ..ret(retVal)
         ..endFunc();
     });
     expect(
@@ -1184,7 +1184,7 @@ void main() {
           ..setArg(1, b)
           ..setRet(0, a);
         cc
-          ..ret([a])
+          ..ret(a)
           ..endFunc();
       }
 
@@ -1198,7 +1198,7 @@ void main() {
 
         cc
           ..add(a, b)
-          ..ret([a])
+          ..ret(a)
           ..endFunc();
       }
     });

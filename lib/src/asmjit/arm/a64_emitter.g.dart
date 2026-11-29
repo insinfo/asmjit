@@ -19,6 +19,12 @@ mixin A64EmitterExplicit<This extends A64EmitterExplicit<This>> {
   /// The target environment (`environment()`).
   Environment get environment;
 
+  /// Creates a label (`new_label()`).
+  Label newLabel();
+
+  /// Binds [label] to the current position (`bind()`).
+  void bind(Label label);
+
   // Native registers
 
   /// `gpz(id)` / `gpz(reg)`: the 64-bit GP register of the given id (or of
@@ -70,12 +76,12 @@ mixin A64EmitterExplicit<This extends A64EmitterExplicit<This>> {
 
   void asr(A64Gp o0, A64Gp o1, Object o2) {
     assert(_checkOverloads('asr', const ['GGI', 'GGG'], [o0, o1, o2]));
-    emit(A64InstId.kAsr_asrv, [o0, o1, o2]);
+    emit(A64InstId.kAsr, [o0, o1, o2]);
   }
 
   void asrv(A64Gp o0, A64Gp o1, A64Gp o2) {
     assert(_checkOverloads('asrv', const ['GGG'], [o0, o1, o2]));
-    emit(A64InstId.kAsr_asrv, [o0, o1, o2]);
+    emit(A64InstId.kAsrv, [o0, o1, o2]);
   }
 
   void at(Object o0, A64Gp o1) {
@@ -265,22 +271,22 @@ mixin A64EmitterExplicit<This extends A64EmitterExplicit<This>> {
 
   void lsl(A64Gp o0, A64Gp o1, Object o2) {
     assert(_checkOverloads('lsl', const ['GGI', 'GGG'], [o0, o1, o2]));
-    emit(A64InstId.kLsl_lslv, [o0, o1, o2]);
+    emit(A64InstId.kLsl, [o0, o1, o2]);
   }
 
   void lslv(A64Gp o0, A64Gp o1, A64Gp o2) {
     assert(_checkOverloads('lslv', const ['GGG'], [o0, o1, o2]));
-    emit(A64InstId.kLsl_lslv, [o0, o1, o2]);
+    emit(A64InstId.kLslv, [o0, o1, o2]);
   }
 
   void lsr(A64Gp o0, A64Gp o1, Object o2) {
     assert(_checkOverloads('lsr', const ['GGI', 'GGG'], [o0, o1, o2]));
-    emit(A64InstId.kLsr_lsrv, [o0, o1, o2]);
+    emit(A64InstId.kLsr, [o0, o1, o2]);
   }
 
   void lsrv(A64Gp o0, A64Gp o1, A64Gp o2) {
     assert(_checkOverloads('lsrv', const ['GGG'], [o0, o1, o2]));
-    emit(A64InstId.kLsr_lsrv, [o0, o1, o2]);
+    emit(A64InstId.kLsrv, [o0, o1, o2]);
   }
 
   void madd(A64Gp o0, A64Gp o1, A64Gp o2, A64Gp o3) {
@@ -405,12 +411,12 @@ mixin A64EmitterExplicit<This extends A64EmitterExplicit<This>> {
 
   void ror(A64Gp o0, A64Gp o1, Object o2) {
     assert(_checkOverloads('ror', const ['GGI', 'GGG'], [o0, o1, o2]));
-    emit(A64InstId.kRor_rorv, [o0, o1, o2]);
+    emit(A64InstId.kRor, [o0, o1, o2]);
   }
 
   void rorv(A64Gp o0, A64Gp o1, A64Gp o2) {
     assert(_checkOverloads('rorv', const ['GGG'], [o0, o1, o2]));
-    emit(A64InstId.kRor_rorv, [o0, o1, o2]);
+    emit(A64InstId.kRorv, [o0, o1, o2]);
   }
 
   void sbc(A64Gp o0, A64Gp o1, A64Gp o2) {

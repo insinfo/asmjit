@@ -648,6 +648,23 @@ class BaseBuilder {
     return node;
   }
 
+  /// Emits [instId] with [ops] (upstream `BaseBuilder::_emit()`, the target
+  /// of the typed instruction API): adds an instruction node. The operands
+  /// are those of the assemblers' `emit()`: registers, memory operands,
+  /// `int` or [Imm] immediates and [Label]s (stored as [Imm] and [LabelOp]
+  /// operands, see [operandOf]).
+  void emit(int instId, List<Object> ops) =>
+      inst(instId, [for (final o in ops) operandOf(o)]);
+
+  /// The node operand of an `emit()` operand [o]; architectures add their
+  /// immediates (e.g. the AArch64 condition codes and shifts).
+  Operand operandOf(Object o) => switch (o) {
+        Operand() => o,
+        int() => Imm(o),
+        Label() => LabelOp(o),
+        _ => throw ArgumentError('builder: unsupported operand $o'),
+      };
+
   /// Add a label node (bind a label here).
   LabelNode label(Label label) {
     final node = LabelNode(label);
@@ -673,6 +690,38 @@ class BaseBuilder {
     addNode(node);
     return node;
   }
+
+  /// Embeds [items] of [typeSize] bytes each (1, 2, 4 or 8), little endian,
+  /// [repeatCount] times (`embed_data_array()`): an [EmbedDataNode].
+  void embedDataArray(int typeSize, List<int> items, [int repeatCount = 1]) {
+    if (typeSize != 1 && typeSize != 2 && typeSize != 4 && typeSize != 8) {
+      throw AsmJitException(
+          AsmJitError.invalidArgument, 'Invalid data size: $typeSize');
+    }
+    if (items.isEmpty || repeatCount == 0) return;
+    final data = <int>[
+      for (var r = 0; r < repeatCount; r++)
+        for (final v in items)
+          for (var i = 0; i < typeSize; i++) (v >> (8 * i)) & 0xFF
+    ];
+    embedData(data, typeSize: typeSize);
+  }
+
+  /// `embed_uint8()`.
+  void embedUInt8(int value, [int repeatCount = 1]) =>
+      embedDataArray(1, [value], repeatCount);
+
+  /// `embed_uint16()`.
+  void embedUInt16(int value, [int repeatCount = 1]) =>
+      embedDataArray(2, [value], repeatCount);
+
+  /// `embed_uint32()`.
+  void embedUInt32(int value, [int repeatCount = 1]) =>
+      embedDataArray(4, [value], repeatCount);
+
+  /// `embed_uint64()`.
+  void embedUInt64(int value, [int repeatCount = 1]) =>
+      embedDataArray(8, [value], repeatCount);
 
   /// Switches the following nodes to [section] (`section()`).
   SectionNode section(Section section) {
@@ -730,8 +779,9 @@ class BaseBuilder {
   /// Count of instructions.
   int get instCount => nodes.instructions.length;
 
-  /// Serialize this builder's instructions to the given context.
-  void serialize(SerializerContext ctx) {
+  /// Serializes the nodes to [ctx] (`serialize_to()`; `serialize` is the
+  /// x86 SERIALIZE instruction of the typed API).
+  void serializeTo(SerializerContext ctx) {
     serializeNodes(nodes, ctx);
   }
 }

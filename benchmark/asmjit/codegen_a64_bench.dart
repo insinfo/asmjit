@@ -36,8 +36,8 @@ void generateGpSequenceInternal(
   cc.add(wa, wb, wc);
   cc.add(xa, xb, xc);
   cc.add(wa, wb, wc,
-      shift: asmjit.A64Shift.lsl, amount: 3); // Check param names
-  cc.add(xa, xb, xc, shift: asmjit.A64Shift.lsl, amount: 3);
+      asmjit.A64ShiftOp(asmjit.A64Shift.lsl, 3));
+  cc.add(xa, xb, xc, asmjit.A64ShiftOp(asmjit.A64Shift.lsl, 3));
 
   cc.adds(wa, wb, wc);
   cc.adds(xa, xb, xc);
@@ -70,8 +70,8 @@ void generateGpSequenceInternal(
   // cc.bfxil(xa, xb, 8, 16);
 
   // shift arg in bic is optional
-  cc.bic(wa, wb, wc, shift: asmjit.A64Shift.lsl, amount: 4);
-  cc.bic(xa, xb, xc, shift: asmjit.A64Shift.lsl, amount: 4);
+  cc.bic(wa, wb, wc, asmjit.A64ShiftOp(asmjit.A64Shift.lsl, 4));
+  cc.bic(xa, xb, xc, asmjit.A64ShiftOp(asmjit.A64Shift.lsl, 4));
 
   // Fixed: CondCode -> A64Cond and method names
   cc.ccmn(wa, wb, 3, asmjit.A64Cond.eq);
@@ -123,10 +123,10 @@ void generateGpSequenceInternal(
   cc.extr(xa, xb, xc, 32);
 
   // Fixed: Use simple register loader since A64Mem overload is missing in A64Assembler
-  cc.ldr(wa, xd);
-  cc.ldr(xa, xd);
-  cc.str(wa, xd);
-  cc.str(xa, xd);
+  cc.ldr(wa, asmjit.A64Mem.base(xd));
+  cc.ldr(xa, asmjit.A64Mem.base(xd));
+  cc.str(wa, asmjit.A64Mem.base(xd));
+  cc.str(xa, asmjit.A64Mem.base(xd));
 
   cc.madd(wa, wb, wc, wd);
   cc.msub(wa, wb, wc, wd);

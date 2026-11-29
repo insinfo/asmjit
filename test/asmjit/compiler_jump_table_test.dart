@@ -84,7 +84,7 @@ void main() {
 
         cc
           ..bind(lEnd)
-          ..ret([a])
+          ..ret(a)
           ..endFunc();
 
         cc.bind(lTable);
@@ -135,7 +135,7 @@ void main() {
         ..mov(result, Imm(1))
         ..jmp(lEnd)
         ..bind(lEnd)
-        ..ret([result])
+        ..ret(result)
         ..endFunc();
 
       cc
@@ -160,7 +160,7 @@ void main() {
         ..jmpIndirect(target, annotation)
         ..bind(lTarget)
         ..mov(result, Imm(1234))
-        ..ret([result])
+        ..ret(result)
         ..endFunc();
     });
     final f =
@@ -191,7 +191,7 @@ void main() {
           ..jmpIndirect(target, annotation)
           ..bind(lTarget)
           ..mov(result, Imm(1234))
-          ..ret([result]);
+          ..ret(result);
       }
 
       {
@@ -207,11 +207,11 @@ void main() {
           ..jmpIndirect(target, annotation)
           ..bind(lTarget1)
           ..mov(result, Imm(4321))
-          ..ret([result])
+          ..ret(result)
           // Never executed.
           ..bind(lTarget2)
           ..mov(result, Imm(0))
-          ..ret([result]);
+          ..ret(result);
       }
 
       cc.endFunc();

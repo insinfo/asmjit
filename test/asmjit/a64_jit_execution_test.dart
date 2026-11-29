@@ -30,7 +30,7 @@ void main() {
       final code = CodeHolder(env: rt.environment);
       final a = A64Assembler(code);
       a.add(x0, x0, x1);
-      a.ret();
+      a.ret(x30);
 
       final fn = rt.add(code);
       final f =
@@ -53,7 +53,7 @@ void main() {
       a.bCond(A64Cond.ne, loop);
       a.bind(done);
       a.mov(x0, x1);
-      a.ret();
+      a.ret(x30);
 
       final fn = rt.add(code);
       final f =
@@ -67,11 +67,11 @@ void main() {
       final code = CodeHolder(env: rt.environment);
       final a = A64Assembler(code);
       // p[1] = p[0] + p[1]
-      a.ldr(x1, x0, 0);
-      a.ldr(x2, x0, 8);
+      a.ldr(x1, A64Mem.baseOffset(x0, 0));
+      a.ldr(x2, A64Mem.baseOffset(x0, 8));
       a.add(x1, x1, x2);
-      a.str(x1, x0, 8);
-      a.ret();
+      a.str(x1, A64Mem.baseOffset(x0, 8));
+      a.ret(x30);
 
       final fn = rt.add(code);
       final f =

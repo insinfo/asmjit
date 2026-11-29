@@ -30,7 +30,7 @@ void main() {
         compiler.add(sum, regs[i]);
       }
 
-      compiler.ret([sum]);
+      compiler.ret(sum);
       compiler.endFunc();
 
       // Run passes (CFG, RA)

@@ -1,5 +1,6 @@
 import '../core/compiler.dart';
 import 'a64_assembler.dart';
+import 'a64_emitter.dart';
 import '../core/labels.dart';
 import '../core/rapass.dart';
 import '../core/environment.dart';
@@ -112,7 +113,7 @@ class A64InstructionAnalyzer extends InstructionAnalyzer {
 }
 
 /// AArch64 Compiler.
-class A64Compiler extends BaseCompiler {
+class A64Compiler extends BaseCompiler with A64EmitterExplicit<A64Compiler> {
   @override
   BaseMem newStackSlot(int baseId, int offset, int size) {
     return A64Mem.baseOffset(sp, offset);
@@ -157,39 +158,35 @@ class A64Compiler extends BaseCompiler {
   A64Vec newVecD([String? name]) => newVec(64, name);
   A64Vec newVecQ([String? name]) => newVec(128, name);
 
-  void mov(Operand dst, Operand src) => inst(A64InstId.kMov, [dst, src]);
-  void ldr(Operand rt, Operand rn, [Operand? offset]) =>
-      inst(A64InstId.kLdr, [rt, rn, if (offset != null) offset]);
-  void str(Operand rt, Operand rn, [Operand? offset]) =>
-      inst(A64InstId.kStr, [rt, rn, if (offset != null) offset]);
-
-  void fadd(Operand dst, Operand rn, Operand rm) =>
-      inst(A64InstId.kFadd, [dst, rn, rm]);
-  void fsub(Operand dst, Operand rn, Operand rm) =>
-      inst(A64InstId.kFsub, [dst, rn, rm]);
-  void fmul(Operand dst, Operand rn, Operand rm) =>
-      inst(A64InstId.kFmul, [dst, rn, rm]);
-  void fdiv(Operand dst, Operand rn, Operand rm) =>
-      inst(A64InstId.kFdiv, [dst, rn, rm]);
-  void fmin(Operand dst, Operand rn, Operand rm) =>
-      inst(A64InstId.kFmin, [dst, rn, rm]);
-  void fmax(Operand dst, Operand rn, Operand rm) =>
-      inst(A64InstId.kFmax, [dst, rn, rm]);
-
-  void subs(Operand rd, Operand rn, Operand rm) =>
-      inst(A64InstId.kSubs, [rd, rn, rm]);
-
   /// Calls [target] (a register, memory, label or [Imm] address) with
   /// [signature] (`invoke()`, always emitted as BLR as upstream); the
   /// arguments and return values are set on the returned [InvokeNode].
   InvokeNode invoke(Operand target, FuncSignature signature) =>
       addInvokeNode(A64InstId.kBlr, target, signature);
 
-  /// Branch to a register [target] (a jump table) whose possible targets
-  /// are [annotation] (`br(target, annotation)`); without one the register
-  /// allocator assumes it can reach any block.
-  JumpNode br(A64Gp target, [JumpAnnotation? annotation]) =>
-      emitAnnotatedJump(A64InstId.kBr, target, annotation);
+  /// `br(target)` of [A64EmitterExplicit], or `br(target, annotation)`
+  /// (`a64::Compiler`): a branch to a register [o0] (a jump table) whose
+  /// possible targets are [annotation]; without one the register allocator
+  /// assumes it can reach any block.
+  @override
+  void br(Object o0, [JumpAnnotation? annotation]) {
+    if (annotation == null) {
+      super.br(o0 as A64Gp);
+    } else {
+      emitAnnotatedJump(A64InstId.kBr, operandOf(o0), annotation);
+    }
+  }
+
+  /// Returns from the function (`ret()`, `ret(o0)`, `ret(o0, o1)` of
+  /// `a64::Compiler`: `add_ret()`), the return values in [o0] and [o1]; it
+  /// hides the RET instruction of [A64EmitterExplicit], as upstream.
+  @override
+  void ret([Operand? o0, Operand? o1]) {
+    addNode(FuncRetNode([if (o0 != null) o0, if (o1 != null) o1]));
+  }
+
+  @override
+  ir.Operand operandOf(Object o) => a64OperandOf(o) ?? super.operandOf(o);
 
   void bHi(Label target) =>
       inst(A64InstId.kB_cond, [A64CondOp(A64Cond.hi), ir.LabelOp(target)],

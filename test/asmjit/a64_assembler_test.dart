@@ -13,7 +13,7 @@ void main() {
     test('Basic Instructions', () {
       asm.mov(x0, x1);
       asm.addImm(x0, x0, 1);
-      asm.ret();
+      asm.ret(x30);
 
       final bytes = asm.code.text.buffer.bytes;
       expect(bytes.length, equals(12));
@@ -24,21 +24,21 @@ void main() {
     });
 
     test('Load/Store', () {
-      asm.str(x0, sp, 16);
-      asm.ldr(x0, sp, 16);
-      asm.ldp(x29, x30, sp, 0);
-      asm.strb(w0, sp, 0);
-      asm.ldrb(w1, sp, 0);
-      asm.strh(w2, sp, 2);
-      asm.ldrh(w3, sp, 2);
-      asm.ldrsb(x4, sp, 0);
-      asm.ldrsh(x5, sp, 2);
-      asm.ldrsw(x6, sp, 4);
+      asm.str(x0, A64Mem.baseOffset(sp, 16));
+      asm.ldr(x0, A64Mem.baseOffset(sp, 16));
+      asm.ldp(x29, x30, A64Mem.baseOffset(sp, 0));
+      asm.strb(w0, A64Mem.baseOffset(sp, 0));
+      asm.ldrb(w1, A64Mem.baseOffset(sp, 0));
+      asm.strh(w2, A64Mem.baseOffset(sp, 2));
+      asm.ldrh(w3, A64Mem.baseOffset(sp, 2));
+      asm.ldrsb(x4, A64Mem.baseOffset(sp, 0));
+      asm.ldrsh(x5, A64Mem.baseOffset(sp, 2));
+      asm.ldrsw(x6, A64Mem.baseOffset(sp, 4));
       asm.strVec(v0.q, sp, 0);
       asm.ldrVec(v1.q, sp, 0);
       asm.ldrVecLiteral(v2.q, 0);
-      asm.ldur(x7, sp, -8);
-      asm.stur(x8, sp, -8);
+      asm.ldur(x7, A64Mem.baseOffset(sp, -8));
+      asm.stur(x8, A64Mem.baseOffset(sp, -8));
 
       final bytes = asm.code.text.buffer.bytes;
       expect(bytes.length, greaterThan(0));
@@ -49,9 +49,8 @@ void main() {
       asm.b(label);
       asm.nop();
       asm.bind(label);
-      asm.adr(x0, 8); // small PC-rel
-      asm.adrp(x1, 0); // page-rel zero
-      asm.ret();
+      asm.adr(x0, label);
+      asm.ret(x30);
 
       asm.finalize();
       final bytes = asm.code.text.buffer.bytes;

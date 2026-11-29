@@ -478,10 +478,6 @@ class BaseCompiler extends BaseBuilder {
     return func;
   }
 
-  void ret([List<Operand> operands = const []]) {
-    addNode(FuncRetNode(operands));
-  }
-
   @override
   void bind(Label label) {
     addNode(BlockNode(label));

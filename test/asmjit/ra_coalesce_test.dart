@@ -14,7 +14,7 @@ void main() {
 
       compiler.mov(v0, Imm(10));
       compiler.mov(v1, v0);
-      compiler.ret([v1]);
+      compiler.ret(v1);
 
       compiler.endFunc();
       compiler.finalize();
@@ -36,7 +36,7 @@ void main() {
       compiler.mov(v0, Imm(10));
       compiler.mov(v1, v0);
       compiler.mov(v2, v1);
-      compiler.ret([v2]);
+      compiler.ret(v2);
 
       compiler.endFunc();
       compiler.finalize();

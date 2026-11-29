@@ -551,7 +551,7 @@ void main() {
               if (argCount != 0) cc.or_(gpVar.as32, gpSum!);
 
               cc
-                ..ret([gpVar])
+                ..ret(gpVar)
                 ..endFunc();
             });
             final result = _callAlignBase(p, argCount);
@@ -645,7 +645,7 @@ void main() {
         final ret = cc.newGp32('ret');
         cc
           ..xor_(ret, ret)
-          ..ret([ret])
+          ..ret(ret)
           ..endFunc();
       });
       expect(p.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(), 0);
@@ -729,7 +729,7 @@ void main() {
           ..add(v0, v2)
           ..add(v0, v3)
           ..add(v0, v4)
-          ..ret([v0])
+          ..ret(v0)
           ..endFunc();
       });
       expect(p.cast<NativeFunction<_IntNative>>().asFunction<_IntDart>()(),
@@ -830,7 +830,7 @@ void main() {
         funcNode.setArg(0, 0, x);
         cc
           ..movsx(y, x)
-          ..ret([y])
+          ..ret(y)
           ..endFunc();
       });
       final f = p
@@ -846,7 +846,7 @@ void main() {
             [TypeId.int32, TypeId.int32, TypeId.int32], TypeId.int32));
         funcNode.setArg(2, 0, x);
         cc
-          ..ret([x])
+          ..ret(x)
           ..endFunc();
       });
       expect(
@@ -951,7 +951,7 @@ void main() {
         funcNode.setArg(1, 0, b);
         cc
           ..paddb(a, b)
-          ..ret([a])
+          ..ret(a)
           ..endFunc();
       });
       // `__m128i (*)(__m128i, __m128i)` cannot be called through dart:ffi
@@ -1001,7 +1001,7 @@ void main() {
             cc.addFunc(FuncSignature.build([TypeId.float32], TypeId.float32));
         funcNode.setArg(0, 0, x);
         cc
-          ..ret([x])
+          ..ret(x)
           ..endFunc();
       });
       final f = p
@@ -1020,7 +1020,7 @@ void main() {
         funcNode.setArg(1, 0, y);
         cc
           ..addss(x, y)
-          ..ret([x])
+          ..ret(x)
           ..endFunc();
       });
       final f = p
@@ -1036,7 +1036,7 @@ void main() {
             cc.addFunc(FuncSignature.build([TypeId.float64], TypeId.float64));
         funcNode.setArg(0, 0, x);
         cc
-          ..ret([x])
+          ..ret(x)
           ..endFunc();
       });
       final f = p
@@ -1055,7 +1055,7 @@ void main() {
         funcNode.setArg(1, 0, y);
         cc
           ..addsd(x, y)
-          ..ret([x])
+          ..ret(x)
           ..endFunc();
       });
       final f = p
@@ -1097,7 +1097,7 @@ void main() {
           ..inc(i)
           ..cmp(i, Imm(255))
           ..jle(l2)
-          ..ret([a])
+          ..ret(a)
           ..endFunc();
       });
       expect(
@@ -1181,7 +1181,7 @@ void main() {
         cc
           ..xor_(dummy, dummy)
           ..idiv(dummy, a, b)
-          ..ret([a])
+          ..ret(a)
           ..endFunc();
       });
       expect(
@@ -1281,7 +1281,7 @@ void main() {
         }
         // Return the sum.
         cc
-          ..ret([sum])
+          ..ret(sum)
           ..endFunc();
       });
       final buf = List.filled(kCount, 1);
@@ -1314,7 +1314,7 @@ void main() {
         funcNode.setArg(0, 0, v);
         cc
           ..mov(v.as8, Imm(0xFF))
-          ..ret([v])
+          ..ret(v)
           ..endFunc();
       });
       final f = p
@@ -1367,7 +1367,7 @@ void main() {
           ..bind(l1)
           ..mov(v1, Imm(2))
           ..bind(l2)
-          ..ret([v1])
+          ..ret(v1)
           ..endFunc();
       });
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
@@ -1399,7 +1399,7 @@ void main() {
           ..mov(v1, Imm(2))
           ..jmp(l2)
           ..bind(l4)
-          ..ret([v1])
+          ..ret(v1)
           ..endFunc();
       });
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
@@ -1431,7 +1431,7 @@ void main() {
           ..bind(l1)
           ..mov(v1, Imm(2))
           ..bind(lExit)
-          ..ret([v1])
+          ..ret(v1)
           ..endFunc();
       });
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
@@ -1468,7 +1468,7 @@ void main() {
           ..cmp(counter, Imm(2))
           ..jle(lLoop2)
           ..bind(lExit)
-          ..ret([v1])
+          ..ret(v1)
           ..endFunc();
       });
       final f = p.cast<NativeFunction<_Int2Native>>().asFunction<_Int2Dart>();
@@ -1612,7 +1612,7 @@ void main() {
           ..inst(X86InstId.kKmovd, [kIn, pred])
           ..k(kIn).inst(X86InstId.kVpcmpeqd, [kOut, va, vb])
           ..inst(X86InstId.kKmovd, [result, kOut])
-          ..ret([result])
+          ..ret(result)
           ..endFunc();
       });
       const srcA = [0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1];
@@ -1692,7 +1692,7 @@ void main() {
           ..mov(ret, a)
           ..add(ret, b)
           ..bind(lRet)
-          ..ret([ret]);
+          ..ret(ret);
 
         // Emit code sequence at the end of the function.
         final prevCursor = cc.setCursor(funcNode.endNode!.prev);
@@ -1721,7 +1721,7 @@ void main() {
         funcNode.setArg(1, 0, v1);
         cc
           ..add(v0, v1)
-          ..ret([v0])
+          ..ret(v0)
           ..endFunc();
       });
       final arg = p.address & 0xFFFFFFFF;
@@ -1748,7 +1748,7 @@ void main() {
             ..mov(v0, c0)
             ..mov(v1, c1)
             ..add(v0, v1)
-            ..ret([v0])
+            ..ret(v0)
             ..endFunc();
         });
         expect(
@@ -1778,7 +1778,7 @@ void main() {
       cc
         ..cmp(a, Imm(0))
         ..jz(tramp)
-        ..ret([a])
+        ..ret(a)
         ..bind(tramp);
       final jmp = cc.unfollow().jmpIndirect(b);
       cc.endFunc();
@@ -1811,7 +1811,7 @@ void main() {
             ..add(x, t);
         }
         cc
-          ..ret([x])
+          ..ret(x)
           ..endFunc();
       });
       final f = p
@@ -1846,16 +1846,16 @@ void main() {
           ..jz(lDiv)
           ..bind(lZero)
           ..xor_(a, a)
-          ..ret([a])
+          ..ret(a)
           ..bind(lAdd)
           ..add(a, b)
-          ..ret([a])
+          ..ret(a)
           ..bind(lSub)
           ..sub(a, b)
-          ..ret([a])
+          ..ret(a)
           ..bind(lMul)
           ..imul(a, b)
-          ..ret([a])
+          ..ret(a)
           ..bind(lDiv)
           ..cmp(b, Imm(0))
           ..jz(lZero);
@@ -1863,7 +1863,7 @@ void main() {
         cc
           ..xor_(zero, zero)
           ..idiv(zero, a, b)
-          ..ret([a])
+          ..ret(a)
           ..endFunc();
       });
       final f = p.cast<NativeFunction<_Int3Native>>().asFunction<_Int3Dart>();

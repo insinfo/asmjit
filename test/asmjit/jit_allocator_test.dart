@@ -929,7 +929,7 @@ void main() {
       if (hostIsA64) {
         final a = A64Assembler(code);
         a.movz(x0, value);
-        a.ret();
+        a.ret(x30);
       } else {
         final a = X86Assembler(code);
         a.movRI32(eax, value);

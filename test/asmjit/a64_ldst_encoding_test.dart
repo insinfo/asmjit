@@ -26,10 +26,22 @@ void main() {
     'ldr s0, [x1, #4]': ((a) => a.ldrVec(A64Vec(0, 32), x1, 4), 0xBD400420),
     'str q2, [sp, #32]': ((a) => a.strVec(A64Vec(2, 128), _sp, 32), 0x3D800BE2),
     'str d8, [sp, #8]': ((a) => a.strVec(A64Vec(8, 64), _sp, 8), 0xFD0007E8),
-    'stp x29, x30, [sp, #16]': ((a) => a.stp(x29, x30, _sp, 16), 0xA9017BFD),
-    'ldp x29, x30, [sp, #16]': ((a) => a.ldp(x29, x30, _sp, 16), 0xA9417BFD),
-    'ldr x3, [sp, #24]': ((a) => a.ldr(x3, _sp, 24), 0xF9400FE3),
-    'str w4, [sp, #12]': ((a) => a.str(A64Gp(4, 32), _sp, 12), 0xB9000FE4),
+    'stp x29, x30, [sp, #16]': (
+      (a) => a.stp(x29, x30, A64Mem.baseOffset(_sp, 16)),
+      0xA9017BFD
+    ),
+    'ldp x29, x30, [sp, #16]': (
+      (a) => a.ldp(x29, x30, A64Mem.baseOffset(_sp, 16)),
+      0xA9417BFD
+    ),
+    'ldr x3, [sp, #24]': (
+      (a) => a.ldr(x3, A64Mem.baseOffset(_sp, 24)),
+      0xF9400FE3
+    ),
+    'str w4, [sp, #12]': (
+      (a) => a.str(A64Gp(4, 32), A64Mem.baseOffset(_sp, 12)),
+      0xB9000FE4
+    ),
     'sub sp, sp, #32': ((a) => a.subImm(_sp, _sp, 32), 0xD10083FF),
     'add sp, sp, #32': ((a) => a.addImm(_sp, _sp, 32), 0x910083FF),
     'ldur q0, [x1, #-16]': (
@@ -61,10 +73,16 @@ void main() {
       (a) => a.ldpPost(x29, x30, _sp, 16),
       0xA8C17BFD
     ),
-    'ldur x0, [x1, #-8]': ((a) => a.ldur(x0, x1, -8), 0xF85F8020),
-    'stur w2, [sp, #3]': ((a) => a.stur(A64Gp(2, 32), _sp, 3), 0xB80033E2),
+    'ldur x0, [x1, #-8]': (
+      (a) => a.ldur(x0, A64Mem.baseOffset(x1, -8)),
+      0xF85F8020
+    ),
+    'stur w2, [sp, #3]': (
+      (a) => a.stur(A64Gp(2, 32), A64Mem.baseOffset(_sp, 3)),
+      0xB80033E2
+    ),
     'stp x19, x20, [sp, #-32]': (
-      (a) => a.stp(A64Gp(19, 64), A64Gp(20, 64), _sp, -32),
+      (a) => a.stp(A64Gp(19, 64), A64Gp(20, 64), A64Mem.baseOffset(_sp, -32)),
       0xA93E53F3
     ),
   };
@@ -102,11 +120,12 @@ void main() {
     test('rejects offsets that cannot be encoded', () {
       expect(() => _word((a) => a.ldrVecUnscaled(A64Vec(0, 128), x1, 256)),
           throwsArgumentError);
-      expect(() => _word((a) => a.stp(x29, x30, _sp, 4)), throwsArgumentError);
+      expect(() => _word((a) => a.stp(x29, x30, A64Mem.baseOffset(_sp, 4))),
+          throwsArgumentError);
     });
 
     test('strh only takes a W register (upstream encodes x1 as strb)', () {
-      expect(_word((a) => a.strh(w1, x2, 2)), 0x79000441);
+      expect(_word((a) => a.strh(w1, A64Mem.baseOffset(x2, 2))), 0x79000441);
       // Upstream emits 0x39000441 (`strb w1, [x2, #1]`) here.
       expect(
           () => _word(

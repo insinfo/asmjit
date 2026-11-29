@@ -18,9 +18,10 @@ import '../core/reg_utils.dart';
 import '../core/func.dart';
 import '../core/type.dart';
 import 'x86_emit.dart' show X86EmitOptions;
+import 'x86_emitter.dart';
 
 /// X86 Compiler.
-class X86Compiler extends BaseCompiler {
+class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
   @override
   BaseMem newStackSlot(int baseId, int offset, int size) {
     // Assuming baseId is SP/FP which are usually 64-bit in 64-bit mode.
@@ -162,37 +163,10 @@ class X86Compiler extends BaseCompiler {
   // Instruction options (x86::EmitterExplicitT)
   // ===========================================================================
 
-  /// `rep(zcx)`: REP prefix with the counter register [zcx] (allocated to
-  /// ECX/RCX) for the next string instruction.
-  X86Compiler rep(BaseReg zcx) {
-    instOptions |= X86EmitOptions.kX86_Rep;
-    extraReg = zcx;
-    return this;
-  }
-
-  /// `repne(zcx)`.
-  X86Compiler repne(BaseReg zcx) {
-    instOptions |= X86EmitOptions.kX86_Repne;
-    extraReg = zcx;
-    return this;
-  }
-
   /// `unfollow()`: the register allocator does not follow the next jump
   /// (it has no successors).
   X86Compiler unfollow() {
     instOptions |= X86EmitOptions.kUnfollow;
-    return this;
-  }
-
-  /// `k(kreg)`: AVX-512 write mask selector of the next instruction.
-  X86Compiler k(X86KReg kreg) {
-    extraReg = kreg;
-    return this;
-  }
-
-  /// `z()`: AVX-512 zeroing masking of the next instruction.
-  X86Compiler z() {
-    instOptions |= X86EmitOptions.kX86_ZMask;
     return this;
   }
 
@@ -237,159 +211,47 @@ class X86Compiler extends BaseCompiler {
   // Basic instructions
   // ===========================================================================
 
-  @override
-  void ret([List<Operand> operands = const []]) {
-    addNode(FuncRetNode(operands));
+  /// Returns from the function (`ret()`, `ret(o0)`, `ret(o0, o1)` of
+  /// `x86::Compiler`: `add_ret()`), the return values in [o0] and [o1].
+  void ret([Operand? o0, Operand? o1]) {
+    addNode(FuncRetNode([if (o0 != null) o0, if (o1 != null) o1]));
   }
 
   void retImm(int imm16) => inst(X86InstId.kRet, [Imm(imm16)]);
-  void nop() => inst(X86InstId.kNop, []);
-  void int3() => inst(X86InstId.kInt3, []);
-
-  // ===========================================================================
-  // MOV / Data Transfer
-  // ===========================================================================
-
-  void mov(Operand dst, Operand src) => inst(X86InstId.kMov, [dst, src]);
-  void movsx(Operand dst, Operand src) => inst(X86InstId.kMovsx, [dst, src]);
-  void movsxd(Operand dst, Operand src) => inst(X86InstId.kMovsxd, [dst, src]);
-  void movzx(Operand dst, Operand src) => inst(X86InstId.kMovzx, [dst, src]);
-  void lea(Operand dst, Operand src) => inst(X86InstId.kLea, [dst, src]);
-  void xchg(Operand dst, Operand src) => inst(X86InstId.kXchg, [dst, src]);
 
   // ===========================================================================
   // Arithmetic
   // ===========================================================================
 
-  void add(Operand dst, Operand src) => inst(X86InstId.kAdd, [dst, src]);
-  void sub(Operand dst, Operand src) => inst(X86InstId.kSub, [dst, src]);
-
-  /// `mul(src)` (implicit EDX:EAX) or the explicit form
-  /// `mul(hi, lo, src)` that the register allocator ties to EDX:EAX.
-  void mul(Operand o0, [Operand? o1, Operand? o2]) =>
-      inst(X86InstId.kMul, [o0, if (o1 != null) o1, if (o2 != null) o2]);
-
-  /// `imul(dst, src)`, `imul(dst, src, imm)` or the explicit widening form
-  /// `imul(hi, lo, src)` (EDX:EAX).
-  void imul(Operand o0, Operand o1, [Operand? o2]) =>
-      inst(X86InstId.kImul, [o0, o1, if (o2 != null) o2]);
-
-  /// `div(src)` (implicit EDX:EAX) or the explicit `div(hi, lo, src)`.
-  void div(Operand o0, [Operand? o1, Operand? o2]) =>
-      inst(X86InstId.kDiv, [o0, if (o1 != null) o1, if (o2 != null) o2]);
-
-  /// `idiv(src)` (implicit EDX:EAX) or the explicit `idiv(hi, lo, src)`.
-  void idiv(Operand o0, [Operand? o1, Operand? o2]) =>
-      inst(X86InstId.kIdiv, [o0, if (o1 != null) o1, if (o2 != null) o2]);
-
-  void adc(Operand dst, Operand src) => inst(X86InstId.kAdc, [dst, src]);
-  void sbb(Operand dst, Operand src) => inst(X86InstId.kSbb, [dst, src]);
-
-  void inc(Operand dst) => inst(X86InstId.kInc, [dst]);
-  void dec(Operand dst) => inst(X86InstId.kDec, [dst]);
-  void neg(Operand dst) => inst(X86InstId.kNeg, [dst]);
   void not(Operand dst) => inst(X86InstId.kNot, [dst]);
-
-  // ===========================================================================
-  // Logic
-  // ===========================================================================
-
-  void and_(Operand dst, Operand src) => inst(X86InstId.kAnd, [dst, src]);
-  void or_(Operand dst, Operand src) => inst(X86InstId.kOr, [dst, src]);
-  void xor_(Operand dst, Operand src) => inst(X86InstId.kXor, [dst, src]);
-
-  // ===========================================================================
-  // Comparison & Test
-  // ===========================================================================
-
-  void cmp(Operand dst, Operand src) => inst(X86InstId.kCmp, [dst, src]);
-  void setz(Operand dst) => inst(X86InstId.kSetz, [dst]);
-  void setnz(Operand dst) => inst(X86InstId.kSetnz, [dst]);
-  void test(Operand dst, Operand src) => inst(X86InstId.kTest, [dst, src]);
-
-  // ===========================================================================
-  // Stack
-  // ===========================================================================
-
-  void push(Operand src) => inst(X86InstId.kPush, [src]);
-  void pop(Operand dst) => inst(X86InstId.kPop, [dst]);
 
   // ===========================================================================
   // Control Flow
   // ===========================================================================
 
-  void jmp(Label target) =>
-      inst(X86InstId.kJmp, [LabelOp(target)], type: NodeType.jump);
+  /// `jmp(target)` of [X86EmitterExplicit], or `jmp(target, annotation)`
+  /// (`x86::Compiler`): a jump to a register or memory [o0] (a jump table)
+  /// whose possible targets are [annotation].
+  @override
+  void jmp(Object o0, [JumpAnnotation? annotation]) {
+    if (annotation == null) {
+      super.jmp(o0);
+    } else {
+      emitAnnotatedJump(X86InstId.kJmp, operandOf(o0), annotation);
+    }
+  }
 
   /// Jump to a register or memory [target] (a jump table) whose possible
   /// targets are [annotation] (`jmp(target, annotation)`); without one the
   /// register allocator assumes it can reach any block.
   JumpNode jmpIndirect(Operand target, [JumpAnnotation? annotation]) =>
       emitAnnotatedJump(X86InstId.kJmp, target, annotation);
-  void call(Label target) => inst(X86InstId.kCall, [LabelOp(target)]);
 
   /// Calls [target] (an [Imm] address, a [LabelOp] / function label, a
   /// register or a memory operand) with [signature] (`invoke()`); the
   /// arguments and return values are set on the returned [InvokeNode].
   InvokeNode invoke(Operand target, FuncSignature signature) =>
       addInvokeNode(X86InstId.kCall, target, signature);
-
-  void je(Label target) =>
-      inst(X86InstId.kJz, [LabelOp(target)], type: NodeType.jump);
-  void jz(Label target) =>
-      inst(X86InstId.kJz, [LabelOp(target)], type: NodeType.jump);
-  void jne(Label target) =>
-      inst(X86InstId.kJnz, [LabelOp(target)], type: NodeType.jump);
-  void jnz(Label target) =>
-      inst(X86InstId.kJnz, [LabelOp(target)], type: NodeType.jump);
-
-  void jl(Label target) =>
-      inst(X86InstId.kJl, [LabelOp(target)], type: NodeType.jump);
-  void jle(Label target) =>
-      inst(X86InstId.kJle, [LabelOp(target)], type: NodeType.jump);
-  void jg(Label target) =>
-      inst(X86InstId.kJnle, [LabelOp(target)], type: NodeType.jump);
-  void jge(Label target) =>
-      inst(X86InstId.kJnl, [LabelOp(target)], type: NodeType.jump);
-
-  void jb(Label target) =>
-      inst(X86InstId.kJb, [LabelOp(target)], type: NodeType.jump);
-  void jbe(Label target) =>
-      inst(X86InstId.kJbe, [LabelOp(target)], type: NodeType.jump);
-  void ja(Label target) =>
-      inst(X86InstId.kJnbe, [LabelOp(target)], type: NodeType.jump);
-  void jae(Label target) =>
-      inst(X86InstId.kJnb, [LabelOp(target)], type: NodeType.jump);
-  void jns(Label target) =>
-      inst(X86InstId.kJns, [LabelOp(target)], type: NodeType.jump);
-
-  // ===========================================================================
-  // Shifts / Rotates
-  // ===========================================================================
-
-  void shl(Operand dst, Operand count) => inst(X86InstId.kShl, [dst, count]);
-  void shr(Operand dst, Operand count) => inst(X86InstId.kShr, [dst, count]);
-  void sar(Operand dst, Operand count) => inst(X86InstId.kSar, [dst, count]);
-  void rol(Operand dst, Operand count) => inst(X86InstId.kRol, [dst, count]);
-  void ror(Operand dst, Operand count) => inst(X86InstId.kRor, [dst, count]);
-  // ===========================================================================
-  // AVX Scalar Double
-  // ===========================================================================
-
-  void vmovsd(Operand dst, Operand src) => inst(X86InstId.kVmovsd, [dst, src]);
-
-  void vaddsd(Operand dst, Operand src1, Operand src2) =>
-      inst(X86InstId.kVaddsd, [dst, src1, src2]);
-  void vsubsd(Operand dst, Operand src1, Operand src2) =>
-      inst(X86InstId.kVsubsd, [dst, src1, src2]);
-  void vmulsd(Operand dst, Operand src1, Operand src2) =>
-      inst(X86InstId.kVmulsd, [dst, src1, src2]);
-  void vdivsd(Operand dst, Operand src1, Operand src2) =>
-      inst(X86InstId.kVdivsd, [dst, src1, src2]);
-  void vminsd(Operand dst, Operand src1, Operand src2) =>
-      inst(X86InstId.kVminsd, [dst, src1, src2]);
-  void vmaxsd(Operand dst, Operand src1, Operand src2) =>
-      inst(X86InstId.kVmaxsd, [dst, src1, src2]);
 
   // ===========================================================================
   // RA Emission Interface Implementation
@@ -429,34 +291,9 @@ class X86Compiler extends BaseCompiler {
   // SIMD (Manual additions)
   // ===========================================================================
 
-  void movdqu(Operand dst, Operand src) => inst(X86InstId.kMovdqu, [dst, src]);
-  void pxor(Operand dst, Operand src) => inst(X86InstId.kPxor, [dst, src]);
-
   // String instructions (explicit memory operands, `movs(dst, src)`).
-  void movs(Operand dst, Operand src) => inst(X86InstId.kMovs, [dst, src]);
-  void stos(Operand dst, Operand src) => inst(X86InstId.kStos, [dst, src]);
 
   // SSE.
-  void movd(Operand dst, Operand src) => inst(X86InstId.kMovd, [dst, src]);
-  void movq(Operand dst, Operand src) => inst(X86InstId.kMovq, [dst, src]);
-  void movss(Operand dst, Operand src) => inst(X86InstId.kMovss, [dst, src]);
-  void movsd(Operand dst, Operand src) => inst(X86InstId.kMovsd, [dst, src]);
-  void movaps(Operand dst, Operand src) => inst(X86InstId.kMovaps, [dst, src]);
-  void movups(Operand dst, Operand src) => inst(X86InstId.kMovups, [dst, src]);
-  void movdqa(Operand dst, Operand src) => inst(X86InstId.kMovdqa, [dst, src]);
-  void addss(Operand dst, Operand src) => inst(X86InstId.kAddss, [dst, src]);
-  void addsd(Operand dst, Operand src) => inst(X86InstId.kAddsd, [dst, src]);
-  void subss(Operand dst, Operand src) => inst(X86InstId.kSubss, [dst, src]);
-  void subsd(Operand dst, Operand src) => inst(X86InstId.kSubsd, [dst, src]);
-  void mulss(Operand dst, Operand src) => inst(X86InstId.kMulss, [dst, src]);
-  void mulsd(Operand dst, Operand src) => inst(X86InstId.kMulsd, [dst, src]);
-  void divss(Operand dst, Operand src) => inst(X86InstId.kDivss, [dst, src]);
-  void divsd(Operand dst, Operand src) => inst(X86InstId.kDivsd, [dst, src]);
-  void xorps(Operand dst, Operand src) => inst(X86InstId.kXorps, [dst, src]);
-  void paddb(Operand dst, Operand src) => inst(X86InstId.kPaddb, [dst, src]);
-  void paddw(Operand dst, Operand src) => inst(X86InstId.kPaddw, [dst, src]);
-  void paddd(Operand dst, Operand src) => inst(X86InstId.kPaddd, [dst, src]);
-  void pmullw(Operand dst, Operand src) => inst(X86InstId.kPmullw, [dst, src]);
 }
 
 /// X86 Instruction Analyzer.
