@@ -384,6 +384,11 @@ sempre que fizer uma alteração de codigo execute dart analyze para ver se esta
 - Desempenho do RA/serialização, saída inalterada: `CodeBuffer` cresce como `grow_buffer()` do upstream (antes de 1 KiB em 1 KiB, copiando tudo), `_emit()` x86/A64 dividido em métodos (~500 linhas, `tool/upstream_port/split_emit.py`) para o JIT do Dart otimizar, spans dos registradores físicos em arrays tipados com busca galopante, reset com cópia de bloco. JIT: x64 16384 de 9,4 s → 0,93 s; A64 16384 de 2,1 s → 0,63 s (upstream 0,2 s / 0,19 s). Restam ~4,5× (funções grandes) a ~10× (pequenas).
 - Suítes: nativo 29986, Rosetta 57071, Windows x64 63774, Windows ia32 12894.
 
+### Estado ao fim de 2026-11-29
+- asmjit com paridade com o upstream em todos os componentes comparados (encoders, formatter, validação, asmtk, CpuInfo, RA x86-32/x64/A64 incl. debug, convenções/frames, argumentos, UJIT, benches). CI verde em todos os jobs (linux x64/arm64/ia32, QEMU arm32/riscv64, macOS arm64/x64, Windows), com AVX-512 nos runners que o têm.
+- O trabalho do dia também iniciou o port do Blend2D (ver `doc/roteiro_blend2d.md`).
+- Pendências do asmjit: desempenho do RA (~4,5–10× o C++), prólogo A64 com alinhamento dinâmico e registrador dos argumentos na pilha (lacuna do upstream), UNIT tests de arena/String/BitSet do upstream (o port não tem esses tipos).
+
 ### Próximos passos
 1. linux-ia32: confirmar a restrição de 8 bits a 0-3 do `restrict_preferred_mask` (o job só roda código de 32 bits que não usa AVX-512).
 2. Formatter: `log_instruction_failed` (agora possível com a validação), `format_feature`; linha formatada do instinfo; mensagens de falha dos testes do unicompiler com listagem em assembly.
