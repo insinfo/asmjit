@@ -461,6 +461,20 @@ List<String> _environment() {
   return out;
 }
 
+/// The recorded `f32=` of a NaN as this host converts it: the data comes
+/// from an arm64 build, where double-to-float conversion keeps the NaN
+/// payload (as x86); RISC-V's FCVT.S.D always produces the canonical NaN
+/// (7FC00000), so upstream built for riscv64 gives that value too.
+String _hostFloatNaN(String line) {
+  final hostCanonicalizesNaN = Platform.version.contains('riscv');
+  if (!hostCanonicalizesNaN) return line;
+  return line.replaceAllMapped(RegExp(r'f32=([0-9A-F]{8})'), (m) {
+    final bits = int.parse(m[1]!, radix: 16);
+    final isNaN = (bits & 0x7F800000) == 0x7F800000 && (bits & 0x007FFFFF) != 0;
+    return isNaN ? 'f32=7FC00000' : m[0]!;
+  });
+}
+
 void main() {
   test('error values and error_as_string()', () {
     final lines = _cases['errors']!;
@@ -481,7 +495,7 @@ void main() {
   test('Imm of integers, doubles and floats', () {
     for (final line in _cases['imm']!) {
       final desc = line.substring(0, line.indexOf(' '));
-      expect(_dumpImm(desc, _immOf(desc)), line);
+      expect(_dumpImm(desc, _immOf(desc)), _hostFloatNaN(line));
     }
   });
 
