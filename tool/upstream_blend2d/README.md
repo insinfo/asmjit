@@ -53,3 +53,16 @@ Conventions for dumps:
   copy of `blend2d-master` (outside the repository) with
   `patch -p1 < <diff>` and pass it as the third argument of `build.sh` to
   regenerate the "patched" data files.
+
+## context_dump
+
+`context_dump.cpp` renders scenes with upstream's `BLContext` created with
+`BL_CONTEXT_CREATE_FLAG_DISABLE_JIT` (static / reference pipeline runtime,
+the first output line records the runtime type) and records a small op
+script per scene; `test/blend2d/context_upstream_test.dart` replays the
+script with the Dart `BLContext`. It must be run from the repository root
+(it loads `test/data/fonts/ABeeZee-Regular.ttf`). On macOS the libm calls
+(stroker, arcs, rotations, conic gradients) are recorded through libSystem
+interposition and replayed by the test. Generate the data with the arm64
+build: the x86_64 build interpolates gradient LUTs with SSE2 (not exact,
+the port follows the generic code), which changes two gradient scenes.
