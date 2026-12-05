@@ -41,6 +41,8 @@ export 'src/blend2d/core/array.dart' hide ArrayInternal;
 export 'src/blend2d/core/bitarray.dart' hide bitArrayOps;
 export 'src/blend2d/core/bitset.dart' hide BitSetInternal, bitSetOps;
 export 'src/blend2d/core/compop.dart' show BLCompOp;
+export 'src/blend2d/core/context.dart'
+    hide BLContextVirt, BLContextImpl, ContextInternal, blContextRtInit;
 export 'src/blend2d/core/format.dart' hide FormatInternal;
 export 'src/blend2d/core/filesystem.dart'
     show
@@ -104,3 +106,14 @@ export 'src/blend2d/core/fontvariationsettings.dart'
 export 'src/blend2d/core/glyphbuffer.dart'
     show BLDebugMessageSinkFunc, BLGlyphBuffer;
 export 'src/blend2d/core/glyphrun.dart';
+export 'src/blend2d/core/gradient.dart'
+    show
+        BLGradient,
+        BLGradientType,
+        BLGradientValue,
+        BLGradientQuality,
+        BLGradientStop,
+        BLLinearGradientValues,
+        BLRadialGradientValues,
+        BLConicGradientValues;
+export 'src/blend2d/core/pattern.dart' show BLPattern, BLPatternQuality;

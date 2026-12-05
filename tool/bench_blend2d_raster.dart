@@ -14,7 +14,11 @@ import 'package:asmjit/src/blend2d/core/matrix.dart';
 import 'package:asmjit/src/blend2d/core/path.dart';
 import 'package:asmjit/src/blend2d/core/pathstroke.dart';
 import 'package:asmjit/src/blend2d/core/result.dart';
-import 'package:asmjit/src/blend2d/raster/analyticfill.dart';
+import 'package:asmjit/src/blend2d/core/image.dart' show BLImageData;
+import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart'
+    show ContextData, DispatchData, FetchData, FillData;
+import 'package:asmjit/src/blend2d/pipeline/reference/analyticmaskfill.dart';
+import 'package:asmjit/src/blend2d/raster/rendercommandprocsync.dart';
 import 'package:asmjit/src/blend2d/raster/rastercontextops.dart';
 
 /// The LCG of raster_bench.cpp.
@@ -35,9 +39,12 @@ final class _Bench {
   final Uint8List mask;
   late final AnalyticMaskFill maskFill = AnalyticMaskFill(mask, w);
   final BLMatrix2D m = BLMatrix2D.makeScaling(256.0);
+  late final DispatchData _dispatch = DispatchData()
+    ..init((ContextData c, FillData fd, FetchData f) => maskFill.fillFunc(fd));
+  final FetchData _fetch = FetchData();
 
   _Bench(this.w, this.h) : mask = Uint8List(w * h) {
-    workData.initContextData(w, h);
+    workData.initContextData(BLImageData()..size.reset(w, h), BLPointI());
     workData.initBandData(bh, (h + bh - 1) ~/ bh);
     workData.ensureZeroBuffer();
     workData.edgeBuilder.setClipBox(BLBox(0, 0, w * 256.0, h * 256.0));
@@ -54,7 +61,7 @@ final class _Bench {
       return;
     }
     if (es.isEmpty || es.boundingBox.y0 >= es.boundingBox.y1) return;
-    fillAnalytic(workData, maskFill.fillFunc, 255, es, BLFillRule.kNonZero);
+    fillAnalytic(workData, _dispatch, 255, es, BLFillRule.kNonZero, _fetch);
     // Sync mode never resets the bounding box; keep runs independent.
     es.resetBoundingBox();
   }

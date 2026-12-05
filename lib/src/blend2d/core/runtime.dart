@@ -22,6 +22,7 @@ import 'api.dart';
 import 'array.dart' show blArrayRtInit;
 import 'bitarray.dart' show blBitArrayRtInit;
 import 'bitset.dart' show blBitSetRtInit;
+import 'context.dart' show blContextRtInit;
 import 'gradient.dart' show blGradientRtInit;
 import 'font.dart' show blFontRtInit;
 import 'fontdata.dart' show blFontDataRtInit;
@@ -442,7 +443,8 @@ void _blRuntimeInitModules(BLRuntimeContext rt) {
   blFontRtInit(rt);
   blFontManagerRtInit(rt);
   blStaticPipelineRtInit(rt);
-  // bl_dynamic_pipeline_rt_init, bl_context_rt_init.
+  // bl_dynamic_pipeline_rt_init.
+  blContextRtInit(rt);
   blRegisterBuiltInCodecs(rt);
 }
 

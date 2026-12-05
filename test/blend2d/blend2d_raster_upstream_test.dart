@@ -3,10 +3,10 @@
 // AnalyticRasterizer per band (CommandProcSync::fill_analytic) and the
 // final coverage mask, for the cases recorded in
 // test/data/blend2d_raster_*.txt (see raster_data.dart).
-import 'package:asmjit/src/blend2d/raster/analyticfill.dart';
 import 'package:asmjit/src/blend2d/raster/analyticrasterizer.dart';
 import 'package:asmjit/src/blend2d/raster/edgebuilder.dart';
 import 'package:asmjit/src/blend2d/raster/edgestorage.dart';
+import 'package:asmjit/src/blend2d/raster/workdata.dart';
 import 'package:test/test.dart';
 
 import 'geometry_data.dart';

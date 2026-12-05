@@ -13,11 +13,14 @@ import 'package:asmjit/src/blend2d/core/api.dart' show BLModifyOp;
 import 'package:asmjit/src/blend2d/core/geometry.dart';
 import 'package:asmjit/src/blend2d/core/matrix.dart';
 import 'package:asmjit/src/blend2d/core/path.dart';
-import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart' show FillData;
-import 'package:asmjit/src/blend2d/raster/analyticfill.dart';
+import 'package:asmjit/src/blend2d/core/image.dart' show BLImageData;
+import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart'
+    show ContextData, DispatchData, FetchData, FillData;
+import 'package:asmjit/src/blend2d/pipeline/reference/analyticmaskfill.dart';
 import 'package:asmjit/src/blend2d/raster/analyticrasterizer.dart';
 import 'package:asmjit/src/blend2d/raster/edgestorage.dart';
 import 'package:asmjit/src/blend2d/raster/rastercontextops.dart';
+import 'package:asmjit/src/blend2d/raster/rendercommandprocsync.dart';
 import 'package:asmjit/src/blend2d/support/bitops.dart';
 
 import 'geometry_data.dart';
@@ -124,8 +127,8 @@ String runFillCase(String input) {
   final tolSq = t.d();
   final nops = t.n();
 
-  final wd = WorkData(blk);
-  wd.initContextData(w, h);
+  final wd = WorkData(null, WorkData.kSyncWorkerId, blk);
+  wd.initContextData(BLImageData()..size.reset(w, h), BLPointI());
   wd.initBandData(bh, (h + bh - 1) ~/ bh);
   wd.ensureZeroBuffer();
 
@@ -209,8 +212,8 @@ String runFillCase(String input) {
             offsetParameter: t.d());
         final path = BLPath();
         readCmds(t, path);
-        r = addStrokedPathEdges(wd, path, so, ao, m, tt,
-            userTransform: um, metaTransform: mm, metaTransformType: mtt);
+        r = addStrokedPathEdges(wd, _Accessor(so, ao, m, tt, um, mm, mtt),
+            BLPoint(m.m20, m.m21), path);
       default:
         throw FormatException('unknown op $kind');
     }
@@ -264,7 +267,15 @@ String runFillCase(String input) {
       put('F-');
     } else {
       calls.clear();
-      fillAnalytic(wd, fillFunc, 255, es, rule);
+      fillAnalytic(
+          wd,
+          DispatchData()
+            ..init((ContextData ctx, FillData fd, FetchData fetch) =>
+                fillFunc(fd)),
+          255,
+          es,
+          rule,
+          FetchData());
       put('F');
       put(calls.length);
       for (final c in calls) {
@@ -405,4 +416,40 @@ String describeDiff(String got, String expected) {
     }
   }
   return 'length ${a.length} != ${b.length}';
+}
+
+/// The [StateAccessor] of a stroke case: [finalTransform] and
+/// [metaTransform] are the fixed transforms including the origin (upstream's
+/// raster_dump passes them as `final_transform_fixed(origin_fixed)` and
+/// `meta_transform_fixed(origin_fixed)`).
+final class _Accessor implements StateAccessor {
+  @override
+  final BLStrokeOptions strokeOptions;
+  @override
+  final BLApproximationOptions approximationOptions;
+  final BLMatrix2D finalTransform;
+  @override
+  final int finalTransformFixedType;
+  final BLMatrix2D? user;
+  final BLMatrix2D? meta;
+  @override
+  final int metaTransformFixedType;
+
+  _Accessor(
+      this.strokeOptions,
+      this.approximationOptions,
+      this.finalTransform,
+      this.finalTransformFixedType,
+      this.user,
+      this.meta,
+      this.metaTransformFixedType);
+
+  @override
+  BLMatrix2D userTransform() => user!;
+
+  @override
+  BLMatrix2D finalTransformFixed(BLPoint originFixed) => finalTransform;
+
+  @override
+  BLMatrix2D metaTransformFixed(BLPoint originFixed) => meta!;
 }
