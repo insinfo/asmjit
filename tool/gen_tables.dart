@@ -1,7 +1,7 @@
 /// Aggregates all codegen tools (ported from `tools/tablegen*.js`).
 ///
-/// Generates x86 and AArch64 instruction databases and dispatch tables using
-/// only local assets (no dependency on `referencias/`).
+/// Generates x86, AArch64 and RISC-V instruction databases and dispatch
+/// tables using only local assets (no dependency on `referencias/`).
 ///
 /// Usage:
 ///   dart run tool/gen_tables.dart
@@ -15,6 +15,7 @@ import 'dart:async';
 import 'gen_a64_db.dart' as a64;
 import 'gen_a64_emitter.dart' as a64emitter;
 import 'gen_a64_encoder.dart' as a64enc;
+import 'gen_rv_db.dart' as rvdb;
 import 'gen_x86_db.dart' as x86;
 import 'gen_x86_emitter.dart' as x86emitter;
 import 'gen_x86_instapi.dart' as x86api;
@@ -42,6 +43,9 @@ Future<void> main(List<String> args) async {
   // The typed instruction API (a64emitter.h), mapped to the ids above.
   a64emitter.generateA64Emitter(
       input: '$dbDir/a64_emitter.txt', upInstDb: '$dbDir/a64_instdb.txt');
+  // RISC-V (no upstream counterpart): riscv-opcodes, vendored in
+  // assets/db/riscv-opcodes/.
+  rvdb.generateRVDb();
   if (enumHeader != null) {
     final out = 'tool/generated_enum.g.dart';
     print('Enumgen: $enumHeader -> $out');
