@@ -331,7 +331,15 @@ final class HcMatchfinder {
   static const int kNextTab = kHash4Tab + (1 << kHcMatchfinderHash4Order);
   static const int kTotalSize = kNextTab + kMatchfinderWindowSize;
 
-  final Int16List data = Int16List(kTotalSize);
+  final Int16List data;
+
+  /// [data] as 64-bit words (for [_hcSlideWindowInline]).
+  final Uint64List words;
+
+  HcMatchfinder() : this._(Int16List(kTotalSize));
+
+  HcMatchfinder._(this.data)
+      : words = data.buffer.asUint64List(0, kTotalSize >> 2);
 
   /// `in_base` - the place in the input data the matchfinder currently
   /// stores positions relative to (`in_base_p` of the functions below).
@@ -346,6 +354,22 @@ void hcMatchfinderInit(HcMatchfinder mf) {
 /// `hc_matchfinder_slide_window()`.
 void hcMatchfinderSlideWindow(HcMatchfinder mf) {
   matchfinderRebase(mf.data, HcMatchfinder.kTotalSize);
+}
+
+/// [hcMatchfinderSlideWindow] written without calls (the four-entries loop
+/// of [matchfinderRebase] over [HcMatchfinder.words]), so that the parse
+/// loops of the compressors, which inline it, make no calls (values that
+/// live across a call are spilled and reloaded in every iteration of the
+/// loop that contains it, even when the call is rare).
+@pragma('vm:prefer-inline')
+void _hcSlideWindowInline(HcMatchfinder mf) {
+  const int signs = 0x8000800080008000;
+  final Uint64List words = mf.words;
+  for (var j = 0; j < words.length; j++) {
+    final int w = words[j];
+    final int m = ((w & signs) >>> 15) * 0x7FFF;
+    words[j] = (w | signs) & ~m;
+  }
 }
 
 /// `hc_matchfinder_longest_match()`: finds the longest match longer than
@@ -373,7 +397,7 @@ int hcMatchfinderLongestMatch(
   var curPos = inNext - mf.inBase;
 
   if (curPos == kMatchfinderWindowSize) {
-    hcMatchfinderSlideWindow(mf);
+    _hcSlideWindowInline(mf);
     mf.inBase += kMatchfinderWindowSize;
     curPos = 0;
   }
@@ -502,6 +526,7 @@ final class HcMatchfinderResult {
 /// `hc_matchfinder_skip_positions()`: advances the matchfinder by [count]
 /// positions (> 0) from [inNext] without searching for matches; returns
 /// `in_next + count`.
+@pragma('vm:prefer-inline')
 int hcMatchfinderSkipPositions(HcMatchfinder mf, ByteData view, int inNext,
     int inEnd, int count, Uint32List nextHashes) {
   if (count + 5 > inEnd - inNext) {
@@ -517,7 +542,7 @@ int hcMatchfinderSkipPositions(HcMatchfinder mf, ByteData view, int inNext,
 
   do {
     if (curPos == kMatchfinderWindowSize) {
-      hcMatchfinderSlideWindow(mf);
+      _hcSlideWindowInline(mf);
       mf.inBase += kMatchfinderWindowSize;
       curPos = 0;
     }

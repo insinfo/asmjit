@@ -278,6 +278,10 @@ final class OutputStream {
 
   late Uint8List data;
   late ByteData view;
+
+  /// [data] as 64-bit words when it is aligned to 8 bytes in its buffer
+  /// (empty otherwise), see [storeOutput64].
+  late Uint64List words;
   int begin = 0;
   int ptr = 0;
   int end = 0;
@@ -286,6 +290,9 @@ final class OutputStream {
   void init(Uint8List output, int offset, int size) {
     data = output;
     view = ByteData.sublistView(output);
+    words = (output.offsetInBytes & 7) == 0
+        ? output.buffer.asUint64List(output.offsetInBytes, output.length >> 3)
+        : Uint64List(0);
     begin = offset;
     ptr = offset;
     end = offset + size - kMinOutputBufferPadding;
@@ -308,7 +315,7 @@ final class OutputStream {
   @pragma('vm:prefer-inline')
   void flush() {
     final n = bitLength >>> 3;
-    view.setInt64(ptr, bitWord, Endian.little);
+    storeOutput64(words, view, ptr, bitWord);
     ptr += n;
 
     bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
@@ -328,6 +335,25 @@ final class OutputStream {
 
   /// `OutputBuffer::byte_offset()`.
   int byteOffset() => ptr - begin;
+}
+
+/// Stores the 8 bytes of [v] at [ptr] of the output (`storeu_le<uint64_t>`):
+/// through [words] (read-modify-write of the two aligned words that hold
+/// them) when possible, as `ByteData` setters are dispatched calls in AOT code
+/// (`ByteData` has a modifiable and an unmodifiable implementation) while the
+/// typed list accesses are inlined.
+@pragma('vm:prefer-inline')
+void storeOutput64(Uint64List words, ByteData view, int ptr, int v) {
+  final int i = ptr >> 3;
+  if (i + 1 < words.length) {
+    final int sh = (ptr & 7) << 3;
+    final int lo = (1 << sh) - 1;
+    words[i] = (words[i] & lo) | (v << sh);
+    // `v >>> (64 - sh)`, 0 when `sh == 0`.
+    words[i + 1] = (words[i + 1] & ~lo) | ((v >>> 1) >>> (63 - sh));
+  } else {
+    view.setInt64(ptr, v, Endian.little);
+  }
 }
 
 // bl::Compression::Deflate::Encoder - Encoder Impl
@@ -1089,6 +1115,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
   final codes = staticCost < dynamicCost ? impl.staticCodes : impl.codes;
 
   final buf = os.view;
+  final words = os.words;
   var bitWord = os.bitWord;
   var bitLength = os.bitLength;
   var ptr = os.ptr;
@@ -1112,7 +1139,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
 
     void flush() {
       final n = bitLength >>> 3;
-      buf.setInt64(ptr, bitWord, Endian.little);
+      storeOutput64(words, buf, ptr, bitWord);
       ptr += n;
       bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
       bitLength &= 7;
@@ -1154,7 +1181,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
     }
   } else if (staticCost < uncompressedCost) {
     final n = bitLength >>> 3;
-    buf.setInt64(ptr, bitWord, Endian.little);
+    storeOutput64(words, buf, ptr, bitWord);
     ptr += n;
     bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
     bitLength &= 7;
@@ -1202,7 +1229,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
           bitLength += litlenLens[lit3];
 
           final n = bitLength >>> 3;
-          buf.setInt64(ptr, bitWord, Endian.little);
+          storeOutput64(words, buf, ptr, bitWord);
           ptr += n;
           bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
           bitLength &= 7;
@@ -1229,7 +1256,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
           }
 
           final n = bitLength >>> 3;
-          buf.setInt64(ptr, bitWord, Endian.little);
+          storeOutput64(words, buf, ptr, bitWord);
           ptr += n;
           bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
           bitLength &= 7;
@@ -1261,7 +1288,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
       bitLength += kEncoderExtraOffsetBitCount[offsetSymbol];
 
       final n = bitLength >>> 3;
-      buf.setInt64(ptr, bitWord, Endian.little);
+      storeOutput64(words, buf, ptr, bitWord);
       ptr += n;
       bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
       bitLength &= 7;
@@ -1308,7 +1335,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
       }
 
       final n = bitLength >>> 3;
-      buf.setInt64(ptr, bitWord, Endian.little);
+      storeOutput64(words, buf, ptr, bitWord);
       ptr += n;
       bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
       bitLength &= 7;
@@ -1324,7 +1351,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
   bitLength += litlenLens[kEndOfBlock];
   {
     final n = bitLength >>> 3;
-    buf.setInt64(ptr, bitWord, Endian.little);
+    storeOutput64(words, buf, ptr, bitWord);
     ptr += n;
     bitWord = n == 8 ? 0 : bitWord >>> (n * 8);
     bitLength &= 7;
@@ -1468,6 +1495,24 @@ void _prepareNearOptimal(NearOptimalEncoderImpl impl) {
 
 // bl::Compression::Deflate::Encoder - Greedy Compressor
 // =====================================================
+//
+// The parse loops of the greedy and lazy compressors (the loops that end a
+// block) run in separate functions ([_greedyParse], [_lazyParse]) that make
+// no calls: the matchfinder slides its window inline and the only call of
+// the loop condition (`do_end_block_check()`, made when enough observations
+// were collected) is made by the caller - the parse function returns to it
+// and is called again when the block continues. Values that live across a
+// call are spilled and reloaded in every iteration of a loop that contains
+// the call in AOT code, even when the call is rare.
+
+/// The state of a parse loop between calls of its parse function.
+final class _ParseState {
+  int inNext = 0;
+  int litrunlen = 0;
+  int nextSeq = 0;
+  int maxLen = 0;
+  int niceLen = 0;
+}
 
 /// `compress_greedy()`: the "greedy" DEFLATE compressor. It always chooses
 /// the longest match.
@@ -1480,94 +1525,153 @@ int _compressGreedy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
   final mf = impl.hcMf;
   final splitStats = impl.splitStats;
   final mfResult = HcMatchfinderResult();
-  final litlenFreqs = impl.freqs.litlen;
-  final offsetFreqs = impl.freqs.offset;
+  final st = _ParseState();
 
-  var inNext = inOffset;
-  final inEnd = inNext + inNBytes;
-  mf.inBase = inNext;
+  st.inNext = inOffset;
+  final inEnd = inOffset + inNBytes;
+  mf.inBase = inOffset;
 
-  var maxLen = kMaxMatchLen;
-  var niceLen = impl.niceMatchLength < maxLen ? impl.niceMatchLength : maxLen;
+  st.maxLen = kMaxMatchLen;
+  st.niceLen =
+      impl.niceMatchLength < st.maxLen ? impl.niceMatchLength : st.maxLen;
   final nextHashes = Uint32List(2);
 
   hcMatchfinderInit(mf);
 
   do {
     // Starting a new DEFLATE block.
-    final inBlockBegin = inNext;
-    final remainingAll = inEnd - inNext;
-    final inMaxBlockEnd = inNext +
+    final inBlockBegin = st.inNext;
+    final remainingAll = inEnd - st.inNext;
+    final inMaxBlockEnd = st.inNext +
         (remainingAll < kEncoderSoftMaxBlockLength
             ? remainingAll
             : kEncoderSoftMaxBlockLength);
 
-    var litrunlen = 0;
-    var nextSeq = 0;
+    st.litrunlen = 0;
+    st.nextSeq = 0;
 
     _initBlockSplitStats(splitStats);
     _resetSymbolFrequencies(impl);
 
-    do {
-      // Decrease the maximum and nice match lengths if we're approaching the
-      // end of the input buffer.
-      if (maxLen > inEnd - inNext) {
-        maxLen = inEnd - inNext;
-        if (maxLen < niceLen) niceLen = maxLen;
-      }
+    while (_greedyParse(impl, inp, view, inEnd, inBlockBegin, inMaxBlockEnd,
+            nextHashes, mfResult, st) &&
+        !_doEndBlockCheck(splitStats, st.inNext - inBlockBegin)) {}
 
-      final length = hcMatchfinderLongestMatch(
-          mf,
-          inp,
-          view,
-          inNext,
-          kMinMatchLen - 1,
-          maxLen,
-          niceLen,
-          impl.maxSearchDepth,
-          nextHashes,
-          mfResult);
-
-      if (length >= kMinMatchLen) {
-        // Match found (`choose_match()`).
-        final offset = mfResult.offset;
-        final lengthSlot = kEncoderLengthSlotLUT[length];
-        final offsetSlot = deflateGetOffsetSlot(offset);
-
-        litlenFreqs[257 + lengthSlot]++;
-        offsetFreqs[offsetSlot]++;
-
-        impl.seqLitrunlenAndLength[nextSeq] = (length << 23) | litrunlen;
-        impl.seqOffset[nextSeq] = offset;
-        impl.seqLengthSlot[nextSeq] = lengthSlot;
-        impl.seqOffsetSymbol[nextSeq] = offsetSlot;
-
-        litrunlen = 0;
-        nextSeq++;
-
-        _observeMatch(splitStats, length);
-        inNext = hcMatchfinderSkipPositions(
-            mf, view, inNext + 1, inEnd, length - 1, nextHashes);
-      } else {
-        // No match found.
-        final lit = inp[inNext];
-        litlenFreqs[lit]++; // choose_literal()
-        litrunlen++;
-        _observeLiteral(splitStats, lit);
-        inNext++;
-      }
-
-      // Check if it's time to output another block.
-    } while (inNext < inMaxBlockEnd &&
-        !_shouldEndBlock(splitStats, inBlockBegin, inNext, inEnd));
-
-    _finishSequence(impl, nextSeq, litrunlen);
-    _flushBlock(impl, os, inp, inBlockBegin, inNext - inBlockBegin,
-        inNext == inEnd, false);
-  } while (inNext != inEnd);
+    _finishSequence(impl, st.nextSeq, st.litrunlen);
+    _flushBlock(impl, os, inp, inBlockBegin, st.inNext - inBlockBegin,
+        st.inNext == inEnd, false);
+  } while (st.inNext != inEnd);
 
   os.flushFinalByte();
   return os.byteOffset();
+}
+
+/// The parse loop of [_compressGreedy] (see the section comment). Returns
+/// true when `do_end_block_check()` has to decide whether the block ends,
+/// false when the block ends.
+@pragma('vm:never-inline')
+bool _greedyParse(
+    GreedyEncoderImpl impl,
+    Uint8List inp,
+    ByteData view,
+    int inEnd,
+    int inBlockBegin,
+    int inMaxBlockEnd,
+    Uint32List nextHashes,
+    HcMatchfinderResult mfResult,
+    _ParseState st) {
+  final mf = impl.hcMf;
+  final splitStats = impl.splitStats;
+  final newObservations = splitStats.newObservations;
+  final litlenFreqs = impl.freqs.litlen;
+  final offsetFreqs = impl.freqs.offset;
+  final seqLitrunlenAndLength = impl.seqLitrunlenAndLength;
+  final seqOffset = impl.seqOffset;
+  final seqLengthSlot = impl.seqLengthSlot;
+  final seqOffsetSymbol = impl.seqOffsetSymbol;
+  final maxSearchDepth = impl.maxSearchDepth;
+
+  var inNext = st.inNext;
+  var litrunlen = st.litrunlen;
+  var nextSeq = st.nextSeq;
+  var maxLen = st.maxLen;
+  var niceLen = st.niceLen;
+  var numNewObservations = splitStats.numNewObservations;
+  bool check;
+
+  for (;;) {
+    // Decrease the maximum and nice match lengths if we're approaching the
+    // end of the input buffer.
+    if (maxLen > inEnd - inNext) {
+      maxLen = inEnd - inNext;
+      if (maxLen < niceLen) niceLen = maxLen;
+    }
+
+    final length = hcMatchfinderLongestMatch(
+        mf,
+        inp,
+        view,
+        inNext,
+        kMinMatchLen - 1,
+        maxLen,
+        niceLen,
+        maxSearchDepth,
+        nextHashes,
+        mfResult);
+
+    if (length >= kMinMatchLen) {
+      // Match found (`choose_match()`).
+      final offset = mfResult.offset;
+      final lengthSlot = kEncoderLengthSlotLUT[length];
+      final offsetSlot = deflateGetOffsetSlot(offset);
+
+      litlenFreqs[257 + lengthSlot]++;
+      offsetFreqs[offsetSlot]++;
+
+      seqLitrunlenAndLength[nextSeq] = (length << 23) | litrunlen;
+      seqOffset[nextSeq] = offset;
+      seqLengthSlot[nextSeq] = lengthSlot;
+      seqOffsetSymbol[nextSeq] = offsetSlot;
+
+      litrunlen = 0;
+      nextSeq++;
+
+      // `observe_match()`.
+      newObservations[kNumLiteralObservationTypes + (length >= 9 ? 1 : 0)]++;
+      numNewObservations++;
+      inNext = hcMatchfinderSkipPositions(
+          mf, view, inNext + 1, inEnd, length - 1, nextHashes);
+    } else {
+      // No match found.
+      final lit = inp[inNext];
+      litlenFreqs[lit]++; // choose_literal()
+      litrunlen++;
+      // `observe_literal()`.
+      newObservations[((lit >>> 5) & 0x6) | (lit & 1)]++;
+      numNewObservations++;
+      inNext++;
+    }
+
+    // Check if it's time to output another block (`should_end_block()`).
+    if (inNext >= inMaxBlockEnd) {
+      check = false;
+      break;
+    }
+    if (numNewObservations >= kEncoderNumObservationsPerBlockCheck &&
+        inNext - inBlockBegin >= kEncoderMinBlockLength &&
+        inEnd - inNext >= kEncoderMinBlockLength) {
+      check = true;
+      break;
+    }
+  }
+
+  st.inNext = inNext;
+  st.litrunlen = litrunlen;
+  st.nextSeq = nextSeq;
+  st.maxLen = maxLen;
+  st.niceLen = niceLen;
+  splitStats.numNewObservations = numNewObservations;
+  return check;
 }
 
 // bl::Compression::Deflate::Encoder - Lazy Compressor
@@ -1586,66 +1690,111 @@ int _compressLazy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
   final mf = impl.hcMf;
   final splitStats = impl.splitStats;
   final mfResult = HcMatchfinderResult();
-  final litlenFreqs = impl.freqs.litlen;
-  final offsetFreqs = impl.freqs.offset;
+  final st = _ParseState();
 
-  var inNext = inOffset;
-  final inEnd = inNext + inNBytes;
-  mf.inBase = inNext;
-  var maxLen = kMaxMatchLen;
-  var niceLen = impl.niceMatchLength < maxLen ? impl.niceMatchLength : maxLen;
+  st.inNext = inOffset;
+  final inEnd = inOffset + inNBytes;
+  mf.inBase = inOffset;
+  st.maxLen = kMaxMatchLen;
+  st.niceLen =
+      impl.niceMatchLength < st.maxLen ? impl.niceMatchLength : st.maxLen;
   final nextHashes = Uint32List(2);
 
   hcMatchfinderInit(mf);
 
   do {
     // Starting a new DEFLATE block.
-    final inBlockBegin = inNext;
-    final remainingAll = inEnd - inNext;
-    final inMaxBlockEnd = inNext +
+    final inBlockBegin = st.inNext;
+    final remainingAll = inEnd - st.inNext;
+    final inMaxBlockEnd = st.inNext +
         (remainingAll < kEncoderSoftMaxBlockLength
             ? remainingAll
             : kEncoderSoftMaxBlockLength);
-    var litrunlen = 0;
-    var nextSeq = 0;
+    st.litrunlen = 0;
+    st.nextSeq = 0;
 
     _initBlockSplitStats(splitStats);
     _resetSymbolFrequencies(impl);
 
-    do {
-      if (inEnd - inNext < kMaxMatchLen) {
-        maxLen = inEnd - inNext;
-        if (maxLen < niceLen) niceLen = maxLen;
-      }
+    while (_lazyParse(impl, inp, view, inEnd, inBlockBegin, inMaxBlockEnd,
+            nextHashes, mfResult, st) &&
+        !_doEndBlockCheck(splitStats, st.inNext - inBlockBegin)) {}
 
-      // Find the longest match at the current position.
-      var curLen = hcMatchfinderLongestMatch(
-          mf,
-          inp,
-          view,
-          inNext,
-          kMinMatchLen - 1,
-          maxLen,
-          niceLen,
-          impl.maxSearchDepth,
-          nextHashes,
-          mfResult);
-      var curOffset = mfResult.offset;
-      inNext += 1;
+    _finishSequence(impl, st.nextSeq, st.litrunlen);
+    _flushBlock(impl, os, inp, inBlockBegin, st.inNext - inBlockBegin,
+        st.inNext == inEnd, false);
+  } while (st.inNext != inEnd);
 
-      if (curLen < kMinMatchLen) {
-        // No match found. Choose a literal.
-        final lit = inp[inNext - 1];
-        litlenFreqs[lit]++; // choose_literal()
-        litrunlen++;
-        _observeLiteral(splitStats, lit);
-        continue;
-      }
+  os.flushFinalByte();
+  return os.byteOffset();
+}
 
+/// The parse loop of [_compressLazy] (see [_greedyParse]).
+@pragma('vm:never-inline')
+bool _lazyParse(
+    GreedyEncoderImpl impl,
+    Uint8List inp,
+    ByteData view,
+    int inEnd,
+    int inBlockBegin,
+    int inMaxBlockEnd,
+    Uint32List nextHashes,
+    HcMatchfinderResult mfResult,
+    _ParseState st) {
+  final mf = impl.hcMf;
+  final splitStats = impl.splitStats;
+  final newObservations = splitStats.newObservations;
+  final litlenFreqs = impl.freqs.litlen;
+  final offsetFreqs = impl.freqs.offset;
+  final seqLitrunlenAndLength = impl.seqLitrunlenAndLength;
+  final seqOffset = impl.seqOffset;
+  final seqLengthSlot = impl.seqLengthSlot;
+  final seqOffsetSymbol = impl.seqOffsetSymbol;
+  final maxSearchDepth = impl.maxSearchDepth;
+
+  var inNext = st.inNext;
+  var litrunlen = st.litrunlen;
+  var nextSeq = st.nextSeq;
+  var maxLen = st.maxLen;
+  var niceLen = st.niceLen;
+  var numNewObservations = splitStats.numNewObservations;
+  bool check;
+
+  for (;;) {
+    if (inEnd - inNext < kMaxMatchLen) {
+      maxLen = inEnd - inNext;
+      if (maxLen < niceLen) niceLen = maxLen;
+    }
+
+    // Find the longest match at the current position.
+    var curLen = hcMatchfinderLongestMatch(
+        mf,
+        inp,
+        view,
+        inNext,
+        kMinMatchLen - 1,
+        maxLen,
+        niceLen,
+        maxSearchDepth,
+        nextHashes,
+        mfResult);
+    var curOffset = mfResult.offset;
+    inNext += 1;
+
+    if (curLen < kMinMatchLen) {
+      // No match found. Choose a literal.
+      final lit = inp[inNext - 1];
+      litlenFreqs[lit]++; // choose_literal()
+      litrunlen++;
+      // `observe_literal()`.
+      newObservations[((lit >>> 5) & 0x6) | (lit & 1)]++;
+      numNewObservations++;
+    } else {
       // have_cur_match:
       for (;;) {
-        // We have a match at the current position.
-        _observeMatch(splitStats, curLen);
+        // We have a match at the current position (`observe_match()`).
+        newObservations[kNumLiteralObservationTypes + (curLen >= 9 ? 1 : 0)]++;
+        numNewObservations++;
 
         // If the current match is very long, choose it immediately.
         if (curLen >= niceLen) {
@@ -1654,10 +1803,10 @@ int _compressLazy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
           final offsetSlot = deflateGetOffsetSlot(curOffset);
           litlenFreqs[257 + lengthSlot]++;
           offsetFreqs[offsetSlot]++;
-          impl.seqLitrunlenAndLength[nextSeq] = (curLen << 23) | litrunlen;
-          impl.seqOffset[nextSeq] = curOffset;
-          impl.seqLengthSlot[nextSeq] = lengthSlot;
-          impl.seqOffsetSymbol[nextSeq] = offsetSlot;
+          seqLitrunlenAndLength[nextSeq] = (curLen << 23) | litrunlen;
+          seqOffset[nextSeq] = curOffset;
+          seqLengthSlot[nextSeq] = lengthSlot;
+          seqOffsetSymbol[nextSeq] = offsetSlot;
           litrunlen = 0;
           nextSeq++;
 
@@ -1678,7 +1827,7 @@ int _compressLazy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
         }
 
         final nextLen = hcMatchfinderLongestMatch(mf, inp, view, inNext, curLen,
-            maxLen, niceLen, impl.maxSearchDepth ~/ 2, nextHashes, mfResult);
+            maxLen, niceLen, maxSearchDepth ~/ 2, nextHashes, mfResult);
         final nextOffset = mfResult.offset;
         inNext += 1;
 
@@ -1697,10 +1846,10 @@ int _compressLazy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
         final offsetSlot = deflateGetOffsetSlot(curOffset);
         litlenFreqs[257 + lengthSlot]++;
         offsetFreqs[offsetSlot]++;
-        impl.seqLitrunlenAndLength[nextSeq] = (curLen << 23) | litrunlen;
-        impl.seqOffset[nextSeq] = curOffset;
-        impl.seqLengthSlot[nextSeq] = lengthSlot;
-        impl.seqOffsetSymbol[nextSeq] = offsetSlot;
+        seqLitrunlenAndLength[nextSeq] = (curLen << 23) | litrunlen;
+        seqOffset[nextSeq] = curOffset;
+        seqLengthSlot[nextSeq] = lengthSlot;
+        seqOffsetSymbol[nextSeq] = offsetSlot;
         litrunlen = 0;
         nextSeq++;
 
@@ -1708,18 +1857,28 @@ int _compressLazy(GreedyEncoderImpl impl, Uint8List inp, int inOffset,
             mf, view, inNext, inEnd, curLen - 2, nextHashes);
         break;
       }
+    }
 
-      // Check if it's time to output another block.
-    } while (inNext < inMaxBlockEnd &&
-        !_shouldEndBlock(splitStats, inBlockBegin, inNext, inEnd));
+    // Check if it's time to output another block (`should_end_block()`).
+    if (inNext >= inMaxBlockEnd) {
+      check = false;
+      break;
+    }
+    if (numNewObservations >= kEncoderNumObservationsPerBlockCheck &&
+        inNext - inBlockBegin >= kEncoderMinBlockLength &&
+        inEnd - inNext >= kEncoderMinBlockLength) {
+      check = true;
+      break;
+    }
+  }
 
-    _finishSequence(impl, nextSeq, litrunlen);
-    _flushBlock(impl, os, inp, inBlockBegin, inNext - inBlockBegin,
-        inNext == inEnd, false);
-  } while (inNext != inEnd);
-
-  os.flushFinalByte();
-  return os.byteOffset();
+  st.inNext = inNext;
+  st.litrunlen = litrunlen;
+  st.nextSeq = nextSeq;
+  st.maxLen = maxLen;
+  st.niceLen = niceLen;
+  splitStats.numNewObservations = numNewObservations;
+  return check;
 }
 
 // bl::Compression::Deflate::Encoder - Near-Optimal Compressor
