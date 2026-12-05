@@ -975,6 +975,37 @@ BLResult blContextRestore(BLObjectCore self, BLContextCookie? cookie) {
   return impl.contextVirt.restore(impl, cookie);
 }
 
+// bl::Context - API - Composition Options
+// =======================================
+
+/// `bl_context_set_comp_op()`.
+BLResult blContextSetCompOp(BLObjectCore self, int compOp) {
+  assert(self.d.isContext);
+  final BLContextImpl impl = _getImpl(self);
+  return impl.contextVirt.setCompOp(impl, compOp);
+}
+
+// bl::Context - API - Clear Operations
+// ====================================
+
+/// `bl_context_clear_all()`.
+BLResult blContextClearAll(BLObjectCore self) {
+  assert(self.d.isContext);
+  final BLContextImpl impl = _getImpl(self);
+  return impl.contextVirt.clearAll(impl);
+}
+
+// bl::Context - API - Fill Operations
+// ===================================
+
+/// `bl_context_fill_geometry_ext()`.
+BLResult blContextFillGeometryExt(
+    BLObjectCore self, int type, Object? data, BLObjectCore style) {
+  assert(self.d.isContext);
+  final BLContextImpl impl = _getImpl(self);
+  return impl.contextVirt.fillGeometryExt(impl, type, data, style);
+}
+
 // bl::Context - API - Transformations
 // ===================================
 

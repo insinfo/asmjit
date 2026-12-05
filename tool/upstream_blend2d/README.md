@@ -93,3 +93,11 @@ build) plus the libm calls of each configuration (macOS interposition;
 `test/data/blend2d_context_tester.txt` with the arm64 build (the JIT hashes
 are compared on AArch64 hosts only). The Dart tests read the configurations'
 arguments from the data file.
+
+`samples_dump.cpp` compiles upstream's samples (`bl_sample_1..8.cpp`,
+`bl_sample_capi.c`) verbatim (their `main()` renamed, `BLContext ctx(img)`
+redirected to add BL_CONTEXT_CREATE_FLAG_DISABLE_JIT in the `nojit` runs)
+and records the size and hash of each PNG file they write plus libm calls
+(`test/data/blend2d_samples.txt`, compared with `example/blend2d/` by
+`test/blend2d/samples_test.dart`). It copies `example/blend2d/resources/`
+(Leaves.jpeg, ABeeZee-Regular.ttf) into a temporary working directory.
