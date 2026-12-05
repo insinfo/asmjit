@@ -74,9 +74,11 @@ const int _kHashMul64 = (_kQoiHashA << (8 + 2)) +
     (_kQoiHashB << (56 + 2));
 
 /// `hashPixelAGxRBx64()` (the multiplication wraps modulo 2^64).
+@pragma('vm:prefer-inline')
 int _hashPixelAGxRBx64(int agRb) => (agRb * _kHashMul64) >>> 58;
 
 /// `hashPixelRGBA32()`.
+@pragma('vm:prefer-inline')
 int _hashPixelRGBA32(int pixel) =>
     _hashPixelAGxRBx64(((pixel << 24) | pixel) & 0x00FF00FF00FF00FF);
 
@@ -89,13 +91,16 @@ int _hashPixelA8(int a) =>
 // =======================================
 
 /// `UnpackedPixel::unpack()`.
+@pragma('vm:prefer-inline')
 int _unpack(int packed) => ((packed << 24) | packed) & 0x00FF00FF00FF00FF;
 
 /// `UnpackedPixel::unpackRGBA()`.
+@pragma('vm:prefer-inline')
 int _unpackRGBA(int r, int g, int b, int a) =>
     (a << 48) | (g << 32) | (r << 16) | b;
 
 /// `UnpackedPixel::pack<kHasAlpha>()`.
+@pragma('vm:prefer-inline')
 int _pack(int agRb, bool hasAlpha) {
   final int rgba32 = ((agRb >>> 24) | agRb) & 0xFFFFFFFF;
   if (hasAlpha) {
@@ -106,6 +111,7 @@ int _pack(int agRb, bool hasAlpha) {
 }
 
 /// `UnpackedPixel::opRGBX()`.
+@pragma('vm:prefer-inline')
 int _opRGBX(int agRb, int hbyte0, int other) {
   final int msk = (hbyte0 + 1) << 48;
   return (agRb & msk) | (other & ~msk);
@@ -250,6 +256,10 @@ BLResult _decodeQoiData(
     int end) {
   const int kMinRemainingBytesOfNextChunk = _kQoiEndMarkerSize + 1;
 
+  // The loop makes no calls (a global's lazy initializer or `fillRange()`
+  // would make its values spill and reload in every iteration in AOT code).
+  final Uint32List indexDiffLumaLUT = _qoiIndexDiffLumaLUT;
+
   int dstPtr = dstRow;
   int dstEnd = dstPtr + w;
 
@@ -312,7 +322,7 @@ BLResult _decodeQoiData(
         // Handle QOI_OP_DIFF and QOI_OP_LUMA chunks.
         src += hbyte0 >> 7;
 
-        int packedDelta = _qoiIndexDiffLumaLUT[hbyte0 - 64];
+        int packedDelta = indexDiffLumaLUT[hbyte0 - 64];
         hbyte1 &= packedDelta;
         packedDelta >>= 8;
 
@@ -366,8 +376,9 @@ BLResult _decodeQoiData(
         final int fill = hbyte0 < limit ? hbyte0 : limit;
 
         hbyte0 -= fill;
-        dst.fillRange(dstPtr, dstPtr + fill, packedPixel);
-        dstPtr += fill;
+        for (final int fillEnd = dstPtr + fill; dstPtr != fillEnd; dstPtr++) {
+          dst[dstPtr] = packedPixel;
+        }
 
         if (dstPtr != dstEnd) {
           break;
