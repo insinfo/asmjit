@@ -5,10 +5,6 @@
 // 64-bit on every VM target): an unpacked pixel is `0x00AA00GG00RR00BB` in
 // one int. Pixels are read and written as 32-bit words through `Uint32List`
 // views (see bmpcodec.dart).
-//
-// `cvt_prgb32_8888_from_argb32_8888()` and
-// `cvt_argb32_8888_from_prgb32_8888()` of blend2d/pixelops/scalar_p.h are
-// ported here as private helpers.
 
 import 'dart:typed_data';
 
@@ -22,7 +18,7 @@ import '../core/imageencoder.dart';
 import '../core/object.dart';
 import '../core/result.dart';
 import '../core/runtime.dart';
-import '../tables/tables.dart';
+import '../pixelops/scalar.dart';
 
 // bl::Qoi::Codec - Constants
 // ==========================
@@ -103,7 +99,7 @@ int _unpackRGBA(int r, int g, int b, int a) =>
 int _pack(int agRb, bool hasAlpha) {
   final int rgba32 = ((agRb >>> 24) | agRb) & 0xFFFFFFFF;
   if (hasAlpha) {
-    return _cvtPrgb32FromArgb32(rgba32);
+    return PixelOpsScalar.cvtPrgb32_8888FromArgb32_8888(rgba32);
   } else {
     return rgba32 | 0xFF000000;
   }
@@ -113,42 +109,6 @@ int _pack(int agRb, bool hasAlpha) {
 int _opRGBX(int agRb, int hbyte0, int other) {
   final int msk = (hbyte0 + 1) << 48;
   return (agRb & msk) | (other & ~msk);
-}
-
-// pixelops/scalar_p.h
-// ===================
-
-/// `PixelOps::Scalar::cvt_prgb32_8888_from_argb32_8888(val32)`.
-int _cvtPrgb32FromArgb32(int val32) {
-  final int a = val32 >>> 24;
-  val32 |= 0xFF000000;
-
-  int rb = val32 & 0x00FF00FF;
-  int ag = (val32 >> 8) & 0x00FF00FF;
-
-  rb = (rb * a) + 0x00800080;
-  ag = (ag * a) + 0x00800080;
-
-  rb = (rb + ((rb >> 8) & 0x00FF00FF)) & 0xFF00FF00;
-  ag = (ag + ((ag >> 8) & 0x00FF00FF)) & 0xFF00FF00;
-
-  return ag | (rb >> 8);
-}
-
-/// `PixelOps::Scalar::cvt_argb32_8888_from_prgb32_8888(val32)`.
-int _cvtArgb32FromPrgb32(int val32, Uint32List rcpTable) {
-  int r = (val32 >> 16) & 0xFF;
-  int g = (val32 >> 8) & 0xFF;
-  int b = val32 & 0xFF;
-  final int a = val32 >>> 24;
-
-  // `unpremultiply_rgb_8bit()`.
-  final int recip = rcpTable[a];
-  r = ((r * recip + 0x8000) >> 16) & 0xFFFFFFFF;
-  g = ((g * recip + 0x8000) >> 16) & 0xFFFFFFFF;
-  b = ((b * recip + 0x8000) >> 16) & 0xFFFFFFFF;
-
-  return ((a << 24) | (r << 16) | (g << 8) | b) & 0xFFFFFFFF;
 }
 
 // bl::Qoi::Codec - Impls
@@ -750,8 +710,6 @@ int _encodeQoiDataXRGB32(Uint8List dst, int dstData, int w, int h,
 /// `encodeQoiDataPRGB32()` (see [_encodeQoiDataXRGB32] for the arguments).
 int _encodeQoiDataPRGB32(Uint8List dst, int dstData, int w, int h,
     Uint32List src, int srcData, int srcStride) {
-  final Uint32List rcp = commonTable.unpremultiplyRcp;
-
   int pixelPM = 0xFF000000;
   int pixelNP = 0xFF000000;
   final Uint32List pixelTable = Uint32List(64);
@@ -801,7 +759,7 @@ int _encodeQoiDataPRGB32(Uint8List dst, int dstData, int w, int h,
       }
     }
 
-    final int np = _cvtArgb32FromPrgb32(pm, rcp);
+    final int np = PixelOpsScalar.cvtArgb32_8888FromPrgb32_8888(pm);
     final int hash = _hashPixelRGBA32(np);
 
     if (pixelTable[hash] == np) {
