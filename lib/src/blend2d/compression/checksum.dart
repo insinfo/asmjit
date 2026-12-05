@@ -83,7 +83,16 @@ int adler32UpdateRef(int checksum, Uint8List data, int offset, int size) {
 
 /// The faster ADLER32 variant (the role of upstream's `adler32_update_sse2`
 /// and `adler32_update_asimd`): the same chunked algorithm as
-/// [adler32UpdateRef], unrolled 16 times.
+/// [adler32UpdateRef], reading 8 bytes at a time as a 64-bit word and
+/// summing its bytes with 16-bit lanes (SWAR).
+///
+/// For a word with bytes `b0..b7`, the even bytes `E = w & 0x00FF..00FF`
+/// and odd bytes `O = (w >> 8) & 0x00FF..00FF` are four 16-bit lanes each.
+/// Multiplying lanes `l0..l3` by `m0 + m1 << 16 + m2 << 32 + m3 << 48`
+/// leaves `l0 * m3 + l1 * m2 + l2 * m1 + l3 * m0` in the top lane (no lane
+/// exceeds 16 bits, the bits above 64 are dropped), which gives
+/// `sum(b_i)` and `sum((8 - i) * b_i)` exactly - the same integers the
+/// byte loop adds to `s1` and `s2`.
 int adler32Update(int checksum, Uint8List data, int offset, int size) {
   var s1 = checksum & 0xFFFF;
   var s2 = (checksum >>> 16) & 0xFFFF;
@@ -93,6 +102,14 @@ int adler32Update(int checksum, Uint8List data, int offset, int size) {
   if (size < 0 || end > data.length)
     throw RangeError.range(end, 0, data.length);
 
+  const int m = 0x00FF00FF00FF00FF;
+  const int ones = 0x0001000100010001;
+  // Weights of the even bytes (8, 6, 4, 2) and odd bytes (7, 5, 3, 1).
+  const int wEven = 2 | (4 << 16) | (6 << 32) | (8 << 48);
+  const int wOdd = 1 | (3 << 16) | (5 << 32) | (7 << 48);
+
+  final ByteData bd = ByteData.sublistView(data);
+
   while (p != end) {
     var n = end - p;
     if (n > kAdler32MaxBytesPerChunk) n = kAdler32MaxBytesPerChunk;
@@ -100,56 +117,24 @@ int adler32Update(int checksum, Uint8List data, int offset, int size) {
     final unrolledEnd = p + (n & ~15);
 
     while (p != unrolledEnd) {
-      final b0 = data[p];
-      final b1 = data[p + 1];
-      final b2 = data[p + 2];
-      final b3 = data[p + 3];
-      final b4 = data[p + 4];
-      final b5 = data[p + 5];
-      final b6 = data[p + 6];
-      final b7 = data[p + 7];
-      final b8 = data[p + 8];
-      final b9 = data[p + 9];
-      final b10 = data[p + 10];
-      final b11 = data[p + 11];
-      final b12 = data[p + 12];
-      final b13 = data[p + 13];
-      final b14 = data[p + 14];
-      final b15 = data[p + 15];
-      // s2 += 16*s1 + 16*b0 + 15*b1 + ... + 1*b15.
+      final int w0 = bd.getUint64(p, Endian.little);
+      final int w1 = bd.getUint64(p + 8, Endian.little);
+      final int e0 = w0 & m;
+      final int o0 = (w0 >>> 8) & m;
+      final int e1 = w1 & m;
+      final int o1 = (w1 >>> 8) & m;
+
+      // s2 += 8 * s1 + sum((8 - i) * b_i) for the first word, then the
+      // same for the second word with s1 updated.
+      final int sum0 = ((e0 + o0) * ones) >>> 48;
+      final int sum1 = ((e1 + o1) * ones) >>> 48;
       s2 += (s1 << 4) +
-          (b0 << 4) +
-          b1 * 15 +
-          b2 * 14 +
-          b3 * 13 +
-          b4 * 12 +
-          b5 * 11 +
-          b6 * 10 +
-          b7 * 9 +
-          (b8 << 3) +
-          b9 * 7 +
-          b10 * 6 +
-          b11 * 5 +
-          (b12 << 2) +
-          b13 * 3 +
-          (b14 << 1) +
-          b15;
-      s1 += b0 +
-          b1 +
-          b2 +
-          b3 +
-          b4 +
-          b5 +
-          b6 +
-          b7 +
-          b8 +
-          b9 +
-          b10 +
-          b11 +
-          b12 +
-          b13 +
-          b14 +
-          b15;
+          (sum0 << 3) +
+          ((e0 * wEven) >>> 48) +
+          ((o0 * wOdd) >>> 48) +
+          ((e1 * wEven) >>> 48) +
+          ((o1 * wOdd) >>> 48);
+      s1 += sum0 + sum1;
       p += 16;
     }
 
