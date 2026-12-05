@@ -45,6 +45,15 @@ abstract base class FetchOp {
 
   /// Fetches the next pixel (`P32_A8R8G8B8`).
   int fetch();
+
+  /// Fetches the next [n] pixels (`n >= 1`) into [out] - the same as [n]
+  /// calls of [fetch]. Every fetcher implements it with [fetch] inlined in
+  /// the loop (upstream's compositor loops inline `fetch()` too).
+  void fetchN(Uint32List out, int n);
+
+  /// The source pixel buffer read by [fetch] (patterns), `null` if there is
+  /// none. Valid after `rectInitFetch()` / `spanInitY()`.
+  Uint8List? get sourcePixels => null;
 }
 
 // Fetch - Solid
@@ -89,6 +98,9 @@ final class FetchSolid extends FetchOp {
 
   @override
   int fetch() => _src;
+
+  @override
+  void fetchN(Uint32List out, int n) => out.fillRange(0, n, _src);
 }
 
 // Fetch - Pattern - Utilities
@@ -531,6 +543,9 @@ abstract base class FetchPatternBase extends FetchOp {
   @pragma('vm:prefer-inline')
   int _load(int ptr) => pixelIOFetchP32(srcKind, _bd, _u8, ptr);
 
+  @override
+  Uint8List? get sourcePixels => _u8;
+
   static final Uint8List _emptyU8 = Uint8List(0);
   static final ByteData _emptyBd = ByteData(0);
 }
@@ -601,6 +616,14 @@ final class FetchPatternAlignedBlit extends FetchPatternBase {
   }
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final int pixel = _load(_pixelPtr);
     _pixelPtr += srcBpp;
@@ -650,6 +673,14 @@ final class FetchPatternAlignedPad extends FetchPatternBase {
   void advanceY() => _ctxY.advance1();
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final int pixel = _load(_ctxY.pixelPtr + _ctxX.index());
     _ctxX.advance1();
@@ -698,6 +729,14 @@ final class FetchPatternAlignedRepeat extends FetchPatternBase {
   void advanceY() => _ctxY.advance1();
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final int pixel = _load(_ctxY.pixelPtr + _ctxX.index());
     _ctxX.advance1();
@@ -746,6 +785,14 @@ final class FetchPatternAlignedRoR extends FetchPatternBase {
   void advanceY() => _ctxY.advance1();
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final int pixel = _load(_ctxY.pixelPtr + _ctxX.index());
     _ctxX.advance1();
@@ -834,6 +881,14 @@ final class FetchPatternFxFyPad extends FetchPatternBase {
   void advanceY() => _ctxY.advance1();
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     _ctxX.advance1();
 
@@ -931,6 +986,14 @@ final class FetchPatternFxFyRoR extends FetchPatternBase {
   void advanceY() => _ctxY.advance1();
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     _ctxX.advance1();
 
@@ -1005,6 +1068,14 @@ final class FetchPatternAffineNNAny extends FetchPatternAffineBase {
   FetchPatternAffineNNAny(super.srcFormat);
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final FetchPatternAffineCtx ctx = _ctx;
     final int ix = ctx.indexX();
@@ -1021,6 +1092,14 @@ final class FetchPatternAffineBIAny extends FetchPatternAffineBase {
   FetchPatternAffineBIAny(super.srcFormat);
 
   @override
+  void fetchN(Uint32List out, int n) {
+    for (int i = 0; i < n; i++) {
+      out[i] = fetch();
+    }
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final FetchPatternAffineCtx ctx = _ctx;
     final int index0x = ctx.indexX();
@@ -1225,6 +1304,41 @@ final class FetchLinearGradient extends FetchGradientBase {
   }
 
   @override
+  void fetchN(Uint32List out, int n) {
+    if (dither) {
+      for (int i = 0; i < n; i++) {
+        out[i] = fetch();
+      }
+      return;
+    }
+
+    // `fetch()` with the state in locals.
+    final Uint32List table = _table;
+    final int dt = _dt;
+    final int maxi = _maxi;
+    int pt = _pt;
+    if (isPad) {
+      for (int i = 0; i < n; i++) {
+        int idx = (pt >>> 32).toSigned(32);
+        if (idx < 0) idx = 0;
+        if (idx > maxi) idx = maxi;
+        pt += dt;
+        out[i] = table[idx];
+      }
+    } else {
+      final int rori = _rori;
+      for (int i = 0; i < n; i++) {
+        final int x = (pt >>> 32) & maxi;
+        final int y = x ^ rori;
+        pt += dt;
+        out[i] = table[y < x ? y : x];
+      }
+    }
+    _pt = pt;
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     int idx = _pt >>> 32;
 
@@ -1246,15 +1360,11 @@ final class FetchLinearGradient extends FetchGradientBase {
 // Fetch - Gradient - Radial
 // =========================
 
-/// `float` rounding helper (a single static scratch slot).
-final Float32List _f32 = Float32List(1);
-
+/// Rounds [x] to `float` (the same as storing it to a `Float32List` and
+/// reading it back: both convert with the IEEE round-to-nearest-even
+/// conversion instruction, without the memory round trip).
 @pragma('vm:prefer-inline')
-double _rf(double x) {
-  final Float32List f = _f32;
-  f[0] = x;
-  return f[0];
-}
+double _rf(double x) => Float32x4.splat(x).x;
 
 /// `FetchRadialGradient<PixelType, kQuality, kIsPad>`.
 final class FetchRadialGradient extends FetchGradientBase {
@@ -1369,6 +1479,46 @@ final class FetchRadialGradient extends FetchGradientBase {
   }
 
   @override
+  void fetchN(Uint32List out, int n) {
+    // `fetch()` with the state in locals.
+    final double dd = _dd;
+    final double d = _d;
+    final double ddd = _ddd;
+    final double bd = _bd;
+    final double b = _b;
+    final int maxi = _maxi;
+    final int rori = _rori;
+    final Uint32List table = _table;
+
+    double x = _x;
+    for (int i = 0; i < n; i++) {
+      final double sqX = _rf(x * x);
+
+      final double inner = _rf(_rf(x * dd) + d);
+      final double t = _rf(_rf(sqX * ddd) + inner);
+      final double a = _rf(Math.sqrt(blAbs(t)));
+      final double v = _rf(_rf(_rf(x * bd) + b) + a);
+
+      int idx = Math.truncToInt(v) & 0xFFFFFFFF;
+
+      x = _rf(x + 1.0);
+
+      if (isPad) {
+        idx = idx.toSigned(32);
+        if (idx < 0) idx = 0;
+        if (idx > maxi) idx = maxi;
+      } else {
+        final int ii = idx & maxi;
+        final int jj = ii ^ rori;
+        idx = jj < ii ? jj : ii;
+      }
+      out[i] = dither ? _fetchPixel(idx) : table[idx];
+    }
+    _x = x;
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final double x = _x;
     final double sqX = _rf(x * x);
@@ -1503,6 +1653,53 @@ final class FetchConicGradient extends FetchGradientBase {
   }
 
   @override
+  void fetchN(Uint32List out, int n) {
+    // `fetch()` with the state in locals.
+    final double xx = _xx;
+    final double tx = _tx;
+    final double ay = _ay;
+    final double by = _by;
+    final double q0 = _q0;
+    final double q1 = _q1;
+    final double q2 = _q2;
+    final double q3 = _q3;
+    final double nDiv2 = _nDiv2;
+    final double nDiv4 = _nDiv4;
+    final double angleOffset = _angleOffset;
+    final int maxi = _maxi;
+    final int rori = _rori & 0xFFFFFFFF;
+    final Uint32List table = _table;
+
+    double xPos = _x;
+    for (int i = 0; i < n; i++) {
+      final double x = _rf(_rf(xPos * xx) + tx);
+      final double ax = blAbs(x);
+
+      final double xyMin = blMin(ax, ay);
+      final double xyMax = blMax(ax, ay);
+
+      final double s = ax == xyMin ? nDiv4 : 0.0;
+      final double p = _rf(xyMin / xyMax);
+      final double pSq = _rf(p * p);
+
+      double v = _rf(_rf(pSq * q3) + q2);
+      v = _rf(_rf(v * pSq) + q1);
+      v = _rf(_rf(v * pSq) + q0);
+      v = blAbs(_rf(_rf(v * p) + -s));
+      v = blAbs(_rf(v - (x.isNegative ? nDiv2 : 0.0)));
+      v = _rf(blAbs(_rf(v - by)) + angleOffset);
+
+      int nn = Math.nearbyToInt(v);
+      if (maxi < nn) nn = maxi;
+      final int idx = (nn & 0xFFFFFFFF) & rori;
+      xPos = _rf(xPos + 1.0);
+      out[i] = dither ? _fetchPixel(idx) : table[idx];
+    }
+    _x = xPos;
+  }
+
+  @override
+  @pragma('vm:prefer-inline')
   int fetch() {
     final double x = _rf(_rf(_x * _xx) + _tx);
     final double ax = blAbs(x);

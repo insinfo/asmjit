@@ -97,18 +97,192 @@ abstract base class CompOpBase {
 
 /// `CompOp_Base` specialization for `P32_A8R8G8B8` destinations (4 bytes
 /// per pixel, `PixelIO<P32_A8R8G8B8, kPRGB32>` loads and stores).
+///
+/// The composite loops (`_pixel*`, `_cSpan*` and `_vSpan*` of the
+/// subclasses) work on a `Uint32List` view of the destination, indexed by
+/// pixel, when its pixels are 4-byte aligned (always the case for
+/// [BLImage] data); otherwise each span is copied to an aligned scratch
+/// buffer, composited and copied back. Non-solid sources are fetched in
+/// batches ([FetchOp.fetchN]) into [_srcBuf], in the same order as
+/// upstream's one `fetch()` per pixel.
 abstract base class CompOpBaseP32 extends CompOpBase {
-  ByteData _bd = _emptyBd;
+  /// Pixels fetched (and composited through the scratch buffer) per batch.
+  static const int kBatchSize = 128;
+
+  Uint8List _u8 = _emptyU8;
+  Uint32List _d32 = _emptyD32;
+  bool _aligned = false;
+
+  /// Pixels per batch: [kBatchSize], or 1 when the source pixels are in the
+  /// destination buffer (upstream reads each source pixel right before
+  /// compositing it).
+  int _batch = kBatchSize;
+
+  /// Fetched source pixels.
+  final Uint32List _srcBuf = Uint32List(kBatchSize);
+
+  /// [kBatchSize] copies of [_fillPixel] (`-1`: none yet), copied by solid
+  /// SrcCopy spans.
+  final Uint32List _fillBuf = Uint32List(kBatchSize);
+  int _fillPixel = -1;
+
+  /// Destination pixels of an unaligned span.
+  final Uint32List _tmp = Uint32List(kBatchSize);
+  late final Uint8List _tmp8 = Uint8List.view(_tmp.buffer);
 
   CompOpBaseP32(int compOp, bool optimizeOpaque, FetchOp fetchOp)
       : super(4, compOp, optimizeOpaque, fetchOp);
 
   @override
   void bindDst(ContextData ctxData) {
-    _bd = ctxData.dstByteData;
+    final Uint8List data = ctxData.dst.pixelData!;
+    _u8 = data;
+    _aligned = (data.offsetInBytes & 3) == 0 &&
+        (ctxData.dst.pixelOffset & 3) == 0 &&
+        (ctxData.dst.stride & 3) == 0;
+    _d32 = _aligned
+        ? data.buffer.asUint32List(data.offsetInBytes, data.lengthInBytes >> 2)
+        : _emptyD32;
   }
 
-  static final ByteData _emptyBd = ByteData(0);
+  @override
+  void rectInitFetch(ContextData ctxData, FetchData fetchData, int xPos,
+      int yPos, int rectWidth) {
+    super.rectInitFetch(ctxData, fetchData, xPos, yPos, rectWidth);
+    _initBatch();
+  }
+
+  @override
+  void spanInitY(ContextData ctxData, FetchData fetchData, int yPos) {
+    super.spanInitY(ctxData, fetchData, yPos);
+    _initBatch();
+  }
+
+  void _initBatch() {
+    final Uint8List? src = fetchOp.sourcePixels;
+    _batch =
+        src != null && src.buffer == _u8.buffer ? 1 : CompOpBaseP32.kBatchSize;
+  }
+
+  void _pixelOpaque(Uint32List d, int q);
+
+  void _pixelMasked(Uint32List d, int q, int m);
+
+  void _cSpanOpaque(Uint32List d, int q, int w);
+
+  void _cSpanMasked(Uint32List d, int q, int w, int m);
+
+  void _vSpanWithGA(Uint32List d, int q, Uint8List mask, int maskPtr, int w);
+
+  void _vSpanWithoutGA(
+      Uint32List d, int q, Uint8List mask, int maskPtr, int globalAlpha, int w);
+
+  /// Copies [n] destination pixels at [dstPtr] to [_tmp].
+  @pragma('vm:prefer-inline')
+  void _tmpLoad(int dstPtr, int n) => _tmp8.setRange(0, n * 4, _u8, dstPtr);
+
+  /// Copies [n] pixels of [_tmp] to the destination at [dstPtr].
+  @pragma('vm:prefer-inline')
+  void _tmpStore(int dstPtr, int n) =>
+      _u8.setRange(dstPtr, dstPtr + n * 4, _tmp8);
+
+  @override
+  int compositePixelOpaque(int dstPtr) {
+    if (_aligned) {
+      _pixelOpaque(_d32, dstPtr >> 2);
+    } else {
+      _tmpLoad(dstPtr, 1);
+      _pixelOpaque(_tmp, 0);
+      _tmpStore(dstPtr, 1);
+    }
+    return dstPtr + 4;
+  }
+
+  @override
+  int compositePixelMasked(int dstPtr, int m) {
+    if (_aligned) {
+      _pixelMasked(_d32, dstPtr >> 2, m);
+    } else {
+      _tmpLoad(dstPtr, 1);
+      _pixelMasked(_tmp, 0, m);
+      _tmpStore(dstPtr, 1);
+    }
+    return dstPtr + 4;
+  }
+
+  @override
+  int compositeCSpanOpaque(int dstPtr, int w) {
+    if (_aligned) {
+      _cSpanOpaque(_d32, dstPtr >> 2, w);
+      return dstPtr + w * 4;
+    }
+    do {
+      final int n = w < _batch ? w : _batch;
+      _tmpLoad(dstPtr, n);
+      _cSpanOpaque(_tmp, 0, n);
+      _tmpStore(dstPtr, n);
+      dstPtr += n * 4;
+      w -= n;
+    } while (w != 0);
+    return dstPtr;
+  }
+
+  @override
+  int compositeCSpanMasked(int dstPtr, int w, int m) {
+    if (_aligned) {
+      _cSpanMasked(_d32, dstPtr >> 2, w, m);
+      return dstPtr + w * 4;
+    }
+    do {
+      final int n = w < _batch ? w : _batch;
+      _tmpLoad(dstPtr, n);
+      _cSpanMasked(_tmp, 0, n, m);
+      _tmpStore(dstPtr, n);
+      dstPtr += n * 4;
+      w -= n;
+    } while (w != 0);
+    return dstPtr;
+  }
+
+  @override
+  int compositeVSpanWithGA(int dstPtr, Uint8List mask, int maskPtr, int w) {
+    if (_aligned) {
+      _vSpanWithGA(_d32, dstPtr >> 2, mask, maskPtr, w);
+      return dstPtr + w * 4;
+    }
+    do {
+      final int n = w < _batch ? w : _batch;
+      _tmpLoad(dstPtr, n);
+      _vSpanWithGA(_tmp, 0, mask, maskPtr, n);
+      _tmpStore(dstPtr, n);
+      dstPtr += n * 4;
+      maskPtr += n;
+      w -= n;
+    } while (w != 0);
+    return dstPtr;
+  }
+
+  @override
+  int compositeVSpanWithoutGA(
+      int dstPtr, Uint8List mask, int maskPtr, int globalAlpha, int w) {
+    if (_aligned) {
+      _vSpanWithoutGA(_d32, dstPtr >> 2, mask, maskPtr, globalAlpha, w);
+      return dstPtr + w * 4;
+    }
+    do {
+      final int n = w < _batch ? w : _batch;
+      _tmpLoad(dstPtr, n);
+      _vSpanWithoutGA(_tmp, 0, mask, maskPtr, globalAlpha, n);
+      _tmpStore(dstPtr, n);
+      dstPtr += n * 4;
+      maskPtr += n;
+      w -= n;
+    } while (w != 0);
+    return dstPtr;
+  }
+
+  static final Uint8List _emptyU8 = Uint8List(0);
+  static final Uint32List _emptyD32 = Uint32List(0);
 }
 
 /// `CompOp_Base` specialization for `P8_Alpha` destinations (1 byte per
@@ -156,13 +330,56 @@ int srcOverOpP32(int d, int s) {
       0xFFFFFFFF;
 }
 
+/// The source of `srcOverOpP32M(d, s, m)` (`s.m`): `srcOverOpP32M(d, s, m)`
+/// is `srcOverOpP32(d, srcOverMaskedSrc(s, m))`.
+@pragma('vm:prefer-inline')
+int srcOverMaskedSrc(int s, int m) =>
+    u32Pack(u32Div255(p32UnpackRB(s) * m), u32Div255(p32UnpackAG(s) * m));
+
 /// `CompOp_SrcOver_Op<P32_A8R8G8B8>::op_prgb32_prgb32(d, s, m)`.
 ///
 /// Dca' = Sca.m + Dca.(1 - Sa.m)
 /// Da'  = Sa .m + Da .(1 - Sa.m)
 @pragma('vm:prefer-inline')
-int srcOverOpP32M(int d, int s, int m) => srcOverOpP32(
-    d, u32Pack(u32Div255(p32UnpackRB(s) * m), u32Div255(p32UnpackAG(s) * m)));
+int srcOverOpP32M(int d, int s, int m) =>
+    srcOverOpP32(d, srcOverMaskedSrc(s, m));
+
+/// Whether the components of the `PRGB32` pixel [s] don't exceed its alpha.
+/// Then no component of `srcOverOpP32(d, s)` overflows (each is at most
+/// `Sca + 255 - Sa`), so two pixels can be composited at once in one 64-bit
+/// word ([srcOverSolidP32x2]).
+@pragma('vm:prefer-inline')
+bool isValidPrgb32(int s) {
+  final int a = s >>> 24;
+  return ((s >>> 16) & 0xFF) <= a && ((s >>> 8) & 0xFF) <= a && (s & 0xFF) <= a;
+}
+
+/// `srcOverOpP32(d, s)` of [w] pixels of [d] at [q] (a port shortcut
+/// computing two pixels per 64-bit word); [s] must be valid
+/// ([isValidPrgb32]): the 16-bit lanes of `x * ia + 0x80` don't overflow
+/// and no component sum carries into the next one, so every lane computes
+/// exactly what [srcOverOpP32] computes.
+@pragma('vm:prefer-inline')
+void srcOverSolidP32x2(Uint32List d, int q, int w, int s) {
+  const int m = 0x00FF00FF00FF00FF;
+  const int r = 0x0080008000800080;
+  final int ia = PixelOpsScalar.neg255(s >>> 24);
+  final int s2 = s | (s << 32);
+  final int end = q + (w & ~1);
+  for (; q < end; q += 2) {
+    final int dd = d[q] | (d[q + 1] << 32);
+    int rb = (dd & m) * ia + r;
+    int ag = ((dd >>> 8) & m) * ia + r;
+    rb = ((rb + ((rb >>> 8) & m)) >>> 8) & m;
+    ag = ((ag + ((ag >>> 8) & m)) >>> 8) & m;
+    final int v = s2 + (rb | (ag << 8));
+    d[q] = v & 0xFFFFFFFF;
+    d[q + 1] = v >>> 32;
+  }
+  if ((w & 1) != 0) {
+    d[q] = srcOverOpP32(d[q], s);
+  }
+}
 
 /// `CompOp_Plus_Op<P32_A8R8G8B8>::op_prgb32_prgb32(d, s)`.
 @pragma('vm:prefer-inline')
@@ -208,106 +425,111 @@ final class CompOpSrcCopyP32 extends CompOpBaseP32 {
   CompOpSrcCopyP32(FetchOp fetchOp) : super(BLCompOp.kSrcCopy, true, fetchOp);
 
   @override
-  int compositePixelOpaque(int dstPtr) {
+  void _pixelOpaque(Uint32List d, int q) {
+    d[q] = fetchOp.fetch();
+  }
+
+  @override
+  void _pixelMasked(Uint32List d, int q, int m) {
     final int s = fetchOp.fetch();
-    _bd.setUint32(dstPtr, s, Endian.little);
-    return dstPtr + 4;
+    d[q] = srcCopyOpP32M(d[q], s, m);
   }
 
   @override
-  int compositePixelMasked(int dstPtr, int m) {
-    final int s = fetchOp.fetch();
-    _bd.setUint32(
-        dstPtr,
-        srcCopyOpP32M(_bd.getUint32(dstPtr, Endian.little), s, m),
-        Endian.little);
-    return dstPtr + 4;
+  void _cSpanOpaque(Uint32List d, int q, int w) {
+    if (_solid) {
+      // Copies of a buffer filled with the pixel (`fillRange()` of a view
+      // stores one element at a time).
+      final int s = fetchOp.fetch();
+      final Uint32List src = _fillBuf;
+      if (s != _fillPixel) {
+        src.fillRange(0, CompOpBaseP32.kBatchSize, s);
+        _fillPixel = s;
+      }
+      do {
+        final int n =
+            w < CompOpBaseP32.kBatchSize ? w : CompOpBaseP32.kBatchSize;
+        d.setRange(q, q + n, src);
+        q += n;
+        w -= n;
+      } while (w != 0);
+    } else {
+      final Uint32List src = _srcBuf;
+      do {
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        d.setRange(q, q + n, src);
+        q += n;
+        w -= n;
+      } while (w != 0);
+    }
   }
 
   @override
-  int compositeCSpanOpaque(int dstPtr, int w) {
-    int p = dstPtr;
-    int i = w;
+  void _cSpanMasked(Uint32List d, int q, int w, int m) {
     if (_solid) {
       final int s = fetchOp.fetch();
-      do {
-        _bd.setUint32(p, s, Endian.little);
-        p += 4;
-      } while (--i != 0);
+      final int end = q + w;
+      for (; q < end; q++) {
+        d[q] = srcCopyOpP32M(d[q], s, m);
+      }
     } else {
+      final Uint32List src = _srcBuf;
       do {
-        final int s = fetchOp.fetch();
-        _bd.setUint32(p, s, Endian.little);
-        p += 4;
-      } while (--i != 0);
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        if (m == 255) {
+          // `op(d, s, 255)` is `op(d, s)` (`div255(c * 255) == c`).
+          d.setRange(q, q + n, src);
+        } else {
+          for (int k = 0; k < n; k++) {
+            d[q + k] = srcCopyOpP32M(d[q + k], src[k], m);
+          }
+        }
+        q += n;
+        w -= n;
+      } while (w != 0);
     }
-    return p;
   }
 
   @override
-  int compositeCSpanMasked(int dstPtr, int w, int m) {
-    int p = dstPtr;
-    int i = w;
+  void _vSpanWithGA(Uint32List d, int q, Uint8List mask, int maskPtr, int w) {
     if (_solid) {
       final int s = fetchOp.fetch();
-      do {
-        _bd.setUint32(p, srcCopyOpP32M(_bd.getUint32(p, Endian.little), s, m),
-            Endian.little);
-        p += 4;
-      } while (--i != 0);
+      final int end = q + w;
+      for (; q < end; q++) {
+        d[q] = srcCopyOpP32M(d[q], s, mask[maskPtr++]);
+      }
     } else {
+      final Uint32List src = _srcBuf;
       do {
-        final int s = fetchOp.fetch();
-        _bd.setUint32(p, srcCopyOpP32M(_bd.getUint32(p, Endian.little), s, m),
-            Endian.little);
-        p += 4;
-      } while (--i != 0);
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        for (int k = 0; k < n; k++) {
+          d[q + k] = srcCopyOpP32M(d[q + k], src[k], mask[maskPtr + k]);
+        }
+        q += n;
+        maskPtr += n;
+        w -= n;
+      } while (w != 0);
     }
-    return p;
   }
 
   @override
-  int compositeVSpanWithGA(int dstPtr, Uint8List mask, int maskPtr, int w) {
-    int p = dstPtr;
-    int mp = maskPtr;
-    int i = w;
-    if (_solid) {
-      final int s = fetchOp.fetch();
-      do {
-        final int msk = mask[mp];
-        _bd.setUint32(p, srcCopyOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-            Endian.little);
-        p += 4;
-        mp++;
-      } while (--i != 0);
-    } else {
-      do {
-        final int msk = mask[mp];
-        final int s = fetchOp.fetch();
-        _bd.setUint32(p, srcCopyOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-            Endian.little);
-        p += 4;
-        mp++;
-      } while (--i != 0);
-    }
-    return p;
-  }
-
-  @override
-  int compositeVSpanWithoutGA(
-      int dstPtr, Uint8List mask, int maskPtr, int globalAlpha, int w) {
-    int p = dstPtr;
-    int mp = maskPtr;
-    int i = w;
+  void _vSpanWithoutGA(Uint32List d, int q, Uint8List mask, int maskPtr,
+      int globalAlpha, int w) {
+    final Uint32List src = _srcBuf;
     do {
-      final int msk = PixelOpsScalar.udiv255(mask[mp] * globalAlpha);
-      mp++;
-      final int s = fetchOp.fetch();
-      _bd.setUint32(p, srcCopyOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-          Endian.little);
-      p += 4;
-    } while (--i != 0);
-    return p;
+      final int n = w < _batch ? w : _batch;
+      fetchOp.fetchN(src, n);
+      for (int k = 0; k < n; k++) {
+        final int msk = PixelOpsScalar.udiv255(mask[maskPtr + k] * globalAlpha);
+        d[q + k] = srcCopyOpP32M(d[q + k], src[k], msk);
+      }
+      q += n;
+      maskPtr += n;
+      w -= n;
+    } while (w != 0);
   }
 }
 
@@ -316,109 +538,111 @@ final class CompOpSrcOverP32 extends CompOpBaseP32 {
   CompOpSrcOverP32(FetchOp fetchOp) : super(BLCompOp.kSrcOver, false, fetchOp);
 
   @override
-  int compositePixelOpaque(int dstPtr) {
+  void _pixelOpaque(Uint32List d, int q) {
     final int s = fetchOp.fetch();
-    _bd.setUint32(dstPtr, srcOverOpP32(_bd.getUint32(dstPtr, Endian.little), s),
-        Endian.little);
-    return dstPtr + 4;
+    d[q] = srcOverOpP32(d[q], s);
   }
 
   @override
-  int compositePixelMasked(int dstPtr, int m) {
+  void _pixelMasked(Uint32List d, int q, int m) {
     final int s = fetchOp.fetch();
-    _bd.setUint32(
-        dstPtr,
-        srcOverOpP32M(_bd.getUint32(dstPtr, Endian.little), s, m),
-        Endian.little);
-    return dstPtr + 4;
+    d[q] = srcOverOpP32M(d[q], s, m);
   }
 
   @override
-  int compositeCSpanOpaque(int dstPtr, int w) {
-    int p = dstPtr;
-    int i = w;
+  void _cSpanOpaque(Uint32List d, int q, int w) {
+    if (_solid) {
+      _solidSpan(d, q, w, fetchOp.fetch());
+    } else {
+      final Uint32List src = _srcBuf;
+      do {
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        for (int k = 0; k < n; k++) {
+          d[q + k] = srcOverOpP32(d[q + k], src[k]);
+        }
+        q += n;
+        w -= n;
+      } while (w != 0);
+    }
+  }
+
+  @override
+  void _cSpanMasked(Uint32List d, int q, int w, int m) {
+    if (_solid) {
+      _solidSpan(d, q, w, srcOverMaskedSrc(fetchOp.fetch(), m));
+    } else {
+      final Uint32List src = _srcBuf;
+      do {
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        if (m == 255) {
+          // `op(d, s, 255)` is `op(d, s)` (`div255(c * 255) == c`).
+          for (int k = 0; k < n; k++) {
+            d[q + k] = srcOverOpP32(d[q + k], src[k]);
+          }
+        } else {
+          for (int k = 0; k < n; k++) {
+            d[q + k] = srcOverOpP32M(d[q + k], src[k], m);
+          }
+        }
+        q += n;
+        w -= n;
+      } while (w != 0);
+    }
+  }
+
+  /// `srcOverOpP32(d, s)` of a span.
+  @pragma('vm:prefer-inline')
+  static void _solidSpan(Uint32List d, int q, int w, int s) {
+    if (isValidPrgb32(s)) {
+      srcOverSolidP32x2(d, q, w, s);
+    } else {
+      final int end = q + w;
+      for (; q < end; q++) {
+        d[q] = srcOverOpP32(d[q], s);
+      }
+    }
+  }
+
+  @override
+  void _vSpanWithGA(Uint32List d, int q, Uint8List mask, int maskPtr, int w) {
     if (_solid) {
       final int s = fetchOp.fetch();
-      do {
-        _bd.setUint32(
-            p, srcOverOpP32(_bd.getUint32(p, Endian.little), s), Endian.little);
-        p += 4;
-      } while (--i != 0);
+      final int end = q + w;
+      for (; q < end; q++) {
+        d[q] = srcOverOpP32M(d[q], s, mask[maskPtr++]);
+      }
     } else {
+      final Uint32List src = _srcBuf;
       do {
-        final int s = fetchOp.fetch();
-        _bd.setUint32(
-            p, srcOverOpP32(_bd.getUint32(p, Endian.little), s), Endian.little);
-        p += 4;
-      } while (--i != 0);
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        for (int k = 0; k < n; k++) {
+          d[q + k] = srcOverOpP32M(d[q + k], src[k], mask[maskPtr + k]);
+        }
+        q += n;
+        maskPtr += n;
+        w -= n;
+      } while (w != 0);
     }
-    return p;
   }
 
   @override
-  int compositeCSpanMasked(int dstPtr, int w, int m) {
-    int p = dstPtr;
-    int i = w;
-    if (_solid) {
-      final int s = fetchOp.fetch();
-      do {
-        _bd.setUint32(p, srcOverOpP32M(_bd.getUint32(p, Endian.little), s, m),
-            Endian.little);
-        p += 4;
-      } while (--i != 0);
-    } else {
-      do {
-        final int s = fetchOp.fetch();
-        _bd.setUint32(p, srcOverOpP32M(_bd.getUint32(p, Endian.little), s, m),
-            Endian.little);
-        p += 4;
-      } while (--i != 0);
-    }
-    return p;
-  }
-
-  @override
-  int compositeVSpanWithGA(int dstPtr, Uint8List mask, int maskPtr, int w) {
-    int p = dstPtr;
-    int mp = maskPtr;
-    int i = w;
-    if (_solid) {
-      final int s = fetchOp.fetch();
-      do {
-        final int msk = mask[mp];
-        _bd.setUint32(p, srcOverOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-            Endian.little);
-        p += 4;
-        mp++;
-      } while (--i != 0);
-    } else {
-      do {
-        final int msk = mask[mp];
-        final int s = fetchOp.fetch();
-        _bd.setUint32(p, srcOverOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-            Endian.little);
-        p += 4;
-        mp++;
-      } while (--i != 0);
-    }
-    return p;
-  }
-
-  @override
-  int compositeVSpanWithoutGA(
-      int dstPtr, Uint8List mask, int maskPtr, int globalAlpha, int w) {
-    int p = dstPtr;
-    int mp = maskPtr;
-    int i = w;
+  void _vSpanWithoutGA(Uint32List d, int q, Uint8List mask, int maskPtr,
+      int globalAlpha, int w) {
+    final Uint32List src = _srcBuf;
     do {
-      final int msk = PixelOpsScalar.udiv255(mask[mp] * globalAlpha);
-      mp++;
-      final int s = fetchOp.fetch();
-      _bd.setUint32(p, srcOverOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-          Endian.little);
-      p += 4;
-    } while (--i != 0);
-    return p;
+      final int n = w < _batch ? w : _batch;
+      fetchOp.fetchN(src, n);
+      for (int k = 0; k < n; k++) {
+        final int msk = PixelOpsScalar.udiv255(mask[maskPtr + k] * globalAlpha);
+        d[q + k] = srcOverOpP32M(d[q + k], src[k], msk);
+      }
+      q += n;
+      maskPtr += n;
+      w -= n;
+    } while (w != 0);
   }
 }
 
@@ -427,107 +651,106 @@ final class CompOpPlusP32 extends CompOpBaseP32 {
   CompOpPlusP32(FetchOp fetchOp) : super(BLCompOp.kPlus, false, fetchOp);
 
   @override
-  int compositePixelOpaque(int dstPtr) {
+  void _pixelOpaque(Uint32List d, int q) {
     final int s = fetchOp.fetch();
-    _bd.setUint32(dstPtr, plusOpP32(_bd.getUint32(dstPtr, Endian.little), s),
-        Endian.little);
-    return dstPtr + 4;
+    d[q] = plusOpP32(d[q], s);
   }
 
   @override
-  int compositePixelMasked(int dstPtr, int m) {
+  void _pixelMasked(Uint32List d, int q, int m) {
     final int s = fetchOp.fetch();
-    _bd.setUint32(dstPtr,
-        plusOpP32M(_bd.getUint32(dstPtr, Endian.little), s, m), Endian.little);
-    return dstPtr + 4;
+    d[q] = plusOpP32M(d[q], s, m);
   }
 
   @override
-  int compositeCSpanOpaque(int dstPtr, int w) {
-    int p = dstPtr;
-    int i = w;
+  void _cSpanOpaque(Uint32List d, int q, int w) {
     if (_solid) {
       final int s = fetchOp.fetch();
-      do {
-        _bd.setUint32(
-            p, plusOpP32(_bd.getUint32(p, Endian.little), s), Endian.little);
-        p += 4;
-      } while (--i != 0);
+      final int end = q + w;
+      for (; q < end; q++) {
+        d[q] = plusOpP32(d[q], s);
+      }
     } else {
+      final Uint32List src = _srcBuf;
       do {
-        final int s = fetchOp.fetch();
-        _bd.setUint32(
-            p, plusOpP32(_bd.getUint32(p, Endian.little), s), Endian.little);
-        p += 4;
-      } while (--i != 0);
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        for (int k = 0; k < n; k++) {
+          d[q + k] = plusOpP32(d[q + k], src[k]);
+        }
+        q += n;
+        w -= n;
+      } while (w != 0);
     }
-    return p;
   }
 
   @override
-  int compositeCSpanMasked(int dstPtr, int w, int m) {
-    int p = dstPtr;
-    int i = w;
+  void _cSpanMasked(Uint32List d, int q, int w, int m) {
     if (_solid) {
       final int s = fetchOp.fetch();
-      do {
-        _bd.setUint32(p, plusOpP32M(_bd.getUint32(p, Endian.little), s, m),
-            Endian.little);
-        p += 4;
-      } while (--i != 0);
+      final int end = q + w;
+      for (; q < end; q++) {
+        d[q] = plusOpP32M(d[q], s, m);
+      }
     } else {
+      final Uint32List src = _srcBuf;
       do {
-        final int s = fetchOp.fetch();
-        _bd.setUint32(p, plusOpP32M(_bd.getUint32(p, Endian.little), s, m),
-            Endian.little);
-        p += 4;
-      } while (--i != 0);
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        if (m == 255) {
+          // `op(d, s, 255)` is `op(d, s)` (`div255(c * 255) == c`).
+          for (int k = 0; k < n; k++) {
+            d[q + k] = plusOpP32(d[q + k], src[k]);
+          }
+        } else {
+          for (int k = 0; k < n; k++) {
+            d[q + k] = plusOpP32M(d[q + k], src[k], m);
+          }
+        }
+        q += n;
+        w -= n;
+      } while (w != 0);
     }
-    return p;
   }
 
   @override
-  int compositeVSpanWithGA(int dstPtr, Uint8List mask, int maskPtr, int w) {
-    int p = dstPtr;
-    int mp = maskPtr;
-    int i = w;
+  void _vSpanWithGA(Uint32List d, int q, Uint8List mask, int maskPtr, int w) {
     if (_solid) {
       final int s = fetchOp.fetch();
-      do {
-        final int msk = mask[mp];
-        _bd.setUint32(p, plusOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-            Endian.little);
-        p += 4;
-        mp++;
-      } while (--i != 0);
+      final int end = q + w;
+      for (; q < end; q++) {
+        d[q] = plusOpP32M(d[q], s, mask[maskPtr++]);
+      }
     } else {
+      final Uint32List src = _srcBuf;
       do {
-        final int msk = mask[mp];
-        final int s = fetchOp.fetch();
-        _bd.setUint32(p, plusOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-            Endian.little);
-        p += 4;
-        mp++;
-      } while (--i != 0);
+        final int n = w < _batch ? w : _batch;
+        fetchOp.fetchN(src, n);
+        for (int k = 0; k < n; k++) {
+          d[q + k] = plusOpP32M(d[q + k], src[k], mask[maskPtr + k]);
+        }
+        q += n;
+        maskPtr += n;
+        w -= n;
+      } while (w != 0);
     }
-    return p;
   }
 
   @override
-  int compositeVSpanWithoutGA(
-      int dstPtr, Uint8List mask, int maskPtr, int globalAlpha, int w) {
-    int p = dstPtr;
-    int mp = maskPtr;
-    int i = w;
+  void _vSpanWithoutGA(Uint32List d, int q, Uint8List mask, int maskPtr,
+      int globalAlpha, int w) {
+    final Uint32List src = _srcBuf;
     do {
-      final int msk = PixelOpsScalar.udiv255(mask[mp] * globalAlpha);
-      mp++;
-      final int s = fetchOp.fetch();
-      _bd.setUint32(p, plusOpP32M(_bd.getUint32(p, Endian.little), s, msk),
-          Endian.little);
-      p += 4;
-    } while (--i != 0);
-    return p;
+      final int n = w < _batch ? w : _batch;
+      fetchOp.fetchN(src, n);
+      for (int k = 0; k < n; k++) {
+        final int msk = PixelOpsScalar.udiv255(mask[maskPtr + k] * globalAlpha);
+        d[q + k] = plusOpP32M(d[q + k], src[k], msk);
+      }
+      q += n;
+      maskPtr += n;
+      w -= n;
+    } while (w != 0);
   }
 }
 
