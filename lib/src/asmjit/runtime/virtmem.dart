@@ -47,6 +47,10 @@ final bool _hostIsArm64 = const [
   Abi.fuchsiaArm64,
 ].contains(Abi.current());
 
+/// `ASMJIT_ARCH_RISCV == 64` (RISC-V 64 host; port addition, upstream has
+/// no RISC-V backend).
+final bool _hostIsRiscv64 = Abi.current() == Abi.linuxRiscv64;
+
 /// `defined(__APPLE__)`.
 final bool _isApple = Platform.isMacOS || Platform.isIOS;
 
@@ -332,6 +336,30 @@ void Function(Pointer<Void>, Pointer<Void>) _resolveClearCache() {
     'Unable to resolve __clear_cache for instruction cache maintenance',
   );
 }
+
+/// RISC-V Linux instruction cache maintenance: glibc's
+/// `__riscv_flush_icache(start, end, flags)` (what GCC's
+/// `__builtin___clear_cache()` calls on RISC-V), or the
+/// `riscv_flush_icache` system call (259) it wraps when the C library does
+/// not export it. `fence.i` alone is not enough: it only orders the hart
+/// that executes it, while the thread may migrate to another hart; the
+/// kernel makes the stores visible to the instruction fetch of every hart.
+final void Function(Pointer<Void>, Pointer<Void>) _riscvFlushIcache = () {
+  final lib = DynamicLibrary.process();
+  if (lib.providesSymbol('__riscv_flush_icache')) {
+    final f = lib.lookupFunction<
+        Int32 Function(Pointer<Void>, Pointer<Void>, UnsignedLong),
+        int Function(
+            Pointer<Void>, Pointer<Void>, int)>('__riscv_flush_icache');
+    return (Pointer<Void> start, Pointer<Void> end) => f(start, end, 0);
+  }
+  final syscall = lib.lookupFunction<
+      Long Function(Long, Pointer<Void>, Pointer<Void>, UnsignedLong),
+      int Function(int, Pointer<Void>, Pointer<Void>, int)>('syscall');
+  return (Pointer<Void> start, Pointer<Void> end) {
+    syscall(259, start, end, 0);
+  };
+}();
 
 /// `__NR_memfd_create` of the host architecture (0 if unknown).
 int get _nrMemfdCreate {
@@ -1443,6 +1471,8 @@ abstract final class VirtMem {
     } else if (Platform.isWindows) {
       // Windows has a built-in support in `kernel32.dll`.
       _flushInstructionCacheWin(_getCurrentProcess(), p, size);
+    } else if (_hostIsRiscv64) {
+      _riscvFlushIcache(p, Pointer<Void>.fromAddress(p.address + size));
     } else {
       _clearCache(p, Pointer<Void>.fromAddress(p.address + size));
     }

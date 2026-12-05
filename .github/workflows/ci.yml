@@ -79,9 +79,11 @@ jobs:
       - name: Run tests
         run: dart test --reporter=expanded --timeout=60s
 
-  # Hosts without an asmjit backend (AArch32, RISC-V) or with a 32-bit x86
-  # process: tests that execute JIT code skip themselves (test/support/host.dart),
-  # host-independent tests (encoding goldens, IR/RA) must still pass.
+  # Hosts without an asmjit backend (AArch32) or with a 32-bit x86 process:
+  # tests that execute JIT code skip themselves (test/support/host.dart),
+  # host-independent tests (encoding goldens, IR/RA) must still pass. The
+  # linux-riscv64 job also executes the RISC-V 64 JIT code
+  # (rv64_jit_execution_test.dart).
   # Non-blocking until they have a track record.
   test-emulated:
     name: Test (${{ matrix.name }}, Dart ${{ matrix.sdk }}, QEMU)

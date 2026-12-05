@@ -26,6 +26,15 @@ final bool hostIsA64 = Environment.host().arch == Arch.aarch64;
 final Object skipUnlessA64Host =
     hostIsA64 ? false : 'requires an AArch64 host (executes A64 JIT code)';
 
+/// True when the test process runs on a RISC-V 64 host (Linux riscv64,
+/// natively or under QEMU as the linux-riscv64 CI job).
+final bool hostIsRiscv64 = Environment.host().arch == Arch.riscv64;
+
+/// `skip:` value for tests that execute JIT-compiled RISC-V 64 machine code.
+final Object skipUnlessRiscv64Host = hostIsRiscv64
+    ? false
+    : 'requires a RISC-V 64 host (executes RV64 JIT code)';
+
 /// x86-64 environment for IR/encoding tests that build x86 code without
 /// executing it: the host environment on x86-64 hosts, otherwise an x86-64
 /// environment for the host OS (so ABI-dependent expectations still match).
