@@ -11,6 +11,7 @@
 #include <blend2d/pipeline/pipedefs_p.h>
 #include <blend2d/pipeline/piperuntime_p.h>
 #include <blend2d/pipeline/reference/fixedpiperuntime_p.h>
+#include <blend2d/pipeline/jit/pipegenruntime_p.h>
 #include <blend2d/pixelops/funcs_p.h>
 
 #include <chrono>
@@ -42,11 +43,17 @@ static double now() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-int main() {
+int main(int argc, char** argv) {
+  // `pipeline_bench jit`: upstream's JIT pipelines (host CPU features).
+  bool jit = argc >= 2 && strcmp(argv[1], "jit") == 0;
   // Nothing else references runtime.cpp, so its automatic initializer may
   // not be linked from the static library.
   bl_runtime_init();
   PipeRuntime* rt = &PipeStaticRuntime::_global;
+  if (jit)
+    rt = &JIT::PipeDynamicRuntime::_global();
+  PipeLookupCache cache {};
+  cache.reset();
   ContextData ctx {};
   ctx.dst.pixel_data = dst;
   ctx.dst.stride = W * 4;
@@ -118,12 +125,14 @@ int main() {
     }
 
     sig.add_dst_format(FormatExt::kPRGB32);
+    if (jit && src_fmt == 0)
+      src_fmt = BL_FORMAT_PRGB32;
     sig.add_src_format(FormatExt(src_fmt));
     sig.add_comp_op(CompOpExt(comp_op));
     sig.add_fill_type(fill_type);
 
     DispatchData dd {};
-    if (rt->_funcs.get(rt, sig.value, &dd, nullptr) != BL_SUCCESS) {
+    if (rt->_funcs.get(rt, sig.value, &dd, &cache) != BL_SUCCESS) {
       printf("%s: NI\n", name);
       continue;
     }

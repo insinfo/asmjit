@@ -64,8 +64,19 @@ abstract final class JitPipelineCall {
   /// Runs [func] (`FillFunc`) on [ctxData], [fillData] and [fetchData] with
   /// the fill type and formats of [signature].
   static void run(JitFunction func, ContextData ctxData, FillData fillData,
-      FetchData fetchData,
-      [int signature = 0]) {
+          FetchData fetchData,
+          [int signature = 0]) =>
+      _run(func, ctxData, fillData, fetchData, signature, 1);
+
+  /// Marshals the data once and calls [func] [count] times on the native
+  /// copies (a benchmark helper: it measures the pipeline alone; the
+  /// results are copied back after the last call).
+  static void runRepeated(JitFunction func, ContextData ctxData,
+          FillData fillData, FetchData fetchData, int signature, int count) =>
+      _run(func, ctxData, fillData, fetchData, signature, count);
+
+  static void _run(JitFunction func, ContextData ctxData, FillData fillData,
+      FetchData fetchData, int signature, int count) {
     final call = _funcs[func] ??= func.pointer
         .cast<NativeFunction<_NativeFillFunc>>()
         .asFunction<_DartFillFunc>();
@@ -206,7 +217,9 @@ abstract final class JitPipelineCall {
 
     _writeFetchData(sig.fetchType, fetchData, layout);
 
-    call(_ctx.ptr.cast(), _fill.ptr.cast(), _fetch.ptr.cast());
+    for (var i = 0; i < count; i++) {
+      call(_ctx.ptr.cast(), _fill.ptr.cast(), _fetch.ptr.cast());
+    }
 
     // Copy back what the pipeline wrote.
     for (var y = y0; y < y1; y++) {

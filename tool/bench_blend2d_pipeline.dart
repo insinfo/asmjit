@@ -2,11 +2,17 @@
 // same workloads as tool/upstream_blend2d/pipeline_bench.cpp:
 //
 //   dart compile exe tool/bench_blend2d_pipeline.dart -o /tmp/bench_pipe
-//   /tmp/bench_pipe
+//   /tmp/bench_pipe [jit|jitnative]
 //
 // Each line prints the best of 10 rounds (the machine may be busy) and the
 // FNV-1a hash of the destination after one fill of the initial image, which
 // must match upstream's.
+//
+// `jit`: the port's JIT pipelines (PipeDynamicRuntime, host CPU) called as
+// the rendering context calls them (the pipeline data is marshalled to
+// native memory and the destination copied back on every call);
+// `jitnative`: the same pipelines called on native data (marshalled once),
+// the pipeline alone (`pipeline_bench jit` measures upstream's).
 
 import 'dart:typed_data';
 
@@ -17,7 +23,9 @@ import 'package:asmjit/src/blend2d/core/gradient.dart';
 import 'package:asmjit/src/blend2d/core/matrix.dart';
 import 'package:asmjit/src/blend2d/core/pattern.dart';
 import 'package:asmjit/src/blend2d/core/rgba.dart';
+import 'package:asmjit/src/blend2d/pipeline/jit/jit.dart';
 import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart';
+import 'package:asmjit/src/blend2d/pipeline/piperuntime.dart';
 import 'package:asmjit/src/blend2d/pipeline/reference/fixedpiperuntime.dart';
 import 'package:asmjit/src/blend2d/pixelops/interpolation.dart';
 
@@ -32,7 +40,9 @@ int _fnv1a(Uint8List p) {
   return hash;
 }
 
-void main() {
+void main(List<String> args) {
+  final String mode = args.isEmpty ? 'ref' : args[0];
+  final bool jit = mode != 'ref';
   final Uint8List init = Uint8List(w * h * 4);
   final ByteData ibd = ByteData.sublistView(init);
   final Uint8List src = Uint8List(64 * 64 * 4);
@@ -91,7 +101,8 @@ void main() {
     'analytic-solid'
   ];
 
-  final PipeStaticRuntime rt = PipeStaticRuntime.global;
+  final PipeRuntime rt =
+      jit ? PipeDynamicRuntime.global : PipeStaticRuntime.global;
 
   for (int k = 0; k < names.length; k++) {
     final String name = names[k];
@@ -153,6 +164,7 @@ void main() {
     }
 
     sig.addDstFormat(FormatExt.kPRGB32);
+    if (jit && srcFmt == 0) srcFmt = BLFormat.kPRGB32;
     sig.addSrcFormat(srcFmt);
     sig.addCompOp(compOp);
     sig.addFillType(fillType);
@@ -164,7 +176,8 @@ void main() {
     }
 
     final FillData fill = FillData();
-    void run() {
+    // Returns the number of fills done.
+    int run() {
       if (fillType == FillType.kBoxA) {
         fill.initBoxA8bpc(alpha, 0, 0, w, h);
       } else {
@@ -181,7 +194,21 @@ void main() {
             alpha, BLFillRule.kNonZero, bits, 0, 4 * 8, cells, 0, (w + 8) * 4);
         fill.box.reset(0, 0, w, h);
       }
+      if (mode == 'jitnative') {
+        // BoxA fills can be repeated on the native data (analytic fills
+        // clear their cells, so they are measured once per marshalling).
+        final int n = fillType == FillType.kBoxA ? 16 : 1;
+        JitPipelineCall.runRepeated(
+            PipeDynamicRuntime.global.fillFunc(sig.value)!,
+            ctx,
+            fill,
+            fd,
+            sig.value,
+            n);
+        return n;
+      }
       dd.fillFunc!(ctx, fill, fd);
+      return 1;
     }
 
     dst.setAll(0, init);
@@ -191,8 +218,7 @@ void main() {
     final Stopwatch sw = Stopwatch()..start();
     int iters = 0;
     while (sw.elapsedMicroseconds < 200000) {
-      run();
-      iters++;
+      iters += run();
     }
     final int roundIters = iters ~/ 4 + 1;
     double best = 0.0;
@@ -200,11 +226,11 @@ void main() {
       sw
         ..reset()
         ..start();
-      for (int i = 0; i < roundIters; i++) {
-        run();
+      int fills = 0;
+      while (fills < roundIters) {
+        fills += run();
       }
-      final double mpix =
-          roundIters * w * h / (sw.elapsedMicroseconds / 1e6) / 1e6;
+      final double mpix = fills * w * h / (sw.elapsedMicroseconds / 1e6) / 1e6;
       if (mpix > best) best = mpix;
     }
     final String hex = hash.toRadixString(16).toUpperCase().padLeft(8, '0');
