@@ -26,6 +26,7 @@ import 'gradient.dart' show blGradientRtInit;
 import 'font.dart' show blFontRtInit;
 import 'fontdata.dart' show blFontDataRtInit;
 import 'fontface.dart' show blFontFaceRtInit;
+import 'fontmanager.dart' show blFontManagerRtInit;
 import 'fontfeaturesettings.dart' show blFontFeatureSettingsRtInit;
 import 'fontvariationsettings.dart' show blFontVariationSettingsRtInit;
 import 'image.dart' show blImageRtInit;
@@ -439,7 +440,7 @@ void _blRuntimeInitModules(BLRuntimeContext rt) {
   blFontFaceRtInit(rt);
   blOpenTypeRtInit(rt);
   blFontRtInit(rt);
-  // bl_font_manager_rt_init.
+  blFontManagerRtInit(rt);
   blStaticPipelineRtInit(rt);
   // bl_dynamic_pipeline_rt_init, bl_context_rt_init.
   blRegisterBuiltInCodecs(rt);

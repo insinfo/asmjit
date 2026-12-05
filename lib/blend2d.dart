@@ -94,6 +94,8 @@ export 'src/blend2d/core/fontfeaturesettings.dart'
         BLFontFeatureSettings,
         BLFontFeatureSettingsView,
         blFontFeatureInvalidValue;
+export 'src/blend2d/core/fontmanager.dart'
+    show BLFontManager, BLFontQueryProperties;
 export 'src/blend2d/core/fontvariationsettings.dart'
     show
         BLFontVariationItem,
