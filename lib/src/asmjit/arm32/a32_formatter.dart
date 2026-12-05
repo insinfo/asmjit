@@ -194,7 +194,11 @@ abstract final class A32Formatter {
     }
     sb.write(mnemonic);
     if (cond != A32Cond.al) sb.write(_condName(cond));
-    var style = _dtStyleOverrides[name] ?? form?.dtStyle ?? A32DtStyle.kExact;
+    // Without a matching form (an instruction that failed to encode), the
+    // data type is written as the first form accepting it would.
+    final dtForm =
+        form ?? a32FormsOf(id).where((f) => f.acceptsDt(dt.value)).firstOrNull;
+    var style = _dtStyleOverrides[name] ?? dtForm?.dtStyle ?? A32DtStyle.kExact;
     if (name == 'vmov' &&
         style == A32DtStyle.kInt &&
         (form?.signature.contains('[#i]') ?? false)) {

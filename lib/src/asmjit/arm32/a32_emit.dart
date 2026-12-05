@@ -893,7 +893,10 @@ A32Match a32Match(int instId, List<Object> ops) {
     try {
       return _match(form, dt, dt2, cond, ops);
     } on _NoMatch catch (e) {
-      if (e.progress > best) {
+      // The form that matched the most operands gives the error; on a tie
+      // a specific error (an immediate, a register) wins over a mismatch.
+      if (e.progress > best ||
+          (e.progress == best && error == 'invalidInstruction')) {
         best = e.progress;
         error = e.error;
       }
