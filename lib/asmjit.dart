@@ -96,6 +96,16 @@ export 'src/asmjit/arm/a64_inst_api.dart';
 export 'src/asmjit/arm/a64_serializer.dart';
 export 'src/asmjit/arm/a64_formatter.dart';
 
+// RISC-V 64 (no upstream counterpart). The register constants are exported
+// by package:asmjit/riscv.dart, to be imported with a prefix.
+export 'src/asmjit/riscv/rv_assembler.dart';
+export 'src/asmjit/riscv/rv_emitter.dart';
+export 'src/asmjit/riscv/rv_formatter.dart';
+export 'src/asmjit/riscv/rv_inst_api.dart';
+export 'src/asmjit/riscv/rv_inst_db.g.dart';
+export 'src/asmjit/riscv/rv_operand.dart'
+    show RVGp, RVFp, RVMem, RVRoundingMode, RVFence;
+
 // Inline
 export 'src/inline/inline_bytes.dart';
 export 'src/inline/inline_asm.dart';

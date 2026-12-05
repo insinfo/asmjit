@@ -25,5 +25,6 @@ void main() {
     expect(ArchTraits.forArch(Arch.x64).movId, X86InstId.kMov);
     expect(ArchTraits.forArch(Arch.x64).xchgId, X86InstId.kXchg);
     expect(ArchTraits.forArch(Arch.aarch64).movId, A64InstId.kMov);
+    expect(ArchTraits.forArch(Arch.riscv64).movId, RVInstId.kMv);
   });
 }

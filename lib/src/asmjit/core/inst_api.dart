@@ -6,10 +6,12 @@
 /// `InstAPI` (asmjit/core/inst.h, inst.cpp). The x86 implementations are
 /// `x86Validate()`, `x86QueryFeatures()` (x86/x86_inst_api.dart) and
 /// `x86QueryRWInfo()` (x86/x86_rw_info.dart); the AArch64 ones are in
-/// arm/a64_inst_api.dart.
+/// arm/a64_inst_api.dart and the RISC-V ones (no upstream counterpart) in
+/// riscv/rv_inst_api.dart.
 library;
 
 import '../arm/a64_inst_api.dart';
+import '../riscv/rv_inst_api.dart';
 import '../x86/x86_inst_api.dart';
 import '../runtime/cpuinfo.dart' show CpuFeatures;
 import '../x86/x86_rw_info.dart';
@@ -222,6 +224,9 @@ abstract final class InstAPI {
     if (arch == Arch.aarch64) {
       return a64StringToInstId(s);
     }
+    if (arch == Arch.riscv64) {
+      return rvStringToInstId(s);
+    }
     return kIdNone;
   }
 
@@ -240,6 +245,9 @@ abstract final class InstAPI {
           extraReg: extraReg,
           validationFlags: validationFlags);
     }
+    if (arch == Arch.riscv64) {
+      return rvValidate(instId, operands, validationFlags: validationFlags);
+    }
     return AsmJitError.invalidArch;
   }
 
@@ -257,6 +265,9 @@ abstract final class InstAPI {
     if (arch == Arch.aarch64) {
       return a64QueryRWInfo(instId, operands, out);
     }
+    if (arch == Arch.riscv64) {
+      return rvQueryRWInfo(instId, operands, out);
+    }
     return AsmJitError.invalidArch;
   }
 
@@ -271,6 +282,8 @@ abstract final class InstAPI {
     if (arch == Arch.aarch64) {
       return a64QueryFeatures(instId, operands, out);
     }
+    // RISC-V: the port has no RISC-V CPU features; [out] is left untouched.
+    if (arch == Arch.riscv64) return AsmJitError.ok;
     return AsmJitError.invalidArch;
   }
 }

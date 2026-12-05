@@ -19,6 +19,35 @@ abstract final class OffsetType {
 
   /// AArch64 ADRP format of `[.|immlo:2|.....|immhi:19|.....]` (4kB pages).
   static const int kAArch64_ADRP = 3;
+
+  // RISC-V offset formats (port additions: upstream has no RISC-V backend).
+  // The bit positions are those of the RISC-V ISA manual; the immediate is
+  // the byte offset (bit 0 discarded).
+
+  /// RISC-V B-type branch, `imm[12|10:5]` at 31:25 and `imm[4:1|11]` at
+  /// 11:7 of a 32-bit word.
+  static const int kRISCV_BType = 32;
+
+  /// RISC-V J-type jump (`jal`), `imm[20|10:1|11|19:12]` at 31:12.
+  static const int kRISCV_JType = 33;
+
+  /// RISC-V CB-type compressed branch (`c.beqz`, `c.bnez`), `imm[8|4:3]` at
+  /// 12:10 and `imm[7:6|2:1|5]` at 6:2 of a 16-bit word.
+  static const int kRISCV_CBType = 34;
+
+  /// RISC-V CJ-type compressed jump (`c.j`),
+  /// `imm[11|4|9:8|10|6|7|3:1|5]` at 12:2 of a 16-bit word.
+  static const int kRISCV_CJType = 35;
+
+  /// RISC-V `auipc` followed by an I-type instruction (`addi`, `jalr`, a
+  /// load) that adds the low 12 bits: a 64-bit region whose offset is
+  /// split as `%pcrel_hi` (rounded) and `%pcrel_lo`, both relative to the
+  /// `auipc`.
+  static const int kRISCV_AUIPC_IType = 36;
+
+  /// Whether [type] is one of the RISC-V formats.
+  static bool isRiscv(int type) =>
+      type >= kRISCV_BType && type <= kRISCV_AUIPC_IType;
 }
 
 /// Provides information about formatting offsets, absolute addresses, or

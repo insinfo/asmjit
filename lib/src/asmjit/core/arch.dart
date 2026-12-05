@@ -349,7 +349,7 @@ int _regTypeMask(List<RegType> types) {
 
 /// Architecture traits (`ArchTraits`): the values of upstream's
 /// `x86_arch_traits`, `x64_arch_traits`, `a64_arch_traits` and
-/// `no_arch_traits`.
+/// `no_arch_traits`, and the port's [riscv64].
 ///
 /// [movId] and [xchgId] are port additions (the ids of the port's
 /// databases the register allocator emits moves and swaps with).
@@ -578,6 +578,40 @@ class ArchTraits {
     movId: 96, // A64InstId.kMov
   );
 
+  /// RISC-V 64 traits (port addition: upstream has no RISC-V backend and
+  /// gives `no_arch_traits` for `Arch::kRISCV64`). `sp` is `x2`, the frame
+  /// pointer `s0` (`x8`) and the link register `ra` (`x1`); the stack is
+  /// 16-byte aligned (psABI); loads and stores take a signed 12-bit offset.
+  /// The integer types live in 64-bit registers (sign or zero extended);
+  /// `f0`-`f31` hold `float` (NaN-boxed) and `double`.
+  static final riscv64 = ArchTraits._(
+    arch: Arch.riscv64,
+    spRegId: 2,
+    fpRegId: 8,
+    linkRegId: 1,
+    pcRegId: kIdBad,
+    hwStackAlignment: 16,
+    minStackOffset: 2047,
+    maxStackOffset: 2047,
+    supportedRegTypes: _regTypeMask(const [RegType.gp64, RegType.vec64]),
+    instHints: const [0, 0, 0, 0],
+    typeIdToRegType: const {
+      TypeId.int8: RegType.gp64,
+      TypeId.uint8: RegType.gp64,
+      TypeId.int16: RegType.gp64,
+      TypeId.uint16: RegType.gp64,
+      TypeId.int32: RegType.gp64,
+      TypeId.uint32: RegType.gp64,
+      TypeId.int64: RegType.gp64,
+      TypeId.uint64: RegType.gp64,
+      TypeId.intPtr: RegType.gp64,
+      TypeId.uintPtr: RegType.gp64,
+      TypeId.float32: RegType.vec64,
+      TypeId.float64: RegType.vec64,
+    },
+    movId: 260, // RVInstId.kMv
+  );
+
   static final Map<Arch, ArchTraits> _noArch = {};
 
   /// `no_arch_traits` (of [arch]).
@@ -601,6 +635,7 @@ class ArchTraits {
         Arch.x86 => x86,
         Arch.x64 => x64,
         Arch.aarch64 => aarch64,
+        Arch.riscv64 => riscv64,
         _ => _none(arch),
       };
 

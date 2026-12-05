@@ -110,14 +110,66 @@ abstract final class CodeWriterUtils {
         final immLo = value & 0x3;
         final immHi = (value >>> 2) & _lsbMask(19);
         return (immLo << 29) | (immHi << 5);
+      case OffsetType.kRISCV_BType:
+      case OffsetType.kRISCV_JType:
+      case OffsetType.kRISCV_CBType:
+      case OffsetType.kRISCV_CJType:
+        return _encodeRiscv(format.type(), value << discardLsb);
       default:
         return null;
     }
   }
 
+  /// Scatters the byte offset [off] of a RISC-V branch or jump into its
+  /// instruction word (the ranges were checked by the caller).
+  static int _encodeRiscv(int type, int off) {
+    int bits(int hi, int lo) => (off >> lo) & _lsbMask(hi - lo + 1);
+    switch (type) {
+      case OffsetType.kRISCV_BType:
+        return bits(12, 12) << 31 |
+            bits(10, 5) << 25 |
+            bits(4, 1) << 8 |
+            bits(11, 11) << 7;
+      case OffsetType.kRISCV_JType:
+        return bits(20, 20) << 31 |
+            bits(10, 1) << 21 |
+            bits(11, 11) << 20 |
+            bits(19, 12) << 12;
+      case OffsetType.kRISCV_CBType:
+        return bits(8, 8) << 12 |
+            bits(4, 3) << 10 |
+            bits(7, 6) << 5 |
+            bits(2, 1) << 3 |
+            bits(5, 5) << 2;
+      default: // kRISCV_CJType
+        return bits(11, 11) << 12 |
+            bits(4, 4) << 11 |
+            bits(9, 8) << 9 |
+            bits(10, 10) << 8 |
+            bits(6, 6) << 7 |
+            bits(7, 7) << 6 |
+            bits(3, 1) << 3 |
+            bits(5, 5) << 2;
+    }
+  }
+
+  /// Encodes [offset64] as `auipc` + I-type (`kRISCV_AUIPC_IType`): the
+  /// rounded high 20 bits into the `auipc` (bits 31:12) and the signed low
+  /// 12 bits into the immediate of the next instruction (bits 63:52), or
+  /// null when the offset is out of the +-2GiB range.
+  static int? _encodeRiscvAuipcPair(int offset64) {
+    final hi = (offset64 + 0x800) >> 12;
+    if (hi != hi.toSigned(20)) return null;
+    final lo = offset64 - (hi << 12);
+    return (hi & 0xFFFFF) << 12 | (lo & 0xFFF) << 52;
+  }
+
   /// Encodes [offset64] by [format] into a 64-bit mask, or null when it is
   /// not encodable (`encode_offset64`).
   static int? encodeOffset64(int offset64, OffsetFormat format) {
+    if (format.type() == OffsetType.kRISCV_AUIPC_IType) {
+      return format.valueSize() == 8 ? _encodeRiscvAuipcPair(offset64) : null;
+    }
     final bitCount = format.immBitCount();
     final discardLsb = format.immDiscardLsb();
 

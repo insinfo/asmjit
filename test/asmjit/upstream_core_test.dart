@@ -626,6 +626,15 @@ void main() {
     // The port has no Arch of value 14 (not an upstream architecture).
     final i = expected.indexWhere((l) => l.startsWith('arch 14 '));
     expected.replaceRange(i, i + 2, ['arch 14 skipped', '']);
+    // Upstream has no RISC-V backend (`no_arch_traits`); the port's are
+    // ArchTraits.riscv64.
+    final t = expected.indexWhere((l) => l.startsWith('traits 4 '));
+    expected.replaceRange(t, t + 2, [
+      'traits 4 sp=2 fp=8 lr=1 pc=255 hw=16 min=2047 max=2047 '
+          'types=00000440 hints=0,0,0,0 link=1',
+      'type_to_reg 6 6 6 6 6 6 6 6 6 6 10 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 '
+          '0 0 0 0 0',
+    ]);
     expect(_environment(), expected);
   });
 
