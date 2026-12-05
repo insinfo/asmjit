@@ -84,5 +84,7 @@ void main() {
       benchOutput = saved;
       tmp.deleteSync(recursive: true);
     }
-  }, timeout: const Timeout(Duration(minutes: 10)));
+  },
+      timeout: const Timeout(Duration(minutes: 10)),
+      skip: lightTestingRuns ? lightTestingSkip : null);
 }

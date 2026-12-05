@@ -22,7 +22,7 @@ void main() {
     expect(configs, isNotEmpty);
   });
 
-  for (final TesterConfig config in configs) {
+  for (final (int index, TesterConfig config) in configs.indexed) {
     test('bl_test_context_simple ${config.args.join(' ')}', () {
       final StringBuffer output = StringBuffer();
       final SimpleTestApp app = SimpleTestApp()..disableJit = true;
@@ -60,6 +60,8 @@ void main() {
       expect(failures, isEmpty,
           reason: '${failures.length} of ${config.runs.length} runs differ:\n'
               '${failures.take(8).join('\n')}');
-    }, timeout: const Timeout(Duration(minutes: 10)));
+    },
+        timeout: const Timeout(Duration(minutes: 10)),
+        skip: index > 0 && lightTestingRuns ? lightTestingSkip : null);
   }
 }

@@ -14,7 +14,10 @@
 //   pipelines, see test/blend2d/jit/jit_context_test.dart).
 //
 // BLEND2D_FULL_TESTS=1 also runs the tester with upstream's defaults
-// (1000 commands per run, every SIMD level of x86 hosts).
+// (1000 commands per run, every SIMD level of x86 hosts). Hosts without JIT
+// pipelines skip the recorded configurations (both contexts use the
+// reference pipelines there, which context_simple_test.dart compares with
+// upstream).
 import 'dart:io';
 
 import 'package:asmjit/asmjit.dart' show Arch, Environment;
@@ -98,7 +101,9 @@ void main() {
       expect(jitFailures, isEmpty,
           reason: '${jitFailures.length} of ${config.runs.length} JIT '
               'images differ:\n${jitFailures.take(8).join('\n')}');
-    }, timeout: const Timeout(Duration(minutes: 10)));
+    },
+        timeout: const Timeout(Duration(minutes: 10)),
+        skip: lightTestingRuns ? lightTestingSkip : null);
   }
 
   test('bl_test_context_jit (every SIMD level, 20 commands per run)', () {

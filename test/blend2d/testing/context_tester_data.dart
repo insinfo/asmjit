@@ -6,9 +6,20 @@ library;
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:asmjit/src/blend2d/pipeline/jit/jit.dart';
 import 'package:asmjit/src/blend2d/support/math.dart';
 
 import '../geometry_data.dart' show hd, dh;
+
+/// Hosts without JIT pipelines (32-bit processes, arm32 and riscv64, which
+/// the CI runs under QEMU) run only the lighter parts of the tests of the
+/// ported testing programs, unless BLEND2D_FULL_TESTS=1.
+final bool lightTestingRuns = !PipeDynamicRuntime.isAvailable &&
+    Platform.environment['BLEND2D_FULL_TESTS'] != '1';
+
+/// Skip reason of the parts [lightTestingRuns] leaves out.
+const String lightTestingSkip =
+    'host without JIT pipelines (slow): BLEND2D_FULL_TESTS=1 runs it';
 
 /// One `config` block of the data file.
 final class TesterConfig {
