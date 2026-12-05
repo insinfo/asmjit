@@ -4,7 +4,10 @@
 // 512x512 PRGB32 image):
 //
 //   dart compile exe tool/bench_blend2d_context.dart -o /tmp/bench_ctx
-//   /tmp/bench_ctx   (from the repository root)
+//   /tmp/bench_ctx [jit]   (from the repository root)
+//
+// `jit`: the context uses the JIT pipelines (the default of `BLContext`)
+// instead of the reference pipeline (`kDisableJit`).
 
 import 'dart:typed_data';
 
@@ -37,7 +40,8 @@ const List<String> kStyleNames = <String>[
   'pattern'
 ];
 
-void main() {
+void main(List<String> args) {
+  final bool jit = args.isNotEmpty && args[0] == 'jit';
   final BLFontFace face = BLFontFace();
   if (face.createFromFile('test/data/fonts/ABeeZee-Regular.ttf') !=
       BLResultCode.kSuccess) {
@@ -62,7 +66,7 @@ void main() {
 
   final BLImage img = BLImage.withSize(w, h, BLFormat.kPRGB32);
   final BLContextCreateInfo cci =
-      BLContextCreateInfo(flags: BLContextCreateFlags.kDisableJit);
+      BLContextCreateInfo(flags: jit ? 0 : BLContextCreateFlags.kDisableJit);
 
   const double size = 32.0;
   const int kCount = 20000;
