@@ -141,9 +141,11 @@ class A64Compiler extends BaseCompiler with A64EmitterExplicit<A64Compiler> {
     if (assembler is! A64Assembler) {
       throw ArgumentError('A64Compiler requires A64Assembler');
     }
-    // `Compiler::finalize()`: the assembler gets the compiler's diagnostic
-    // options (`add_diagnostic_options()`) and reports to the same error
-    // handler (upstream both use the error handler of the CodeHolder).
+    // `Compiler::finalize()`: the assembler gets the compiler's encoding and
+    // diagnostic options (`add_encoding_options()`,
+    // `add_diagnostic_options()`) and reports to the same error handler
+    // (upstream both use the error handler of the CodeHolder).
+    assembler.encodingOptions |= encodingOptions;
     assembler.diagnosticOptions |= diagnosticOptions;
     assembler.errorHandler ??= errorHandler;
     final serializer = A64Serializer(assembler);

@@ -69,6 +69,15 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
   X86KReg newKReg([String? name]) =>
       X86KReg(_newTypedVirtId(TypeId.mask64, RegType.mask, name));
 
+  /// A vector register of [typeId] (`new_reg<Vec>(type_id)`): XMM, YMM or
+  /// ZMM by the size of the type.
+  BaseReg newVecOfType(TypeId typeId, [String? name]) =>
+      switch (typeId.sizeInBytes) {
+        64 => X86Zmm(_newTypedVirtId(typeId, RegType.vec512, name)),
+        32 => X86Ymm(_newTypedVirtId(typeId, RegType.vec256, name)),
+        _ => X86Xmm(_newTypedVirtId(typeId, RegType.vec128, name)),
+      };
+
   /// `new_xmm_ss()`: XMM register holding a scalar `float`.
   X86Xmm newXmmSs([String? name]) =>
       X86Xmm(_newTypedVirtId(TypeId.float32x1, RegType.vec128, name));
@@ -90,8 +99,14 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
   /// Create new 128-bit vector register (XMM).
   X86Xmm newXmmF32x1([String? name]) => newXmmSs(name);
   X86Xmm newXmmF64x1([String? name]) => newXmmSd(name);
-  X86Xmm newXmmF32x4([String? name]) => newXmm(name);
-  X86Xmm newXmmF64x2([String? name]) => newXmm(name);
+
+  /// `new_vec128_f32x4()` / `new_xmm_ps()` (`TypeId::kFloat32x4`).
+  X86Xmm newXmmF32x4([String? name]) =>
+      X86Xmm(_newTypedVirtId(TypeId.float32x4, RegType.vec128, name));
+
+  /// `new_vec128_f64x2()` / `new_xmm_pd()` (`TypeId::kFloat64x2`).
+  X86Xmm newXmmF64x2([String? name]) =>
+      X86Xmm(_newTypedVirtId(TypeId.float64x2, RegType.vec128, name));
   X86Xmm newXmmInt32x4([String? name]) => newXmm(name);
   X86Xmm newXmmInt64x2([String? name]) => newXmm(name);
   X86Xmm newXmmInt8x16([String? name]) => newXmm(name);
@@ -211,9 +226,11 @@ class X86Compiler extends BaseCompiler with X86EmitterExplicit<X86Compiler> {
     if (assembler is! X86Assembler) {
       throw ArgumentError('X86Compiler requires X86Assembler');
     }
-    // `Compiler::finalize()`: the assembler gets the compiler's diagnostic
-    // options (`add_diagnostic_options()`) and reports to the same error
-    // handler (upstream both use the error handler of the CodeHolder).
+    // `Compiler::finalize()`: the assembler gets the compiler's encoding and
+    // diagnostic options (`add_encoding_options()`,
+    // `add_diagnostic_options()`) and reports to the same error handler
+    // (upstream both use the error handler of the CodeHolder).
+    assembler.encodingOptions |= encodingOptions;
     assembler.diagnosticOptions |= diagnosticOptions;
     assembler.errorHandler ??= errorHandler;
     final serializer = X86Serializer(assembler);

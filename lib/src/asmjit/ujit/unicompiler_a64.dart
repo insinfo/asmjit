@@ -2481,8 +2481,37 @@ mixin UniCompilerA64 on UniCompilerBase {
           var reverse = value < 0;
           if (reverse) value = -value;
           if (op == UniOpRRR.sub) reverse = !reverse;
-          // The upstream "post-index patching" experiment (marked TODO) is
-          // not ported.
+          // TODO: [JIT] Just testing the idea of patching the previous
+          // instruction to have a post-index addressing (upstream's
+          // experiment: `ldr|str x, [a]` followed by `add a, a, imm`
+          // becomes `ldr|str x, [a], imm`).
+          if (!reverse && value >= 0 && value < 256 && dst.id == a.id) {
+            final prevInst = cc.cursor;
+            if (prevInst is InstNode &&
+                prevInst.nodeType == NodeType.inst &&
+                (prevInst.instId == A64InstId.kLdr ||
+                    prevInst.instId == A64InstId.kStr)) {
+              final memIndex = prevInst.operands.length - 1;
+              final memOp = prevInst.operands[memIndex];
+              if (memOp is A64Mem &&
+                  memOp.base != null &&
+                  memOp.base!.id == a.id &&
+                  memOp.base!.type == a.type &&
+                  !memOp.hasIndex &&
+                  memOp.displacement == 0) {
+                prevInst.operands[memIndex] = A64Mem.raw(
+                    base: memOp.base,
+                    displacement: value,
+                    addrMode: A64AddrMode.postIndex,
+                    size: memOp.size,
+                    extend: memOp.extend,
+                    label: memOp.label,
+                    regHome: memOp.regHome);
+                return;
+              }
+            }
+          }
+
           if (value >= 0 && value <= 0xFFF) {
             _a64(reverse ? A64InstId.kSub : A64InstId.kAdd,
                 [dst, a, Imm(value)]);

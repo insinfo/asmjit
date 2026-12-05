@@ -596,10 +596,12 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
       : (cc as X86Compiler).newXmmSd(name);
 
   /// `new_vec128_f32x4()`.
-  BaseReg newVec128F32x4([String? name]) => newVec128(name);
+  BaseReg newVec128F32x4([String? name]) =>
+      isArmFamily ? newVec128(name) : (cc as X86Compiler).newXmmF32x4(name);
 
   /// `new_vec128_f64x2()`.
-  BaseReg newVec128F64x2([String? name]) => newVec128(name);
+  BaseReg newVec128F64x2([String? name]) =>
+      isArmFamily ? newVec128(name) : (cc as X86Compiler).newXmmF64x2(name);
 
   /// A new XMM register (Dart convenience for `new_vec128()` on x86).
   X86Xmm newXmm([String? name]) => (cc as X86Compiler).newXmm(name);
@@ -652,7 +654,23 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
         _ => newVec128(name),
       };
     }
-    return newVecWithWidth(VecWidthUtils.vecWidthOf(ref), name);
+    // `_new_reg(out, ref, name)`: the TypeId of the virtual register of
+    // [ref], adjusted to the size of [ref] (vector metadata is kept).
+    final vref = cc.virtRegById(ref.id);
+    if (vref == null) {
+      return newVecWithWidth(VecWidthUtils.vecWidthOf(ref), name);
+    }
+    var typeId = vref.typeId;
+    if (typeId.sizeInBytes != ref.size) {
+      final scalar = typeId.scalarType;
+      typeId = switch (ref.size) {
+        16 => scalar.scalarToVector(TypeId.int8x16),
+        32 => scalar.scalarToVector(TypeId.int8x32),
+        64 => scalar.scalarToVector(TypeId.int8x64),
+        _ => TypeId.void_,
+      };
+    }
+    return (cc as X86Compiler).newVecOfType(typeId, name);
   }
 
   /// `rename(op_array, [prefix,] name)`.

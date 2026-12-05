@@ -668,6 +668,11 @@ class BaseBuilder {
   /// validated by [validateInstruction] before it is added.
   int diagnosticOptions = 0;
 
+  /// Encoding options (`EncodingOptions`, `encoding_options()`): the
+  /// builder only stores them; `Compiler::finalize()` passes them to the
+  /// assembler the code is serialized to.
+  int encodingOptions = 0;
+
   /// The error handler (`error_handler()`), which gets the errors of
   /// [inst] (the port's builders are not emitters, so the handler gets no
   /// origin).
@@ -988,7 +993,10 @@ void serializeNodes(NodeList nodes, SerializerContext ctx) {
         ctx.onEmbedData(data.data, data.typeSize);
         break;
       case NodeType.comment:
-        ctx.onComment((node as CommentNode).text);
+        // Upstream stores the text of a comment node as its inline comment,
+        // which `annotate_code()` (kRAAnnotate) replaces by the formatted
+        // node (`; <text>`), and serializes the inline comment.
+        ctx.onComment(node.comment ?? (node as CommentNode).text);
         break;
       case NodeType.sentinel:
         ctx.onSentinel((node as SentinelNode).sentinelType);
