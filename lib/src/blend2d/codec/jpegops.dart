@@ -54,7 +54,12 @@ const int _kYCbCr_0_71414 = 2925;
 const int _kYCbCr_0_34414 = 1410;
 const int _kYCbCr_1_77200 = 7258;
 
-int _clampToByte(int x) => x < 0 ? 0 : (x > 255 ? 255 : x);
+/// `x < 0 ? 0 : (x > 255 ? 255 : x)` without branches.
+@pragma('vm:prefer-inline')
+int _clampToByte(int x) {
+  x &= ~(x >> 63);
+  return 255 ^ ((255 ^ x) & ((x - 256) >> 63));
+}
 
 // bl::Jpeg::Opts - IDCT
 // =====================
@@ -64,38 +69,26 @@ final Int32List _idctTmp = Int32List(64);
 
 /// `idct8()` - dequantizes and performs IDCT of the 8x8 block [src] at
 /// [srcIndex] and stores clamped 8-bit results to [dst] at [dstIndex].
+///
+/// `(v << 32) >> (32 + n)` is `int32_t(v) >> n` (see the file comment). The
+/// coefficients of a column are loaded once, the stores of a column and of a
+/// row start with the highest index.
 void idct8(Uint8List dst, int dstIndex, int dstStride, Int16List src,
     int srcIndex, Uint16List qTable) {
   final Int32List tmpData = _idctTmp;
-  final int colBias = _kIdctColBias;
-  final int rowBias = _kIdctRowBias;
-
-  final int cP_0_541196100 = _kP_0_541196100;
-  final int cM_1_847759065 = _kM_1_847759065;
-  final int cP_0_765366865 = _kP_0_765366865;
-  final int cP_1_175875602 = _kP_1_175875602;
-  final int cP_0_298631336 = _kP_0_298631336;
-  final int cP_2_053119869 = _kP_2_053119869;
-  final int cP_3_072711026 = _kP_3_072711026;
-  final int cP_1_501321110 = _kP_1_501321110;
-  final int cM_0_899976223 = _kM_0_899976223;
-  final int cM_2_562915447 = _kM_2_562915447;
-  final int cM_1_961570560 = _kM_1_961570560;
-  final int cM_0_390180644 = _kM_0_390180644;
-
   for (int i = 0; i < 8; i++) {
     final int s = srcIndex + i;
-
-    // Avoid dequantizing and IDCTing zeros.
-    if (src[s + 8] == 0 &&
-        src[s + 16] == 0 &&
-        src[s + 24] == 0 &&
-        src[s + 32] == 0 &&
-        src[s + 40] == 0 &&
-        src[s + 48] == 0 &&
-        src[s + 56] == 0) {
+    final int v7 = src[s + 56];
+    final int v1 = src[s + 8];
+    final int v2 = src[s + 16];
+    final int v3 = src[s + 24];
+    final int v4 = src[s + 32];
+    final int v5 = src[s + 40];
+    final int v6 = src[s + 48];
+    final int v0 = src[s];
+    if ((v1 | v2 | v3 | v4 | v5 | v6 | v7) == 0) {
       final int dcTerm =
-          ((src[s] * qTable[i]) << (kIdctPrec - kIdctColNorm)).toSigned(32);
+          ((v0 * qTable[i]) << (32 + kIdctPrec - kIdctColNorm)) >> 32;
       tmpData[i] = dcTerm;
       tmpData[i + 8] = dcTerm;
       tmpData[i + 16] = dcTerm;
@@ -104,141 +97,110 @@ void idct8(Uint8List dst, int dstIndex, int dstStride, Int16List src,
       tmpData[i + 40] = dcTerm;
       tmpData[i + 48] = dcTerm;
       tmpData[i + 56] = dcTerm;
-    } else {
-      // BL_JPEG_IDCT_IDCT(s0..s7).
-      final int s0 = src[s + 0] * qTable[i + 0];
-      final int s1 = src[s + 8] * qTable[i + 8];
-      final int s2 = src[s + 16] * qTable[i + 16];
-      final int s3 = src[s + 24] * qTable[i + 24];
-      final int s4 = src[s + 32] * qTable[i + 32];
-      final int s5 = src[s + 40] * qTable[i + 40];
-      final int s6 = src[s + 48] * qTable[i + 48];
-      final int s7 = src[s + 56] * qTable[i + 56];
-
-      int p1, p2, p3, p4, p5;
-      int t0, t1, t2, t3;
-
-      p2 = s2;
-      p3 = s6;
-      p1 = (p2 + p3) * cP_0_541196100;
-      t2 = p3 * cM_1_847759065 + p1;
-      t3 = p2 * cP_0_765366865 + p1;
-
-      p2 = s0;
-      p3 = s4;
-      t0 = (p2 + p3) << kIdctPrec;
-      t1 = (p2 - p3) << kIdctPrec;
-
-      int x0 = t0 + t3;
-      int x3 = t0 - t3;
-      int x1 = t1 + t2;
-      int x2 = t1 - t2;
-
-      t0 = s7;
-      t1 = s5;
-      t2 = s3;
-      t3 = s1;
-
-      p3 = t0 + t2;
-      p4 = t1 + t3;
-      p1 = t0 + t3;
-      p2 = t1 + t2;
-      p5 = p3 + p4;
-
-      p5 = p5 * cP_1_175875602;
-      t0 = t0 * cP_0_298631336;
-      t1 = t1 * cP_2_053119869;
-      t2 = t2 * cP_3_072711026;
-      t3 = t3 * cP_1_501321110;
-
-      p1 = p1 * cM_0_899976223 + p5;
-      p2 = p2 * cM_2_562915447 + p5;
-      p3 = p3 * cM_1_961570560;
-      p4 = p4 * cM_0_390180644;
-
-      t3 += p1 + p4;
-      t2 += p2 + p3;
-      t1 += p2 + p4;
-      t0 += p1 + p3;
-
-      x0 += colBias;
-      x1 += colBias;
-      x2 += colBias;
-      x3 += colBias;
-
-      tmpData[i + 0] = (x0 + t3).toSigned(32) >> kIdctColNorm;
-      tmpData[i + 56] = (x0 - t3).toSigned(32) >> kIdctColNorm;
-      tmpData[i + 8] = (x1 + t2).toSigned(32) >> kIdctColNorm;
-      tmpData[i + 48] = (x1 - t2).toSigned(32) >> kIdctColNorm;
-      tmpData[i + 16] = (x2 + t1).toSigned(32) >> kIdctColNorm;
-      tmpData[i + 40] = (x2 - t1).toSigned(32) >> kIdctColNorm;
-      tmpData[i + 24] = (x3 + t0).toSigned(32) >> kIdctColNorm;
-      tmpData[i + 32] = (x3 - t0).toSigned(32) >> kIdctColNorm;
+      continue;
     }
-  }
+    final int s7 = v7 * qTable[i + 56];
+    final int s0 = v0 * qTable[i];
+    final int s1 = v1 * qTable[i + 8];
+    final int s2 = v2 * qTable[i + 16];
+    final int s3 = v3 * qTable[i + 24];
+    final int s4 = v4 * qTable[i + 32];
+    final int s5 = v5 * qTable[i + 40];
+    final int s6 = v6 * qTable[i + 48];
 
-  int d = dstIndex;
-  for (int i = 0, tmp = 0; i < 8; i++, d += dstStride, tmp += 8) {
-    // BL_JPEG_IDCT_IDCT(tmp[0..7]).
-    int p1, p2, p3, p4, p5;
-    int t0, t1, t2, t3;
+    int p1 = (s2 + s6) * _kP_0_541196100;
+    int t2 = s6 * _kM_1_847759065 + p1;
+    int t3 = s2 * _kP_0_765366865 + p1;
+    int t0 = (s0 + s4) << kIdctPrec;
+    int t1 = (s0 - s4) << kIdctPrec;
+    final int x0 = t0 + t3 + _kIdctColBias;
+    final int x3 = t0 - t3 + _kIdctColBias;
+    final int x1 = t1 + t2 + _kIdctColBias;
+    final int x2 = t1 - t2 + _kIdctColBias;
 
-    p2 = tmpData[tmp + 2];
-    p3 = tmpData[tmp + 6];
-    p1 = (p2 + p3) * cP_0_541196100;
-    t2 = p3 * cM_1_847759065 + p1;
-    t3 = p2 * cP_0_765366865 + p1;
-
-    p2 = tmpData[tmp + 0];
-    p3 = tmpData[tmp + 4];
-    t0 = (p2 + p3) << kIdctPrec;
-    t1 = (p2 - p3) << kIdctPrec;
-
-    int x0 = t0 + t3;
-    int x3 = t0 - t3;
-    int x1 = t1 + t2;
-    int x2 = t1 - t2;
-
-    t0 = tmpData[tmp + 7];
-    t1 = tmpData[tmp + 5];
-    t2 = tmpData[tmp + 3];
-    t3 = tmpData[tmp + 1];
-
-    p3 = t0 + t2;
-    p4 = t1 + t3;
+    t0 = s7;
+    t1 = s5;
+    t2 = s3;
+    t3 = s1;
+    int p3 = t0 + t2;
+    int p4 = t1 + t3;
     p1 = t0 + t3;
-    p2 = t1 + t2;
-    p5 = p3 + p4;
-
-    p5 = p5 * cP_1_175875602;
-    t0 = t0 * cP_0_298631336;
-    t1 = t1 * cP_2_053119869;
-    t2 = t2 * cP_3_072711026;
-    t3 = t3 * cP_1_501321110;
-
-    p1 = p1 * cM_0_899976223 + p5;
-    p2 = p2 * cM_2_562915447 + p5;
-    p3 = p3 * cM_1_961570560;
-    p4 = p4 * cM_0_390180644;
-
+    int p2 = t1 + t2;
+    final int p5 = (p3 + p4) * _kP_1_175875602;
+    t0 = t0 * _kP_0_298631336;
+    t1 = t1 * _kP_2_053119869;
+    t2 = t2 * _kP_3_072711026;
+    t3 = t3 * _kP_1_501321110;
+    p1 = p1 * _kM_0_899976223 + p5;
+    p2 = p2 * _kM_2_562915447 + p5;
+    p3 = p3 * _kM_1_961570560;
+    p4 = p4 * _kM_0_390180644;
     t3 += p1 + p4;
     t2 += p2 + p3;
     t1 += p2 + p4;
     t0 += p1 + p3;
 
-    x0 += rowBias;
-    x1 += rowBias;
-    x2 += rowBias;
-    x3 += rowBias;
+    tmpData[i + 56] = ((x0 - t3) << 32) >> (32 + kIdctColNorm);
+    tmpData[i + 0] = ((x0 + t3) << 32) >> (32 + kIdctColNorm);
+    tmpData[i + 8] = ((x1 + t2) << 32) >> (32 + kIdctColNorm);
+    tmpData[i + 48] = ((x1 - t2) << 32) >> (32 + kIdctColNorm);
+    tmpData[i + 16] = ((x2 + t1) << 32) >> (32 + kIdctColNorm);
+    tmpData[i + 40] = ((x2 - t1) << 32) >> (32 + kIdctColNorm);
+    tmpData[i + 24] = ((x3 + t0) << 32) >> (32 + kIdctColNorm);
+    tmpData[i + 32] = ((x3 - t0) << 32) >> (32 + kIdctColNorm);
+  }
 
-    dst[d + 0] = _clampToByte((x0 + t3).toSigned(32) >> kIdctRowNorm);
-    dst[d + 7] = _clampToByte((x0 - t3).toSigned(32) >> kIdctRowNorm);
-    dst[d + 1] = _clampToByte((x1 + t2).toSigned(32) >> kIdctRowNorm);
-    dst[d + 6] = _clampToByte((x1 - t2).toSigned(32) >> kIdctRowNorm);
-    dst[d + 2] = _clampToByte((x2 + t1).toSigned(32) >> kIdctRowNorm);
-    dst[d + 5] = _clampToByte((x2 - t1).toSigned(32) >> kIdctRowNorm);
-    dst[d + 3] = _clampToByte((x3 + t0).toSigned(32) >> kIdctRowNorm);
-    dst[d + 4] = _clampToByte((x3 - t0).toSigned(32) >> kIdctRowNorm);
+  int d = dstIndex;
+  for (int tmp = 0; tmp < 64; d += dstStride, tmp += 8) {
+    final int a7 = tmpData[tmp + 7];
+    final int a0 = tmpData[tmp + 0];
+    final int a1 = tmpData[tmp + 1];
+    final int a2 = tmpData[tmp + 2];
+    final int a3 = tmpData[tmp + 3];
+    final int a4 = tmpData[tmp + 4];
+    final int a5 = tmpData[tmp + 5];
+    final int a6 = tmpData[tmp + 6];
+
+    int p1 = (a2 + a6) * _kP_0_541196100;
+    int t2 = a6 * _kM_1_847759065 + p1;
+    int t3 = a2 * _kP_0_765366865 + p1;
+    int t0 = (a0 + a4) << kIdctPrec;
+    int t1 = (a0 - a4) << kIdctPrec;
+    final int x0 = t0 + t3 + _kIdctRowBias;
+    final int x3 = t0 - t3 + _kIdctRowBias;
+    final int x1 = t1 + t2 + _kIdctRowBias;
+    final int x2 = t1 - t2 + _kIdctRowBias;
+
+    t0 = a7;
+    t1 = a5;
+    t2 = a3;
+    t3 = a1;
+    int p3 = t0 + t2;
+    int p4 = t1 + t3;
+    p1 = t0 + t3;
+    int p2 = t1 + t2;
+    final int p5 = (p3 + p4) * _kP_1_175875602;
+    t0 = t0 * _kP_0_298631336;
+    t1 = t1 * _kP_2_053119869;
+    t2 = t2 * _kP_3_072711026;
+    t3 = t3 * _kP_1_501321110;
+    p1 = p1 * _kM_0_899976223 + p5;
+    p2 = p2 * _kM_2_562915447 + p5;
+    p3 = p3 * _kM_1_961570560;
+    p4 = p4 * _kM_0_390180644;
+    t3 += p1 + p4;
+    t2 += p2 + p3;
+    t1 += p2 + p4;
+    t0 += p1 + p3;
+
+    dst[d + 7] = _clampToByte(((x0 - t3) << 32) >> (32 + kIdctRowNorm));
+    dst[d + 0] = _clampToByte(((x0 + t3) << 32) >> (32 + kIdctRowNorm));
+    dst[d + 1] = _clampToByte(((x1 + t2) << 32) >> (32 + kIdctRowNorm));
+    dst[d + 6] = _clampToByte(((x1 - t2) << 32) >> (32 + kIdctRowNorm));
+    dst[d + 2] = _clampToByte(((x2 + t1) << 32) >> (32 + kIdctRowNorm));
+    dst[d + 5] = _clampToByte(((x2 - t1) << 32) >> (32 + kIdctRowNorm));
+    dst[d + 3] = _clampToByte(((x3 + t0) << 32) >> (32 + kIdctRowNorm));
+    dst[d + 4] = _clampToByte(((x3 - t0) << 32) >> (32 + kIdctRowNorm));
   }
 }
 
@@ -254,6 +216,10 @@ void rgb32FromYCbCr8(Uint32List dst, int dstIndex, Uint8List pY, int y,
   final int c034414 = _kYCbCr_0_34414;
   final int c177200 = _kYCbCr_1_77200;
 
+  // `bl_clamp(x >> kYCbCrPrec, 0, 255)` is `clamp[(x >> kYCbCrPrec) + 384]`
+  // (the shifted values are in [-227, 480]).
+  final Uint8List clamp = _clampTable;
+
   for (int i = 0; i < count; i++) {
     final int yy = (pY[y + i] << kYCbCrPrec) + (1 << (kYCbCrPrec - 1));
     final int cr = pCr[cr0 + i] - 128;
@@ -264,11 +230,20 @@ void rgb32FromYCbCr8(Uint32List dst, int dstIndex, Uint8List pY, int y,
     final int b = yy + cb * c177200;
 
     dst[dstIndex + i] = 0xFF000000 |
-        (_clampToByte(r >> kYCbCrPrec) << 16) |
-        (_clampToByte(g >> kYCbCrPrec) << 8) |
-        _clampToByte(b >> kYCbCrPrec);
+        (clamp[(r >> kYCbCrPrec) + 384] << 16) |
+        (clamp[(g >> kYCbCrPrec) + 384] << 8) |
+        clamp[(b >> kYCbCrPrec) + 384];
   }
 }
+
+/// `_clampToByte(i - 384)` for `i` in [0, 1024).
+final Uint8List _clampTable = () {
+  final Uint8List table = Uint8List(1024);
+  for (int i = 0; i < 1024; i++) {
+    table[i] = _clampToByte(i - 384);
+  }
+  return table;
+}();
 
 // bl::Jpeg::Opts - Upsample
 // =========================
