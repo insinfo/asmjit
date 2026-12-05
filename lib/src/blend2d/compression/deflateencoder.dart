@@ -420,10 +420,11 @@ final class GreedyEncoderImpl extends EncoderImpl {
   /// `offset_symbol` and `length_slot` of each sequence.
   static const int kSequenceCount =
       (kEncoderSoftMaxBlockLength + kMinMatchLen - 1) ~/ kMinMatchLen + 1;
-  final Uint32List seqLitrunlenAndLength = Uint32List(kSequenceCount);
-  final Uint16List seqOffset = Uint16List(kSequenceCount);
-  final Uint8List seqOffsetSymbol = Uint8List(kSequenceCount);
-  final Uint8List seqLengthSlot = Uint8List(kSequenceCount);
+
+  ///
+  /// Each sequence is packed into one 64-bit word like the 8-byte upstream
+  /// struct ([_makeSequence]).
+  final Uint64List sequences = Uint64List(kSequenceCount);
 
   GreedyEncoderImpl(super.format, super.compressionLevel, super.minInputSize,
       super.niceMatchLength, super.maxSearchDepth, this.lazy);
@@ -1197,12 +1198,13 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
 
   if (!useItemList) {
     final greedyImpl = impl as GreedyEncoderImpl;
-    final seqLitrunlenAndLength = greedyImpl.seqLitrunlenAndLength;
+    final sequences = greedyImpl.sequences;
     var seq = 0;
     var inNext = blockBegin;
 
     for (;;) {
-      final litrunlenAndLength = seqLitrunlenAndLength[seq];
+      final sequence = sequences[seq];
+      final litrunlenAndLength = sequence & 0xFFFFFFFF;
       var litrunlen = litrunlenAndLength & 0x7FFFFF;
       final length = litrunlenAndLength >>> 23;
 
@@ -1269,7 +1271,7 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
       }
 
       inNext += length;
-      final lengthSlot = greedyImpl.seqLengthSlot[seq];
+      final lengthSlot = sequence >>> 56;
       final litlenSymbol = kFirstLengthSymbol + lengthSlot;
 
       // Match length + extra bits.
@@ -1279,12 +1281,12 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
       bitLength += kEncoderExtraLengthBitCount[lengthSlot];
 
       // Match offset + extra bits.
-      final offsetSymbol = greedyImpl.seqOffsetSymbol[seq];
+      final offsetSymbol = (sequence >>> 48) & 0xFF;
       bitWord |= offsetCodewords[offsetSymbol] << bitLength;
       bitLength += offsetLens[offsetSymbol];
-      bitWord |=
-          (greedyImpl.seqOffset[seq] - kEncoderOffsetSlotBase[offsetSymbol]) <<
-              bitLength;
+      bitWord |= (((sequence >>> 32) & 0xFFFF) -
+              kEncoderOffsetSlotBase[offsetSymbol]) <<
+          bitLength;
       bitLength += kEncoderExtraOffsetBitCount[offsetSymbol];
 
       final n = bitLength >>> 3;
@@ -1362,10 +1364,20 @@ void _flushBlock(EncoderImpl impl, OutputStream os, Uint8List inp,
   os.ptr = ptr;
 }
 
+/// A `Sequence` as a 64-bit word: `litrunlen_and_length` (bits 0..31),
+/// `offset` (32..47), `offset_symbol` (48..55) and `length_slot` (56..63).
+@pragma('vm:prefer-inline')
+int _makeSequence(
+        int litrunlenAndLength, int offset, int offsetSymbol, int lengthSlot) =>
+    litrunlenAndLength |
+    (offset << 32) |
+    (offsetSymbol << 48) |
+    (lengthSlot << 56);
+
 /// `finish_sequence()`.
 @pragma('vm:prefer-inline')
 void _finishSequence(GreedyEncoderImpl impl, int seq, int litrunlen) {
-  impl.seqLitrunlenAndLength[seq] = litrunlen;
+  impl.sequences[seq] = litrunlen;
 }
 
 // Block splitting algorithm. The problem is to decide when it is worthwhile to
@@ -1585,10 +1597,7 @@ bool _greedyParse(
   final newObservations = splitStats.newObservations;
   final litlenFreqs = impl.freqs.litlen;
   final offsetFreqs = impl.freqs.offset;
-  final seqLitrunlenAndLength = impl.seqLitrunlenAndLength;
-  final seqOffset = impl.seqOffset;
-  final seqLengthSlot = impl.seqLengthSlot;
-  final seqOffsetSymbol = impl.seqOffsetSymbol;
+  final sequences = impl.sequences;
   final maxSearchDepth = impl.maxSearchDepth;
 
   var inNext = st.inNext;
@@ -1628,10 +1637,8 @@ bool _greedyParse(
       litlenFreqs[257 + lengthSlot]++;
       offsetFreqs[offsetSlot]++;
 
-      seqLitrunlenAndLength[nextSeq] = (length << 23) | litrunlen;
-      seqOffset[nextSeq] = offset;
-      seqLengthSlot[nextSeq] = lengthSlot;
-      seqOffsetSymbol[nextSeq] = offsetSlot;
+      sequences[nextSeq] = _makeSequence(
+          (length << 23) | litrunlen, offset, offsetSlot, lengthSlot);
 
       litrunlen = 0;
       nextSeq++;
@@ -1746,10 +1753,7 @@ bool _lazyParse(
   final newObservations = splitStats.newObservations;
   final litlenFreqs = impl.freqs.litlen;
   final offsetFreqs = impl.freqs.offset;
-  final seqLitrunlenAndLength = impl.seqLitrunlenAndLength;
-  final seqOffset = impl.seqOffset;
-  final seqLengthSlot = impl.seqLengthSlot;
-  final seqOffsetSymbol = impl.seqOffsetSymbol;
+  final sequences = impl.sequences;
   final maxSearchDepth = impl.maxSearchDepth;
 
   var inNext = st.inNext;
@@ -1803,10 +1807,8 @@ bool _lazyParse(
           final offsetSlot = deflateGetOffsetSlot(curOffset);
           litlenFreqs[257 + lengthSlot]++;
           offsetFreqs[offsetSlot]++;
-          seqLitrunlenAndLength[nextSeq] = (curLen << 23) | litrunlen;
-          seqOffset[nextSeq] = curOffset;
-          seqLengthSlot[nextSeq] = lengthSlot;
-          seqOffsetSymbol[nextSeq] = offsetSlot;
+          sequences[nextSeq] = _makeSequence(
+              (curLen << 23) | litrunlen, curOffset, offsetSlot, lengthSlot);
           litrunlen = 0;
           nextSeq++;
 
@@ -1846,10 +1848,8 @@ bool _lazyParse(
         final offsetSlot = deflateGetOffsetSlot(curOffset);
         litlenFreqs[257 + lengthSlot]++;
         offsetFreqs[offsetSlot]++;
-        seqLitrunlenAndLength[nextSeq] = (curLen << 23) | litrunlen;
-        seqOffset[nextSeq] = curOffset;
-        seqLengthSlot[nextSeq] = lengthSlot;
-        seqOffsetSymbol[nextSeq] = offsetSlot;
+        sequences[nextSeq] = _makeSequence(
+            (curLen << 23) | litrunlen, curOffset, offsetSlot, lengthSlot);
         litrunlen = 0;
         nextSeq++;
 
