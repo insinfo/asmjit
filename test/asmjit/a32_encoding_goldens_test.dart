@@ -61,7 +61,7 @@ void main() {
     expect(missing, isEmpty);
     // The forms whose every case LLVM rejects (pseudo instructions LLVM
     // does not implement, documented in the unsupported file).
-    expect(kA32Forms.length - goldens.length, lessThanOrEqualTo(15));
+    expect(kA32Forms.length - goldens.length, lessThanOrEqualTo(13));
   });
 
   group('A32 encodings match LLVM', () {

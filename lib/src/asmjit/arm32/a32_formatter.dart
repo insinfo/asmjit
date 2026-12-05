@@ -211,11 +211,11 @@ abstract final class A32Formatter {
       switch (style) {
         case A32DtStyle.kNone:
           break;
-        case A32DtStyle.kInt:
-          sb.write('.${_intName(dt)}');
         case _ when name == 'vcls':
           // VCLS counts sign bits: LLVM only accepts the signed types.
           sb.write('.s${dt.size * 8}');
+        case A32DtStyle.kInt:
+          sb.write('.${_intName(dt)}');
         case A32DtStyle.kSize:
           sb.write('.${dt.size * 8}');
         default:
