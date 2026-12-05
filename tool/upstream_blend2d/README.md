@@ -78,3 +78,18 @@ listings of x86 profiles come from the x86_64 build (Rosetta on Apple
 Silicon; nothing is executed, so AVX2/AVX-512 profiles work on any host),
 `a64` from the arm64 build. `dart run tool/jit_listing_one.dart <profile>
 <signature>` prints one listing of the port.
+
+## blend2d-testing (`context_tester_dump.cpp`)
+
+The Dart ports of upstream's testing programs (`blend2d-testing/`) live in
+`test/blend2d/testing/` (testers, runnable with `dart run`),
+`example/blend2d/` (samples) and `benchmark/blend2d/` (bl_bench).
+`context_tester_dump.cpp` compiles upstream's own `ContextTester` /
+`BaseTestApp` (`bl_test_context_utilities.h`, `bl_test_context_baseapp.cpp`)
+and records, for a few tester configurations, the hash of every run's image
+(`simple`: reference pipelines; `jit`: reference and JIT pipelines of the
+build) plus the libm calls of each configuration (macOS interposition;
+`cbrt()` results equal to the port's msun `cbrt()` are omitted). Generate
+`test/data/blend2d_context_tester.txt` with the arm64 build (the JIT hashes
+are compared on AArch64 hosts only). The Dart tests read the configurations'
+arguments from the data file.
