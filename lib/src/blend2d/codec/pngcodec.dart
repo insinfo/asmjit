@@ -174,7 +174,11 @@ final class BLPngDecoderImpl extends BLImageDecoderImpl {
   int colorKeyA = 0;
 
   /// Palette entries (`BLRgba32`). Upstream doesn't initialize them before
-  /// a 'PLTE' chunk is read (the port starts with zeros).
+  /// a 'PLTE' chunk is read (the port starts with zeros): an indexed PNG
+  /// without 'PLTE' decodes to whatever the decoder's memory held before
+  /// (upstream gives transparent black in a fresh process but other colors
+  /// after decoding other palette images - test/blend2d/
+  /// codec_corpus_test.dart, `ub_png_pal_missing`).
   final Uint32List paletteData = Uint32List(256);
 
   /// Palette size.
@@ -486,6 +490,18 @@ int _combineByte4bpp(int b0, int b1) => ((b0 & 0xF0) + (b1 & 0x0F)) & 0xFF;
 /// fetching data from all possible scanlines as necessary - this is a bit
 /// different when compared with `deinterlace_bytes()`.
 ///
+/// Deviation: three tails (the last 1-15 pixels of a row) of upstream's
+/// 2-bit and 4-bit variants are wrong - 2-bit rows 4 mod 8 drop the pass 3
+/// pixels (`a = d3 << 8` instead of `a += d3 << 8`), 2-bit rows 2 mod 4 use
+/// the shifts of rows 0 mod 8, and 4-bit rows 4 mod 8 read one pass 6 byte
+/// too many when 5 pixels remain. Proven with
+/// test/blend2d/codec_corpus_test.dart: upstream decodes e.g. 5x7, 9x5,
+/// 13x11, 40x10 and 70x9 2-bit and 5x7 and 13x11 4-bit Adam7 images (gray
+/// and palette) differently from the same images non-interlaced, while
+/// ImageMagick decodes both like upstream's non-interlaced decoder; upstream
+/// patched as here decodes all of them identically. The port has the fixed
+/// tails.
+///
 /// [data] holds the decoded passes (at the offsets given by [steps]) and,
 /// at [tmpLine], the temporary buffer (which may be inside [data], see
 /// the caller); [tmp] is the storage of the temporary buffer.
@@ -773,7 +789,9 @@ void _deinterlaceBits(
             a = data[d2++];
             b = 0;
 
-            if (x >= 3) a = data[d3++] << 8;
+            // Upstream assigns (`a = d3 << 8`), dropping the pass 3 pixels
+            // of the tail (upstream bug, see `_deinterlaceBits`).
+            if (x >= 3) a += data[d3++] << 8;
             if (x >= 2) b = data[d5++];
             if (x >= 10) b += data[d5++] << 8;
 
@@ -818,10 +836,13 @@ void _deinterlaceBits(
 
             if (x >= 2) b = data[d5++];
 
-            tmp[tmpData + 0] = _combineByte2bpp(a, b >> 10, b >> 4, b >> 12);
+            // Upstream uses the shifts of `case 0` here; the tail must
+            // combine like the loop above (upstream bug, see
+            // `_deinterlaceBits`).
+            tmp[tmpData + 0] = _combineByte2bpp(a, b >> 2, a >> 2, b >> 4);
             if (x <= 4) break;
 
-            tmp[tmpData + 1] = _combineByte2bpp(a >> 8, b >> 6, b >> 2, b >> 8);
+            tmp[tmpData + 1] = _combineByte2bpp(a << 4, b << 2, a << 2, b);
           }
       }
     }
@@ -923,7 +944,10 @@ void _deinterlaceBits(
             tmp[tmpData + 1] = _combineByte4bpp(a >> 8, b);
             if (x <= 4) break;
 
-            b = data[d5++];
+            // Upstream fetches this byte even when `x == 5` (pixel 5 is past
+            // the row), which shifts the pass 6 data of all following rows
+            // (upstream bug, see `_deinterlaceBits`).
+            b = x >= 6 ? data[d5++] : 0;
             tmp[tmpData + 2] = _combineByte4bpp(a << 4, b >> 4);
             if (x <= 6) break;
 
@@ -1878,6 +1902,21 @@ BLResult _decoderReadPixelData(
 
     switch (prevCtrl.disposeOp) {
       case kAPNGDisposeOpBackground:
+        _zeroPixels(dst, dstPixels + prevCtrl.y * dstStride + prevCtrl.x * bpp,
+            dstStride, prevAreaWidthInBytes, prevCtrl.h);
+
+      // Deviation: upstream saves the pixels for `kAPNGDisposeOpPrevious`
+      // only when decoding frames other than the first one, so when the
+      // first frame uses it, the next frame restores from
+      // `previous_pixel_buffer` that was never written - and that
+      // `ScopedBuffer` is never constructed either (`BLPngDecoderImpl::ctor()`
+      // doesn't call its constructor), so it's an uninitialized pointer.
+      // Proven with test/blend2d/codec_corpus_test.dart
+      // (`ub_apng_first_dispose_previous`): upstream's second frame differs
+      // between runs. The APNG specification says to treat
+      // APNG_DISPOSE_OP_PREVIOUS of the first frame as
+      // APNG_DISPOSE_OP_BACKGROUND, which the port does.
+      case kAPNGDisposeOpPrevious when decoderImpl.frameIndex == 1:
         _zeroPixels(dst, dstPixels + prevCtrl.y * dstStride + prevCtrl.x * bpp,
             dstStride, prevAreaWidthInBytes, prevCtrl.h);
 

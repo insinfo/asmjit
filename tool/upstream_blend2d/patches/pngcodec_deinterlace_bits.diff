@@ -1,0 +1,33 @@
+--- a/blend2d/codec/pngcodec.cpp
++++ b/blend2d/codec/pngcodec.cpp
+@@ -460,7 +460,7 @@
+           a = uint32_t(*d2++);
+           b = 0;
+ 
+-          if (x >=  3) a  = (uint32_t(*d3++) << 8);
++          if (x >=  3) a += (uint32_t(*d3++) << 8);
+           if (x >=  2) b  = (uint32_t(*d5++)     );
+           if (x >= 10) b += (uint32_t(*d5++) << 8);
+ 
+@@ -506,10 +506,10 @@
+           if (x >= 2)
+             b = uint32_t(*d5++);
+ 
+-          tmp_data[0] = combineByte2bpp(a     , b >> 10, b >> 4, b >> 12);
++          tmp_data[0] = combineByte2bpp(a     , b >> 2, a >> 2, b >> 4);
+           if (x <=  4) break;
+ 
+-          tmp_data[1] = combineByte2bpp(a >> 8, b >>  6, b >> 2, b >>  8);
++          tmp_data[1] = combineByte2bpp(a << 4, b << 2, a << 2, b     );
+           break;
+         }
+       }
+@@ -616,7 +616,7 @@
+           tmp_data[1] = combineByte4bpp(a >> 8, b);
+           if (x <= 4) break;
+ 
+-          b = uint32_t(*d5++);
++          b = x >= 6 ? uint32_t(*d5++) : 0u;
+           tmp_data[2] = combineByte4bpp(a << 4, b >> 4);
+           if (x <= 6) break;
+ 

@@ -42,3 +42,14 @@ Conventions for dumps:
   same way in the Dart test) and keep files small (a few hundred KB at
   most).
 - One `=== <case>` header line per group helps to locate differences.
+
+## Inputs generated in Dart and patched upstream builds
+
+- `codec_corpus_dump` decodes the hand-crafted PNG/BMP corpus of
+  `test/blend2d/codec_corpus.dart`; it runs `dart tool/gen_codec_corpus.dart`
+  (from the repository root) and reads the files from its stdout.
+- `patches/*.diff` are fixes of upstream bugs proven by a dump (see the
+  comment of the dump and of the Dart code that deviates). Build a patched
+  copy of `blend2d-master` (outside the repository) with
+  `patch -p1 < <diff>` and pass it as the third argument of `build.sh` to
+  regenerate the "patched" data files.
