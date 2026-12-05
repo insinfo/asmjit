@@ -294,6 +294,14 @@ bool upsample2x1(Uint8List dst, int dstIndex, Uint8List src, int src0, int src1,
 }
 
 /// `upsample_2x2()` - upsample row in vertical and horizontal direction.
+///
+/// With `t[i] = 3 * src0[i] + src1[i]`, `t[-1] = t[0]` and `t[w] = t[w - 1]`
+/// the outputs are `dst[2i] = (3 * t[i] + t[i - 1] + 8) >> 4` and
+/// `dst[2i + 1] = (3 * t[i] + t[i + 1] + 8) >> 4` (the first and the last
+/// one, `(t + 2) >> 2` upstream, are the same values). When [dst] at
+/// [dstIndex] is aligned to 8 bytes in its buffer, 8 outputs are stored at
+/// once through a [Uint64List] view (`ByteData` setters are dispatched calls
+/// in AOT code).
 bool upsample2x2(Uint8List dst, int dstIndex, Uint8List src, int src0, int src1,
     int w, int hs) {
   if (w == 1) {
@@ -303,18 +311,45 @@ bool upsample2x2(Uint8List dst, int dstIndex, Uint8List src, int src0, int src1,
     return true;
   }
 
-  int t0;
-  int t1 = 3 * src[src0] + src[src1];
+  int i = 0;
+  int tPrev = 3 * src[src0] + src[src1]; // t[i - 1]
+  int tCur = tPrev; // t[i]
 
-  dst[dstIndex + 0] = (t1 + 2) >> 2;
-  for (int i = 1; i < w; i++) {
-    t0 = t1;
-    t1 = 3 * src[src0 + i] + src[src1 + i];
-
-    dst[dstIndex + i * 2 - 1] = (3 * t0 + t1 + 8) >> 4;
-    dst[dstIndex + i * 2] = (3 * t1 + t0 + 8) >> 4;
+  final int base = dst.offsetInBytes + dstIndex;
+  final int groupCount = (w - 1) >> 2;
+  if ((base & 7) == 0 && groupCount != 0) {
+    final Uint64List words = dst.buffer.asUint64List(base, groupCount);
+    for (int m = 0; m < groupCount; m++, i += 4) {
+      final int t1 = 3 * src[src0 + i + 1] + src[src1 + i + 1];
+      final int t2 = 3 * src[src0 + i + 2] + src[src1 + i + 2];
+      final int t3 = 3 * src[src0 + i + 3] + src[src1 + i + 3];
+      final int t4 = 3 * src[src0 + i + 4] + src[src1 + i + 4];
+      final int c0 = 3 * tCur + 8;
+      final int c1 = 3 * t1 + 8;
+      final int c2 = 3 * t2 + 8;
+      final int c3 = 3 * t3 + 8;
+      words[m] = ((c0 + tPrev) >> 4) |
+          (((c0 + t1) >> 4) << 8) |
+          (((c1 + tCur) >> 4) << 16) |
+          (((c1 + t2) >> 4) << 24) |
+          (((c2 + t1) >> 4) << 32) |
+          (((c2 + t3) >> 4) << 40) |
+          (((c3 + t2) >> 4) << 48) |
+          (((c3 + t4) >> 4) << 56);
+      tPrev = t3;
+      tCur = t4;
+    }
   }
-  dst[dstIndex + w * 2 - 1] = (t1 + 2) >> 2;
+
+  for (; i < w; i++) {
+    final int tNext =
+        i + 1 < w ? 3 * src[src0 + i + 1] + src[src1 + i + 1] : tCur;
+    final int c = 3 * tCur + 8;
+    dst[dstIndex + i * 2] = (c + tPrev) >> 4;
+    dst[dstIndex + i * 2 + 1] = (c + tNext) >> 4;
+    tPrev = tCur;
+    tCur = tNext;
+  }
   return true;
 }
 

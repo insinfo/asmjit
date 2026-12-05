@@ -259,6 +259,31 @@ int _ycbcrRef(int y, int cb, int cr) {
       _clampRef(b >> 12);
 }
 
+/// `upsample_2x2()` of jpegops.cpp.
+bool _upsample2x2Ref(Uint8List dst, int dstIndex, Uint8List src, int src0,
+    int src1, int w, int hs) {
+  if (w == 1) {
+    final int v = (3 * src[src0] + src[src1] + 2) >> 2;
+    dst[dstIndex + 0] = v;
+    dst[dstIndex + 1] = v;
+    return true;
+  }
+
+  int t0;
+  int t1 = 3 * src[src0] + src[src1];
+
+  dst[dstIndex + 0] = (t1 + 2) >> 2;
+  for (int i = 1; i < w; i++) {
+    t0 = t1;
+    t1 = 3 * src[src0 + i] + src[src1 + i];
+
+    dst[dstIndex + i * 2 - 1] = (3 * t0 + t1 + 8) >> 4;
+    dst[dstIndex + i * 2] = (3 * t1 + t0 + 8) >> 4;
+  }
+  dst[dstIndex + w * 2 - 1] = (t1 + 2) >> 2;
+  return true;
+}
+
 /// 64-bit LCG (deterministic).
 final class _Rng {
   int s;
@@ -407,6 +432,28 @@ void main() {
           if (dst[3 + i] != _ycbcrRef(i, b, r)) {
             fail('y=$i cb=$b cr=$r: ${dst[3 + i]} != ${_ycbcrRef(i, b, r)}');
           }
+        }
+      }
+    }
+  });
+  test('JPEG upsample2x2 == reference', () {
+    final _Rng rng = _Rng(7);
+    for (int w = 1; w <= 70; w++) {
+      for (int offset = 0; offset < 10; offset++) {
+        final Uint8List src = Uint8List(2 * w + 3);
+        for (int i = 0; i < src.length; i++) {
+          src[i] = rng.next32() & 0xFF;
+        }
+        // A view at a byte offset of its buffer, as an unaligned case.
+        final Uint8List refBuf = Uint8List(2 * w + 24);
+        final Uint8List optBuf = Uint8List(2 * w + 24);
+        final Uint8List ref = Uint8List.sublistView(refBuf, offset & 1);
+        final Uint8List opt = Uint8List.sublistView(optBuf, offset & 1);
+        final int dstIndex = offset >> 1 << 2;
+        _upsample2x2Ref(ref, dstIndex, src, 1, w + 2, w, 2);
+        ops.upsample2x2(opt, dstIndex, src, 1, w + 2, w, 2);
+        if (!_equal(refBuf, optBuf)) {
+          fail('w=$w offset=$offset: $optBuf != $refBuf');
         }
       }
     }
