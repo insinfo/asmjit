@@ -6,7 +6,11 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 import 'package:asmjit/asmjit.dart' show Environment;
+import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart' show FillData;
+import 'package:asmjit/src/blend2d/raster/native/nativefill.dart';
 import 'package:asmjit/src/blend2d/raster/native/rasteremitter.dart';
+import 'package:asmjit/src/blend2d/raster/workdata.dart';
+import 'package:asmjit/src/blend2d/support/nativememory.dart';
 import 'package:asmjit/src/blend2d/raster/native/rasterkernels.dart';
 import 'package:ffi/ffi.dart' as ffi;
 
@@ -178,5 +182,74 @@ String runNativeLinesCase(NativeRasterKernels k, String input) {
     ras.free();
     ffi.calloc.free(bits);
     ffi.calloc.free(cells);
+  }
+}
+
+typedef _FillCallbackN = Void Function(
+    Pointer<Void>, Pointer<Void>, Pointer<Void>);
+
+/// Reverses the bit words `[from, to)` of [words] in place.
+void reverseBitWordsInPlace(Uint64List words, int from, int to) {
+  for (int i = from; i < to; i++) {
+    final int w = words[i];
+    if (w != 0) words[i] = reverseBits64(w);
+  }
+}
+
+/// A [FillAnalyticImpl] running the generated `fill_analytic()` of
+/// lib/src/blend2d/raster/native/ (the per-band `fill_func` is a Dart
+/// callback that sees the cells and bits in LSB order, like the Dart
+/// rasterizer produces them).
+void nativeFillAnalytic(
+    WorkData wd, int fillRule, void Function(FillData fd) fillFunc) {
+  final NativeAnalyticFill nf = NativeAnalyticFill.instance!;
+  final int w = wd.dstSize.w;
+  final int requiredWidth = (w + 1 + 4 + 3) & ~3;
+  final int bitStride = ((requiredWidth ~/ 4 + 63) >> 6) * 8;
+  final int cellStride = requiredWidth * 4;
+  final int bh = wd.bandHeight;
+  final int bandWords = bh * (bitStride >> 3);
+  final Uint64List bits = wd.zeroBits;
+  final Uint32List cells = wd.zeroCells;
+
+  final FillData fd = FillData()
+    ..initAnalytic(255, fillRule, bits, 0, bitStride, cells, 0, cellStride);
+  final Pointer<Uint8> nativeFill = ffi.calloc<Uint8>(64);
+  final ByteData nfd = ByteData.sublistView(nativeFill.asTypedList(64));
+
+  void callback(Pointer<Void> ctx, Pointer<Void> fill, Pointer<Void> fetch) {
+    fd.box.x0 = nfd.getInt32(0, Endian.host);
+    fd.box.y0 = nfd.getInt32(4, Endian.host);
+    fd.box.x1 = nfd.getInt32(8, Endian.host);
+    fd.box.y1 = nfd.getInt32(12, Endian.host);
+    if (nativeBitsMsb) reverseBitWordsInPlace(bits, 0, bandWords);
+    fillFunc(fd);
+    if (nativeBitsMsb) reverseBitWordsInPlace(bits, 0, bandWords);
+  }
+
+  final NativeCallable<_FillCallbackN> cb =
+      NativeCallable<_FillCallbackN>.isolateLocal(callback);
+  try {
+    if (nativeBitsMsb) reverseBitWordsInPlace(bits, 0, bits.length);
+    final int r = nf.run(
+        zone: wd.workZone,
+        storage: wd.edgeStorage,
+        fillFunc: cb.nativeFunction.address,
+        ctxData: 0,
+        fillData: nativeFill.address,
+        fetchData: 0,
+        bits: NativeMemory.addressOf(bits),
+        bitStride: bitStride,
+        cells: NativeMemory.addressOf(cells),
+        cellStride: cellStride,
+        dstWidth: w,
+        callsDart: true);
+    if (nativeBitsMsb) reverseBitWordsInPlace(bits, 0, bits.length);
+    if (r != 0) throw StateError('native fill_analytic failed: $r');
+    wd.workZone.clear();
+    wd.releaseActiveEdges();
+  } finally {
+    cb.close();
+    ffi.calloc.free(nativeFill);
   }
 }

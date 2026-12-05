@@ -194,6 +194,32 @@ class NativeGpGen {
 
   /// `[mem] += v` (32-bit).
   void addMem32(BaseMem mem, BaseReg v32) => uc.memAddU32(mem, v32.r32);
+
+  /// Calls the native function at [fn] (a 64-bit register) with pointer
+  /// arguments (C calling convention of the host), returning nothing.
+  void callPtrArgs(BaseReg fn, List<BaseReg> args, {BaseReg? ret32}) {
+    final FuncSignature sig = FuncSignature.build(
+        <TypeId>[for (int i = 0; i < args.length; i++) TypeId.uintPtr],
+        ret32 != null ? TypeId.uint32 : TypeId.void_,
+        CallConvId.cdecl);
+    final InvokeNode node = isX86
+        ? (uc.cc as X86Compiler).invoke(fn, sig)
+        : (uc.cc as A64Compiler).invoke(fn, sig);
+    for (int i = 0; i < args.length; i++) {
+      node.setArg(i, args[i]);
+    }
+    if (ret32 != null) node.setRet(0, ret32);
+  }
+
+  /// Converts a word index (32-bit, 0 = `nullptr`) of the edge memory
+  /// into an address in [dst] (`base + 4 * index`, 0 for 0).
+  void edgeAddress(BaseReg dst, BaseReg index32, BaseReg base) {
+    final Label lNull = newLabel();
+    mov(dst, const Imm(0));
+    jIf(lNull, UniCondition.cmp_eq(index32, const Imm(0)));
+    uc.addExt(dst, base, zext(index32), 4);
+    bind(lNull);
+  }
 }
 
 /// Emits the members of `AnalyticRasterizer` as inline code operating on

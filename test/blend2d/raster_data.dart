@@ -111,10 +111,28 @@ Float64List zigzagPoints(int w, int h, int n, int seed) {
   return out;
 }
 
+/// The analytic fill used by [runFillCase]: rasterizes the edge storage of
+/// [wd] with [fillRule] and calls [fillFunc] for each band (default:
+/// `CommandProcSync::fill_analytic()` of the port).
+typedef FillAnalyticImpl = void Function(
+    WorkData wd, int fillRule, void Function(FillData fd) fillFunc);
+
+void _dartFillAnalytic(
+    WorkData wd, int fillRule, void Function(FillData fd) fillFunc) {
+  fillAnalytic(
+      wd,
+      DispatchData()
+        ..init((ContextData ctx, FillData fd, FetchData fetch) => fillFunc(fd)),
+      255,
+      wd.edgeStorage,
+      fillRule,
+      FetchData());
+}
+
 /// Runs a `fill` case (the part of the line before ` = `) and returns the
 /// results formatted like raster_dump.cpp (the part after ` = `, without
 /// the libm calls).
-String runFillCase(String input) {
+String runFillCase(String input, {FillAnalyticImpl? fillImpl}) {
   final t = Tokens(input);
   t.expect('F');
   t.n(); // id
@@ -267,15 +285,7 @@ String runFillCase(String input) {
       put('F-');
     } else {
       calls.clear();
-      fillAnalytic(
-          wd,
-          DispatchData()
-            ..init((ContextData ctx, FillData fd, FetchData fetch) =>
-                fillFunc(fd)),
-          255,
-          es,
-          rule,
-          FetchData());
+      (fillImpl ?? _dartFillAnalytic)(wd, rule, fillFunc);
       put('F');
       put(calls.length);
       for (final c in calls) {

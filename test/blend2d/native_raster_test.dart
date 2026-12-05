@@ -34,6 +34,24 @@ void main() {
             '${failures.take(10).join('\n')}');
   }, skip: skip);
 
+  test('fill: native fill_analytic cells/bits per band and masks', () {
+    final List<String> lines = readData('blend2d_raster_fill.txt');
+    expect(lines.length, greaterThan(500));
+    final List<String> failures = <String>[];
+    for (final String line in lines) {
+      final (String input, String expected) = splitCase(line);
+      final String got = withLibm(LibmReplay.ofLine(line),
+          () => runFillCase(input, fillImpl: nativeFillAnalytic));
+      if (got != expected) {
+        failures.add('${input.split(' ').take(2).join(' ')}: '
+            '${describeDiff(got, expected)}');
+      }
+    }
+    expect(failures, isEmpty,
+        reason: '${failures.length} cases differ:\n'
+            '${failures.take(10).join('\n')}');
+  }, skip: skip);
+
   test('advanceToY: native state equals the Dart port', () {
     final NativeRasterKernels k = NativeRasterKernels.instance!;
     final List<String> lines = readData('blend2d_raster_lines.txt');
