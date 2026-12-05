@@ -1,0 +1,770 @@
+// The native band phase driven from Dart (doc/design_multithread.md, mode B
+// variant B1 - edges are built by the producer, the bands are processed by
+// generated code on the calling thread and on native worker threads).
+//
+// [NativeBandBatch] records the render commands of the synchronous
+// context (box fills, masked box fills and analytic fills of JIT pipelines)
+// in the native layouts of nativebatchlayout.dart instead of executing
+// them; [NativeBandRenderer.flush] processes the batch: band `b` is
+// rendered by worker `b mod (n + 1)` with the generated `process_bands()`
+// (bandprocemitter.dart), worker 0 being the calling thread and workers
+// 1..n native threads (threading/nativethread.dart).
+//
+// This is the port's bridge until the asynchronous context (phase 1) records
+// its batches in native memory: it keeps the order of the commands (a
+// command that can't run natively flushes the batch first and runs in
+// Dart) and the output of the synchronous context, except where upstream's
+// asynchronous context differs from its synchronous one (box fills split
+// per band, `FillBoxMaskA` choosing the opposite mask command type for
+// alpha >= 255 as upstream's `CommandProcAsync`, see the design document).
+// Limits of the bridge (documented deviations): styles, masks and pattern
+// images are not retained by the batch, so they must not be modified
+// before [NativeBandRenderer.flush]; a pattern whose source is the
+// destination sees the pixels at flush time.
+
+import 'dart:ffi';
+import 'dart:typed_data';
+
+import 'package:asmjit/asmjit.dart';
+import 'package:ffi/ffi.dart' as ffi;
+
+import '../../core/geometry.dart';
+import '../../core/image.dart';
+import '../../core/result.dart';
+import '../../pipeline/jit/jit.dart' show JitPipelineCall, PipeLayout;
+import '../../pipeline/pipedefs.dart';
+import '../../support/nativememory.dart';
+import '../../threading/atomic.dart';
+import '../../threading/futex.dart';
+import '../../threading/nativethread.dart';
+import '../../threading/thread.dart';
+import '../../threading/threadpool.dart';
+import '../edgestorage.dart';
+import '../rastercontext.dart' show BLRasterContextImpl;
+import '../rendercommand.dart' show RenderCommandFillBoxMaskA;
+import '../workdata.dart';
+import 'bandprocemitter.dart';
+import 'nativebatchlayout.dart';
+import 'nativecodegen.dart';
+import 'rasteremitter.dart';
+
+typedef _ProcN = Uint32 Function(Pointer<Void>);
+typedef _ProcD = int Function(Pointer<Void>);
+
+/// A chunked native arena: allocations never move, [reset] keeps the
+/// first chunk.
+final class NativeArena {
+  NativeArena([this.chunkSize = 256 * 1024]);
+
+  final int chunkSize;
+  final List<Pointer<Uint8>> _chunks = <Pointer<Uint8>>[];
+  final List<int> _sizes = <int>[];
+  int _chunk = -1;
+  int _ptr = 0;
+  int _end = 0;
+
+  /// Allocates [size] zeroed bytes aligned to [alignment] (a power of 2).
+  int alloc(int size, [int alignment = 16]) {
+    int p = (_ptr + alignment - 1) & ~(alignment - 1);
+    if (_chunk < 0 || p + size > _end) {
+      _next(size + alignment);
+      p = (_ptr + alignment - 1) & ~(alignment - 1);
+    }
+    _ptr = p + size;
+    Pointer<Uint8>.fromAddress(p).asTypedList(size).fillRange(0, size, 0);
+    return p;
+  }
+
+  void _next(int minSize) {
+    // Reuse the next chunk if it is large enough.
+    while (++_chunk < _chunks.length) {
+      if (_sizes[_chunk] >= minSize) {
+        _ptr = _chunks[_chunk].address;
+        _end = _ptr + _sizes[_chunk];
+        return;
+      }
+    }
+    final int size = minSize > chunkSize ? minSize : chunkSize;
+    final Pointer<Uint8> p = ffi.calloc<Uint8>(size);
+    _chunks.add(p);
+    _sizes.add(size);
+    _chunk = _chunks.length - 1;
+    _ptr = p.address;
+    _end = _ptr + size;
+  }
+
+  /// Invalidates all allocations.
+  void reset() {
+    _chunk = -1;
+    _ptr = 0;
+    _end = 0;
+  }
+
+  void dispose() {
+    for (final Pointer<Uint8> p in _chunks) {
+      ffi.calloc.free(p);
+    }
+    _chunks.clear();
+    _sizes.clear();
+    reset();
+  }
+}
+
+/// The generated band-phase functions of the host (one per process and
+/// isolate; the code is never released, native threads may run it).
+final class NativeBandCode {
+  NativeBandCode._(NativeCodeGen gen) {
+    final JitFunction proc = gen.compile(
+        NativeCodeGen.sig(<TypeId>[TypeId.uintPtr], TypeId.uint32),
+        emitProcessBands);
+    processBandsAddress = proc.address;
+    final Pointer<NativeFunction<_ProcN>> p =
+        proc.pointer.cast<NativeFunction<_ProcN>>();
+    processBandsLeaf = p.asFunction<_ProcD>(isLeaf: true);
+    processBands = p.asFunction<_ProcD>();
+    workerEntryAddress = gen
+        .compile(NativeCodeGen.sig(<TypeId>[TypeId.uintPtr, TypeId.uintPtr]),
+            (UniCompiler uc, FuncNode f) {
+      _emitBandWorkerEntry(uc, processBandsAddress);
+    }).address;
+  }
+
+  static NativeBandCode? _instance;
+
+  /// The code (null on hosts without [NativeBandSupport] or without the
+  /// native thread primitives).
+  static NativeBandCode? get instance {
+    if (!NativeBandSupport.isAvailable) return null;
+    return _instance ??= NativeBandCode._(NativeCodeGen(JitRuntime()));
+  }
+
+  /// `uint32_t process_bands(NativeWorkData*)`.
+  late final int processBandsAddress;
+  late final _ProcD processBands;
+  late final _ProcD processBandsLeaf;
+
+  /// `void entry(BLThread*, NativeWorkData*)` (`worker_thread_entry()`):
+  /// runs `process_bands()` and `WorkerSynchronization::thread_done()`.
+  late final int workerEntryAddress;
+}
+
+/// `WorkerSynchronization` subset of the band phase (native, 2 cache
+/// lines): `threads_running_count` and `futex_bands_finished`.
+abstract final class NativeBandSyncLayout {
+  static const int kThreadsRunningCount = 0;
+  static const int kFutexBandsFinished = 64;
+  static const int kSize = 128;
+}
+
+/// `NativeWorkData` field holding the address of the synchronization block.
+const int kNativeWorkDataSync = 600;
+
+/// Emits `worker_thread_entry(thread, work_data)`.
+void _emitBandWorkerEntry(UniCompiler uc, int processBands) {
+  final NativeGpGen g = NativeGpGen(uc);
+  final BaseReg thread = g.g64('thread');
+  final BaseReg wd = g.g64('wd');
+  uc.setArg(0, thread);
+  uc.setArg(1, wd);
+  final NativeThreadCode code = NativeThreadCode.instance!;
+
+  final BaseReg fn = g.g64('fn');
+  final BaseReg ret = g.g32('ret');
+  g.mov(fn, Imm(processBands));
+  g.callPtrArgs(fn, <BaseReg>[wd], ret32: ret);
+
+  // WorkerSynchronization::thread_done().
+  final BaseReg sync = g.g64('sync');
+  final BaseReg addr = g.g64('addr');
+  final BaseReg v = g.g64('v');
+  final BaseReg prev = g.g32('prev');
+  g.load64(sync, wd, kNativeWorkDataSync);
+  g.add(addr, sync, const Imm(NativeBandSyncLayout.kThreadsRunningCount));
+  g.mov(v, const Imm(0xFFFFFFFF));
+  g.mov(fn, Imm(code.atomicAdd32));
+  g.callPtrArgs(fn, <BaseReg>[addr, v], ret32: prev);
+  final Label lDone = g.newLabel();
+  g.jIf(lDone, UniCondition.cmp_ne(prev, const Imm(1)));
+  g.add(addr, sync, const Imm(NativeBandSyncLayout.kFutexBandsFinished));
+  g.mov(v, const Imm(1));
+  g.mov(fn, Imm(code.atomicAdd32));
+  g.callPtrArgs(fn, <BaseReg>[addr, v], ret32: prev);
+  g.mov(fn, Imm(code.futexWakeOne));
+  g.callPtrArgs(fn, <BaseReg>[addr]);
+  g.bind(lDone);
+  uc.ret();
+}
+
+/// A batch of commands in native memory (see the file comment).
+final class NativeBandBatch {
+  NativeBandBatch(
+      {required this.bandHeight,
+      required this.bandCount,
+      required this.quantizationShiftAA,
+      required this.dstWidth});
+
+  final int bandHeight;
+  final int bandCount;
+  final int quantizationShiftAA;
+  final int dstWidth;
+
+  int get quantizationShiftFp => quantizationShiftAA + 8;
+
+  final NativeArena arena = NativeArena();
+
+  /// The edge memory (word-addressed, word 0 is `nullptr`).
+  Int32List _edges = Int32List(0);
+  int _edgesAddress = 0;
+  int _edgeWords = 4;
+  Pointer<Uint8> _edgesRaw = nullptr;
+
+  int _firstQueue = 0;
+  int _queue = 0;
+  int _queueSize = 0;
+
+  /// Number of recorded commands.
+  int commandCount = 0;
+
+  /// Number of analytic commands (`state_slot_count`).
+  int stateSlotCount = 0;
+
+  /// Number of edge vectors (bounds the active edges of a worker).
+  int vectorCount = 0;
+
+  final Map<Object, int> _luts = Map<Object, int>.identity();
+
+  int get edgeBase => _edgesAddress;
+
+  /// The first command queue (`_command_list.first()`).
+  int get firstQueue => _firstQueue;
+
+  bool get isEmpty => commandCount == 0;
+
+  /// The next command (zeroed), appending a queue when needed.
+  int _newCommand(int qy0) {
+    if (_queue == 0 || _queueSize == NativeCommandQueueLayout.kCapacity) {
+      final int q = arena.alloc(NativeCommandQueueLayout.kSize, 64);
+      Pointer<Uint8>.fromAddress(q + NativeCommandQueueLayout.kQuantizedY0)
+          .asTypedList(256)
+          .fillRange(0, 256, 0xFF);
+      if (_queue != 0) {
+        _setU64(_queue + NativeCommandQueueLayout.kSizeField, _queueSize);
+        _setU64(_queue + NativeCommandQueueLayout.kNext, q);
+      } else {
+        _firstQueue = q;
+      }
+      _queue = q;
+      _queueSize = 0;
+    }
+    final int index = _queueSize++;
+    Pointer<Uint8>.fromAddress(
+            _queue + NativeCommandQueueLayout.kQuantizedY0 + index)
+        .value = qy0 & 0xFF;
+    commandCount++;
+    return _queue +
+        NativeCommandQueueLayout.kCommands +
+        index * NativeCommandLayout.kSize;
+  }
+
+  /// Stores the queue size of the last queue (`finalize_batch()`).
+  void finalize() {
+    if (_queue != 0) {
+      _setU64(_queue + NativeCommandQueueLayout.kSizeField, _queueSize);
+    }
+  }
+
+  static void _setU64(int address, int v) =>
+      Pointer<Uint64>.fromAddress(address).value = v;
+  static void _setU32(int address, int v) =>
+      Pointer<Uint32>.fromAddress(address).value = v & 0xFFFFFFFF;
+  static void _setI32(int address, int v) =>
+      Pointer<Int32>.fromAddress(address).value = v;
+
+  /// Initializes the common members of a command.
+  void _initCommand(
+      int cmd, int type, int alpha, DispatchData dd, FetchData fetchData) {
+    _setU32(cmd + NativeCommandLayout.kAlpha, alpha);
+    Pointer<Uint8>.fromAddress(cmd + NativeCommandLayout.kType).value = type;
+    _setU64(cmd + NativeCommandLayout.kFillFunc, dd.nativeFillFunc);
+    final int fetchType = Signature(dd.nativeSignature).fetchType;
+    if (fetchType == FetchType.kSolid) {
+      _setU64(cmd + NativeCommandLayout.kSource, fetchData.solid.prgb64);
+    } else {
+      final PipeLayout layout = PipeLayout.p64;
+      final int fd = arena.alloc(layout.fetchDataSize, 16);
+      JitPipelineCall.writeFetchData(
+          fetchType,
+          fetchData,
+          layout,
+          ByteData.sublistView(
+              Pointer<Uint8>.fromAddress(fd).asTypedList(layout.fetchDataSize)),
+          _alloc);
+      _setU64(cmd + NativeCommandLayout.kSource, fd);
+      Pointer<Uint8>.fromAddress(cmd + NativeCommandLayout.kFlags).value =
+          NativeCommandFlags.kHasStyleFetchData;
+    }
+  }
+
+  int _alloc(int size, bool lut) => arena.alloc(size, 64);
+
+  void _box(int cmd, BLBoxI box) {
+    _setI32(cmd + NativeCommandLayout.kBoxX0, box.x0);
+    _setI32(cmd + NativeCommandLayout.kBoxY0, box.y0);
+    _setI32(cmd + NativeCommandLayout.kBoxX1, box.x1);
+    _setI32(cmd + NativeCommandLayout.kBoxY1, box.y1);
+  }
+
+  /// `fill_clipped_box_a<kAsync>()`.
+  void addFillBoxA(
+      int alpha, BLBoxI boxA, DispatchData dd, FetchData fetchData) {
+    final int cmd = _newCommand(boxA.y0 >> quantizationShiftAA);
+    _initCommand(cmd, NativeCommandType.kFillBoxA, alpha, dd, fetchData);
+    _box(cmd, boxA);
+  }
+
+  /// `fill_clipped_box_u<kAsync>()`.
+  void addFillBoxU(
+      int alpha, BLBoxI boxU, DispatchData dd, FetchData fetchData) {
+    final int cmd = _newCommand(boxU.y0 >> quantizationShiftFp);
+    _initCommand(cmd, NativeCommandType.kFillBoxU, alpha, dd, fetchData);
+    _box(cmd, boxU);
+  }
+
+  /// `fill_clipped_box_masked_a<kAsync>()` ([maskPixels] is the native
+  /// address of row 0 of the mask image).
+  void addFillBoxMaskA(int alpha, RenderCommandFillBoxMaskA payload,
+      int maskPixels, DispatchData dd, FetchData fetchData) {
+    final BLBoxI boxA = payload.boxI;
+    final int cmd = _newCommand(boxA.y0 >> quantizationShiftAA);
+    _initCommand(cmd, NativeCommandType.kFillBoxMaskA, alpha, dd, fetchData);
+    _box(cmd, boxA);
+    final int img = arena.alloc(NativeMaskImageLayout.kSize, 8);
+    final BLImagePrivateImpl maskImpl = payload.maskImageI!;
+    _setU64(img + NativeMaskImageLayout.kPixelData, maskPixels);
+    _setU64(img + NativeMaskImageLayout.kStride, maskImpl.stride);
+    _setU32(img + NativeMaskImageLayout.kDepth, maskImpl.depth);
+    _setU64(cmd + NativeCommandLayout.kMaskImage, img);
+    _setI32(cmd + NativeCommandLayout.kMaskOffsetX, payload.maskOffsetI.x);
+    _setI32(cmd + NativeCommandLayout.kMaskOffsetY, payload.maskOffsetI.y);
+  }
+
+  void _ensureEdgeWords(int words) {
+    if (_edgeWords + words <= _edges.length) return;
+    int n = _edges.isEmpty ? 64 * 1024 : _edges.length * 2;
+    while (n < _edgeWords + words) {
+      n *= 2;
+    }
+    // The edge memory of a batch never moves once a command references it
+    // (word indexes are relative to its base, which the workers read at
+    // flush time), so growing just copies.
+    final Pointer<Uint8> raw = ffi.calloc<Uint8>(n * 4 + 64);
+    final Int32List view =
+        Pointer<Int32>.fromAddress((raw.address + 63) & ~63).asTypedList(n);
+    if (_edges.isNotEmpty) view.setRange(0, _edgeWords, _edges);
+    if (_edgesRaw != nullptr) ffi.calloc.free(_edgesRaw);
+    _edgesRaw = raw;
+    _edges = view;
+    _edgesAddress = (raw.address + 63) & ~63;
+  }
+
+  /// `fill_clipped_edges<kAsync>()`: copies the edges of [storage] (in
+  /// [zone]) flattened in band order (`flatten_edge_links()`) and resets
+  /// the storage as the synchronous fill does.
+  void addFillAnalytic(int alpha, EdgeStorage storage, EdgeArena zone,
+      int fillRule, DispatchData dd, FetchData fetchData) {
+    final BLBoxI bbox = storage.boundingBox;
+    final int cmd = _newCommand(bbox.y0 >> quantizationShiftFp);
+    _initCommand(cmd, NativeCommandType.kFillAnalytic, alpha, dd, fetchData);
+
+    final int bandStart = storage.bandStartFromBBox();
+    final int bandEnd = storage.bandEndFromBBox();
+    final Int32List bandLists = storage.bandEdges;
+    final Int32List mem = zone.mem;
+
+    int words = 0;
+    for (int b = bandStart; b < bandEnd; b++) {
+      for (int e = bandLists[b * 2]; e != 0; e = EdgeVector.next(mem, e)) {
+        words += EdgeVector.kPts + EdgeVector.count(mem, e) * 2;
+      }
+    }
+    _ensureEdgeWords(words);
+    final Int32List out = _edges;
+    int first = 0;
+    int prev = -1;
+    int q = _edgeWords;
+    for (int b = bandStart; b < bandEnd; b++) {
+      for (int e = bandLists[b * 2]; e != 0; e = EdgeVector.next(mem, e)) {
+        final int n = EdgeVector.kPts + EdgeVector.count(mem, e) * 2;
+        out.setRange(q, q + n, mem, e);
+        out[q + EdgeVector.kNext] = 0;
+        if (prev < 0) {
+          first = q;
+        } else {
+          out[prev + EdgeVector.kNext] = q;
+        }
+        prev = q;
+        q += n;
+        vectorCount++;
+      }
+      bandLists[b * 2] = 0;
+      bandLists[b * 2 + 1] = 0;
+    }
+    _edgeWords = q;
+
+    _setU64(cmd + NativeCommandLayout.kAnalyticEdges, first);
+    _setU32(cmd + NativeCommandLayout.kAnalyticFillRule, fillRule);
+    _setI32(cmd + NativeCommandLayout.kAnalyticFixedY0, bbox.y0);
+    _setU32(cmd + NativeCommandLayout.kAnalyticStateSlot, stateSlotCount++);
+  }
+
+  /// Forgets all commands (the memory is kept).
+  void reset() {
+    arena.reset();
+    _firstQueue = 0;
+    _queue = 0;
+    _queueSize = 0;
+    commandCount = 0;
+    stateSlotCount = 0;
+    vectorCount = 0;
+    _edgeWords = 4;
+    _luts.clear();
+  }
+
+  void dispose() {
+    arena.dispose();
+    if (_edgesRaw != nullptr) ffi.calloc.free(_edgesRaw);
+    _edgesRaw = nullptr;
+    _edges = Int32List(0);
+  }
+}
+
+/// The per-worker native data of a [NativeBandRenderer].
+final class _Worker {
+  _Worker(this.id) {
+    raw = ffi.calloc<Uint8>(NativeWorkDataLayout.kSize + 64);
+    address = (raw.address + 63) & ~63;
+  }
+
+  final int id;
+  late final Pointer<Uint8> raw;
+  late final int address;
+
+  Uint64List bits = Uint64List(0);
+  Uint32List cells = Uint32List(0);
+  Pointer<Uint8> scratch = nullptr;
+  int scratchSize = 0;
+
+  void ensureScratch(int size) {
+    if (size <= scratchSize) return;
+    if (scratch != nullptr) ffi.calloc.free(scratch);
+    scratchSize = size > scratchSize * 2 ? size : scratchSize * 2;
+    scratch = ffi.calloc<Uint8>(scratchSize + 64);
+  }
+
+  void dispose() {
+    if (scratch != nullptr) ffi.calloc.free(scratch);
+    ffi.calloc.free(raw);
+  }
+}
+
+/// Records the commands of a synchronous [BLRasterContextImpl] into a
+/// [NativeBandBatch] and processes them with the native band phase on
+/// `threadCount` threads (the calling thread plus `threadCount - 1` native
+/// threads).
+final class NativeBandRenderer {
+  NativeBandRenderer._(this.ctxImpl, this.threadCount, this._code);
+
+  static final Expando<NativeBandRenderer> _attached =
+      Expando<NativeBandRenderer>('native_band_renderer');
+
+  /// Attaches a renderer to the context implementation [ctxImpl] (a raster
+  /// context created for an image). [threadCount]: total number of
+  /// workers (1 = the calling thread only). Returns null when the host has
+  /// no native band support.
+  static NativeBandRenderer? attach(BLRasterContextImpl ctxImpl,
+      {int threadCount = 1, BLThreadPool? pool}) {
+    final NativeBandCode? code = NativeBandCode.instance;
+    if (code == null) return null;
+    final NativeBandRenderer r =
+        NativeBandRenderer._(ctxImpl, threadCount, code);
+    r._pool = pool;
+    _attached[ctxImpl.syncWorkData] = r;
+    _attachedCount++;
+    return r;
+  }
+
+  /// The renderer recording the commands of [workData], if any.
+  static NativeBandRenderer? of(WorkData workData) =>
+      _attachedCount == 0 ? null : _attached[workData];
+
+  static int _attachedCount = 0;
+
+  final BLRasterContextImpl ctxImpl;
+  final int threadCount;
+  final NativeBandCode _code;
+  BLThreadPool? _pool;
+
+  NativeBandBatch? _batch;
+  final List<_Worker> _workers = <_Worker>[];
+  final Pointer<Uint8> _syncRaw =
+      ffi.calloc<Uint8>(NativeBandSyncLayout.kSize + 64);
+  late final int _sync = (_syncRaw.address + 63) & ~63;
+  final Pointer<Uint8> _batchRaw =
+      ffi.calloc<Uint8>(NativeBatchLayout.kSize + 64);
+  late final int _batchAddress = (_batchRaw.address + 63) & ~63;
+  final NativeScratchHolder _ctx = NativeScratchHolder();
+
+  List<BLThread?> _threads = const <BLThread?>[];
+  int _threadsAcquired = 0;
+
+  /// Number of worker threads obtained from the pool (0..threadCount-1).
+  int get workerThreadCount => _threadsAcquired;
+
+  /// Number of flushed batches (statistics).
+  int flushCount = 0;
+
+  WorkData get _wd => ctxImpl.syncWorkData;
+
+  NativeBandBatch get _currentBatch => _batch ??= NativeBandBatch(
+      bandHeight: _wd.bandHeight,
+      bandCount: _wd.bandCount,
+      quantizationShiftAA: _wd.commandQuantizationShiftAA,
+      dstWidth: _wd.dstSize.w);
+
+  /// Whether [dd] is a pipeline the native band phase can call.
+  static bool _canRun(DispatchData dd) =>
+      dd.nativeFillFunc != 0 && dd.fetchFunc == null;
+
+  bool _canRecord(DispatchData dd) {
+    if (_canRun(dd)) return true;
+    flush();
+    return false;
+  }
+
+  /// Hooks of `CommandProcSync` (rendercommandprocsync.dart): record the
+  /// command and return true, or flush and return false (the caller runs
+  /// the Dart path).
+  bool recordFillBoxA(
+      int alpha, BLBoxI boxA, DispatchData dd, FetchData fetchData) {
+    if (!_canRecord(dd)) return false;
+    _currentBatch.addFillBoxA(alpha, boxA, dd, fetchData);
+    return true;
+  }
+
+  bool recordFillBoxU(
+      int alpha, BLBoxI boxU, DispatchData dd, FetchData fetchData) {
+    if (!_canRecord(dd)) return false;
+    _currentBatch.addFillBoxU(alpha, boxU, dd, fetchData);
+    return true;
+  }
+
+  bool recordFillBoxMaskA(int alpha, RenderCommandFillBoxMaskA payload,
+      DispatchData dd, FetchData fetchData) {
+    final BLImagePrivateImpl? mask = payload.maskImageI;
+    final int maskAddress =
+        mask == null ? 0 : NativeMemory.addressOf(mask.pixelData);
+    if (maskAddress == 0) {
+      flush();
+      return false;
+    }
+    if (!_canRecord(dd)) return false;
+    _currentBatch.addFillBoxMaskA(
+        alpha, payload, maskAddress + mask!.pixelOffset, dd, fetchData);
+    return true;
+  }
+
+  bool recordFillAnalytic(int alpha, EdgeStorage storage, int fillRule,
+      DispatchData dd, FetchData fetchData) {
+    if (!_canRecord(dd)) return false;
+    final WorkData wd = _wd;
+    _currentBatch.addFillAnalytic(
+        alpha, storage, wd.workZone, fillRule, dd, fetchData);
+    wd.workZone.clear();
+    wd.releaseActiveEdges();
+    return true;
+  }
+
+  void _acquireThreads() {
+    final int wanted = threadCount - 1;
+    if (wanted <= 0 || _threadsAcquired == wanted) return;
+    final BLThreadPool pool = _pool ??= blNativeThreadPoolGlobal();
+    _threads = List<BLThread?>.filled(wanted, null);
+    final BLThreadPoolReason reason = BLThreadPoolReason();
+    _threadsAcquired = pool.acquireThreads(_threads, wanted, 0, reason);
+  }
+
+  _Worker _worker(int i) {
+    while (_workers.length <= i) {
+      _workers.add(_Worker(_workers.length));
+    }
+    return _workers[i];
+  }
+
+  /// Processes the recorded commands (`flush_render_batch()`): returns the
+  /// accumulated error flags of the workers.
+  int flush() {
+    final NativeBandBatch? batch = _batch;
+    if (batch == null || batch.isEmpty) return 0;
+    batch.finalize();
+    flushCount++;
+
+    _acquireThreads();
+    final int workerCount = _threadsAcquired + 1;
+    final WorkData wd = _wd;
+
+    // ContextData (shared, read-only during the band phase).
+    final (int, int)? ctx =
+        JitPipelineCall.nativeContextAndFetch(wd.ctxData, FetchData(), 0);
+    if (ctx == null) {
+      throw StateError('the destination of a native band batch must be '
+          'native memory');
+    }
+    final int ctxData = _ctx.copy(ctx.$1, PipeLayout.p64.contextDataSize);
+
+    // RenderBatch.
+    final ByteData b = ByteData.sublistView(
+        Pointer<Uint8>.fromAddress(_batchAddress)
+            .asTypedList(NativeBatchLayout.kSize));
+    b.setUint32(NativeBatchLayout.kAccumulatedErrorFlags, 0, Endian.host);
+    b.setUint64(
+        NativeBatchLayout.kCommandListFirst, batch.firstQueue, Endian.host);
+    b.setUint32(NativeBatchLayout.kWorkerCount, workerCount, Endian.host);
+    b.setUint32(
+        NativeBatchLayout.kCommandCount, batch.commandCount, Endian.host);
+    b.setUint32(NativeBatchLayout.kBandCount, batch.bandCount, Endian.host);
+    b.setUint32(
+        NativeBatchLayout.kStateSlotCount, batch.stateSlotCount, Endian.host);
+    b.setUint32(NativeBatchLayout.kBatchId, flushCount, Endian.host);
+
+    final int requiredWidth = (batch.dstWidth + 1 + 4 + 3) & ~3;
+    final int bitStride = ((requiredWidth ~/ 4 + 63) >> 6) * 8;
+    final int cellStride = requiredWidth * 4;
+    final int bh = batch.bandHeight;
+    final int scratchSize = batch.stateSlotCount * 16 +
+        ((batch.commandCount + 63) >> 6) * 8 +
+        128 +
+        (batch.vectorCount + 1) * NativeRasterLayout.kActiveEdgeSize;
+
+    for (int i = 0; i < workerCount; i++) {
+      final _Worker w = _worker(i);
+      if (i == 0) {
+        // The user thread uses the zero buffer of the sync work data.
+        wd.ensureZeroBuffer();
+        w.bits = wd.zeroBits;
+        w.cells = wd.zeroCells;
+      } else if (w.bits.length < bh * (bitStride >> 3) ||
+          w.cells.length < bh * (cellStride >> 2)) {
+        w.bits = NativeMemory.allocUint64(bh * (bitStride >> 3),
+            slack: bitStride + 256);
+        w.cells = NativeMemory.allocUint32(bh * (cellStride >> 2),
+            slack: cellStride + 1024);
+      }
+      w.ensureScratch(scratchSize);
+      final ByteData d = ByteData.sublistView(
+          Pointer<Uint8>.fromAddress(w.address)
+              .asTypedList(NativeWorkDataLayout.kSize));
+      d.setUint32(NativeWorkDataLayout.kWorkerId, i, Endian.host);
+      d.setUint32(NativeWorkDataLayout.kBandHeight, bh, Endian.host);
+      d.setUint32(NativeWorkDataLayout.kCommandQuantizationShiftAA,
+          batch.quantizationShiftAA, Endian.host);
+      d.setUint32(NativeWorkDataLayout.kDstWidth, batch.dstWidth, Endian.host);
+      d.setUint64(NativeWorkDataLayout.kBatch, _batchAddress, Endian.host);
+      d.setUint64(NativeWorkDataLayout.kCtxData, ctxData, Endian.host);
+      d.setUint64(NativeWorkDataLayout.kZeroBits,
+          NativeMemory.addressOf(w.bits), Endian.host);
+      d.setUint64(NativeWorkDataLayout.kBitStride, bitStride, Endian.host);
+      d.setUint64(NativeWorkDataLayout.kZeroCells,
+          NativeMemory.addressOf(w.cells), Endian.host);
+      d.setUint64(NativeWorkDataLayout.kCellStride, cellStride, Endian.host);
+      d.setUint64(NativeWorkDataLayout.kEdgeBase, batch.edgeBase, Endian.host);
+      final int scratch = (w.scratch.address + 63) & ~63;
+      d.setUint64(NativeWorkDataLayout.kScratch, scratch, Endian.host);
+      d.setUint64(
+          NativeWorkDataLayout.kScratchEnd, scratch + scratchSize, Endian.host);
+      d.setUint32(NativeWorkDataLayout.kAccumulatedErrorFlags, 0, Endian.host);
+      d.setUint64(kNativeWorkDataSync, _sync, Endian.host);
+    }
+
+    // WorkerSynchronization::before_start().
+    final Pointer<Uint32> running = Pointer<Uint32>.fromAddress(
+        _sync + NativeBandSyncLayout.kThreadsRunningCount);
+    final Pointer<Uint32> finished = Pointer<Uint32>.fromAddress(
+        _sync + NativeBandSyncLayout.kFutexBandsFinished);
+    blAtomicStoreRelaxed32(running, workerCount - 1);
+    blAtomicStoreStrong32(finished, 0);
+
+    for (int i = 1; i < workerCount; i++) {
+      final BLResult r = _threads[i - 1]!
+          .runNative(_code.workerEntryAddress, _workers[i].address);
+      if (r != BLResultCode.kSuccess) {
+        throw StateError('a native worker thread is busy ($r)');
+      }
+    }
+
+    // The user thread is worker 0.
+    int errorFlags =
+        _code.processBands(Pointer<Void>.fromAddress(_workers[0].address));
+
+    // wait_for_threads_to_finish().
+    if (workerCount > 1) {
+      for (;;) {
+        if (blAtomicFetchStrong32(finished) != 0) break;
+        Futex.wait(finished, 0);
+      }
+      blAtomicStoreRelaxed32(finished, 0);
+      for (int i = 1; i < workerCount; i++) {
+        errorFlags |= Pointer<Uint32>.fromAddress(_workers[i].address +
+                NativeWorkDataLayout.kAccumulatedErrorFlags)
+            .value;
+      }
+    }
+
+    batch.reset();
+    return errorFlags;
+  }
+
+  /// Flushes and detaches from the context; the worker threads go back to
+  /// their pool.
+  void detach() {
+    flush();
+    _attached[ctxImpl.syncWorkData] = null;
+    _attachedCount--;
+    if (_threadsAcquired > 0) {
+      _pool!.releaseThreads(_threads, _threadsAcquired);
+      _threadsAcquired = 0;
+    }
+    for (final _Worker w in _workers) {
+      w.dispose();
+    }
+    _workers.clear();
+    _batch?.dispose();
+    _batch = null;
+    _ctx.dispose();
+    ffi.calloc.free(_syncRaw);
+    ffi.calloc.free(_batchRaw);
+  }
+}
+
+/// A native copy of a small struct.
+final class NativeScratchHolder {
+  Pointer<Uint8> _p = nullptr;
+  int _size = 0;
+
+  int copy(int from, int size) {
+    if (size > _size) {
+      if (_p != nullptr) ffi.calloc.free(_p);
+      _p = ffi.calloc<Uint8>(size);
+      _size = size;
+    }
+    _p
+        .asTypedList(size)
+        .setAll(0, Pointer<Uint8>.fromAddress(from).asTypedList(size));
+    return _p.address;
+  }
+
+  void dispose() {
+    if (_p != nullptr) ffi.calloc.free(_p);
+    _p = nullptr;
+    _size = 0;
+  }
+}

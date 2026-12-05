@@ -369,8 +369,17 @@ abstract final class JitPipelineCall {
     return ByteData.sublistView(list);
   }
 
-  static void _writeFetchData(int fetchType, FetchData f, PipeLayout layout) {
-    final d = _bd(_fetch, layout.fetchDataSize);
+  static void _writeFetchData(int fetchType, FetchData f, PipeLayout layout) =>
+      writeFetchData(fetchType, f, layout, _bd(_fetch, layout.fetchDataSize),
+          (int size, bool lut) => (lut ? _lut : _src).ensure(size).address);
+
+  /// Writes [f] (of [fetchType]) with upstream's `FetchData` layout to [d].
+  /// Data the pipeline reads through pointers and that isn't native memory
+  /// (gradient LUTs, pattern pixels of Dart buffers) is copied to native
+  /// memory obtained from [alloc] (`size` bytes; `lut` tells which one), which
+  /// must stay valid while the fetch data is used.
+  static void writeFetchData(int fetchType, FetchData f, PipeLayout layout,
+      ByteData d, int Function(int size, bool lut) alloc) {
     if (fetchType == FetchType.kSolid) {
       d.setUint64(layout.solid('prgb64'), f.solid.prgb64, Endian.host);
       return;
@@ -399,7 +408,7 @@ abstract final class JitPipelineCall {
         final from = math.max(first, 0);
         final to = math.min(last, src.pixelData.length);
         final n = math.max(to - from, 0);
-        final native = _src.ensure(n + 1);
+        final native = Pointer<Uint8>.fromAddress(alloc(n + 1, false));
         if (n > 0) native.asTypedList(n).setRange(0, n, src.pixelData, from);
         d.setUint64(layout.pattern('src.pixel_data'),
             native.address + (src.pixelOffset - from), Endian.host);
@@ -472,7 +481,7 @@ abstract final class JitPipelineCall {
         fetchType <= FetchType.kGradientAnyLast) {
       final g = f.gradient;
       final lutBytes = g.lut.data.lengthInBytes;
-      final lut = _lut.ensure(lutBytes + 4);
+      final lut = Pointer<Uint8>.fromAddress(alloc(lutBytes + 4, true));
       lut.asTypedList(lutBytes).setAll(
           0, g.lut.data.buffer.asUint8List(g.lut.data.offsetInBytes, lutBytes));
       d.setUint64(layout.gradient('lut.data'), lut.address, Endian.host);

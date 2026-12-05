@@ -128,8 +128,19 @@ final class SceneRunner {
   /// the JIT disabled; test/blend2d/jit/ renders them with JIT pipelines).
   final int createFlags;
 
+  /// `BLContextCreateInfo.thread_count` of the context.
+  final int threadCount;
+
+  /// Called after `begin()` and before `end()` (tests of the native band
+  /// phase attach and flush a renderer).
+  final void Function(BLContext ctx)? afterBegin;
+  final void Function(BLContext ctx)? beforeEnd;
+
   SceneRunner(this.face, String line,
-      {this.createFlags = BLContextCreateFlags.kDisableJit})
+      {this.createFlags = BLContextCreateFlags.kDisableJit,
+      this.threadCount = 0,
+      this.afterBegin,
+      this.beforeEnd})
       : t = Tokens(line);
 
   int x32() => int.parse(t.s(), radix: 16);
@@ -531,13 +542,16 @@ final class SceneRunner {
     final int bgSeed = x32();
     dst = genImage(w, h, fmt, bgSeed);
 
-    final BLResult r = ctx.begin(dst, BLContextCreateInfo(flags: createFlags));
+    final BLResult r = ctx.begin(
+        dst, BLContextCreateInfo(flags: createFlags, threadCount: threadCount));
     if (r != BLResultCode.kSuccess) throw StateError('begin failed: $r');
+    afterBegin?.call(ctx);
 
     while (t.peek() != '=') {
       op(t.s());
     }
 
+    beforeEnd?.call(ctx);
     final int errorFlags = ctx.accumulatedErrorFlags;
     ctx.end();
 

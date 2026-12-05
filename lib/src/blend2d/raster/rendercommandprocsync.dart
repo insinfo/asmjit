@@ -9,6 +9,7 @@ import '../core/result.dart';
 import '../pipeline/pipedefs.dart';
 import 'analyticrasterizer.dart';
 import 'edgestorage.dart';
+import 'native/nativebands.dart' show NativeBandRenderer;
 import 'native/nativesync.dart' show nativeSyncFillAnalytic;
 import 'rendercommand.dart';
 import 'workdata.dart';
@@ -26,6 +27,13 @@ final AnalyticRasterizer _ras = AnalyticRasterizer();
 /// `CommandProcSync::fill_box_a()`.
 BLResult fillBoxA(WorkData workData, DispatchData dispatchData, int alpha,
     BLBoxI boxA, FetchData fetchData) {
+  // The port's native band phase (native/nativebands.dart, opt-in).
+  final NativeBandRenderer? bands = NativeBandRenderer.of(workData);
+  if (bands != null &&
+      bands.recordFillBoxA(alpha, boxA, dispatchData, fetchData)) {
+    return BLResultCode.kSuccess;
+  }
+
   final FillData fillData = _fillData;
   fillData.initBoxA8bpc(alpha, boxA.x0, boxA.y0, boxA.x1, boxA.y1);
 
@@ -44,6 +52,12 @@ BLResult fillBoxA(WorkData workData, DispatchData dispatchData, int alpha,
 /// `CommandProcSync::fill_box_u()`.
 BLResult fillBoxU(WorkData workData, DispatchData dispatchData, int alpha,
     BLBoxI boxU, FetchData fetchData) {
+  final NativeBandRenderer? bands = NativeBandRenderer.of(workData);
+  if (bands != null &&
+      bands.recordFillBoxU(alpha, boxU, dispatchData, fetchData)) {
+    return BLResultCode.kSuccess;
+  }
+
   final FillData fillData = _fillData;
   final BoxUToMaskData boxUToMaskData = _boxUToMaskData;
 
@@ -67,6 +81,12 @@ BLResult fillBoxU(WorkData workData, DispatchData dispatchData, int alpha,
 /// `CommandProcSync::fill_box_masked_a()`.
 BLResult fillBoxMaskedA(WorkData workData, DispatchData dispatchData, int alpha,
     RenderCommandFillBoxMaskA payload, FetchData fetchData) {
+  final NativeBandRenderer? bands = NativeBandRenderer.of(workData);
+  if (bands != null &&
+      bands.recordFillBoxMaskA(alpha, payload, dispatchData, fetchData)) {
+    return BLResultCode.kSuccess;
+  }
+
   final maskImpl = payload.maskImageI!;
   final BLPointI maskOffset = payload.maskOffsetI;
   final int maskData = maskImpl.pixelOffset +
@@ -109,7 +129,14 @@ BLResult fillAnalytic(WorkData workData, DispatchData dispatchData, int alpha,
   // Should have been verified by the caller.
   assert(edgeStorage.boundingBox.y0 < edgeStorage.boundingBox.y1);
 
-  // The port's native band phase (native/nativesync.dart, opt-in).
+  // The port's native band phase (native/nativebands.dart and
+  // native/nativesync.dart, opt-in).
+  final NativeBandRenderer? bands = NativeBandRenderer.of(workData);
+  if (bands != null &&
+      bands.recordFillAnalytic(
+          alpha, edgeStorage, fillRule, dispatchData, fetchData)) {
+    return BLResultCode.kSuccess;
+  }
   final BLResult? nativeResult = nativeSyncFillAnalytic(
       workData, dispatchData, alpha, edgeStorage, fillRule, fetchData);
   if (nativeResult != null) return nativeResult;
