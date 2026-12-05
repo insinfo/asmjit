@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:asmjit/asmjit.dart';
 
 /// True when the test process runs on an x86-64 host.
@@ -34,6 +36,16 @@ final bool hostIsRiscv64 = Environment.host().arch == Arch.riscv64;
 final Object skipUnlessRiscv64Host = hostIsRiscv64
     ? false
     : 'requires a RISC-V 64 host (executes RV64 JIT code)';
+
+/// True when the test process runs on a 32-bit ARM Linux host (AArch32;
+/// the CI runs the linux-arm32 job under QEMU).
+final bool hostIsArm32 =
+    Environment.host().arch == Arch.arm && Platform.isLinux;
+
+/// `skip:` value for tests that execute JIT-compiled A32 machine code.
+final Object skipUnlessArm32Host = hostIsArm32
+    ? false
+    : 'requires a 32-bit ARM Linux host (executes A32 JIT code)';
 
 /// x86-64 environment for IR/encoding tests that build x86 code without
 /// executing it: the host environment on x86-64 hosts, otherwise an x86-64

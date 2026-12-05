@@ -331,6 +331,16 @@ void Function(Pointer<Void>, Pointer<Void>) _resolveClearCache() {
       // Try the next candidate.
     }
   }
+  // 32-bit ARM Linux: what libgcc's `__clear_cache` does, the
+  // `cacheflush(start, end, 0)` system call (`__ARM_NR_cacheflush`).
+  if (Abi.current() == Abi.linuxArm || Abi.current() == Abi.androidArm) {
+    const kArmNrCacheflush = 0x0F0002;
+    final syscall = libc.libc.lookupFunction<
+        Long Function(Long, VarArgs<(IntPtr, IntPtr, Long)>),
+        int Function(int, int, int, int)>('syscall');
+    return (start, end) =>
+        syscall(kArmNrCacheflush, start.address, end.address, 0);
+  }
   throw AsmJitException(
     AsmJitError.invalidState,
     'Unable to resolve __clear_cache for instruction cache maintenance',
