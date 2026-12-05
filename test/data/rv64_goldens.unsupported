@@ -1,0 +1,19 @@
+# Lines of test/data/rv64_goldens.txt that LLVM accepts and the port rejects
+# (ratchet: every other line must match, and a line listed here that starts
+# to match must be removed).
+#
+# RVC HINT encodings: riscv-opcodes, the source of the port's encodings,
+# defines c.addi, c.li, c.lui, c.mv, c.add and c.slli with rd != x0 and
+# c.addi, c.slli, c.srli and c.srai with a non-zero immediate (the other
+# encodings are HINTs of the RVC chapter of the ISA manual, with no
+# architectural effect); LLVM also accepts the HINT forms.
+c.add zero, s7
+c.addi zero, -32
+c.addi ra, 0
+c.li zero, -32
+c.lui zero, 1048544
+c.mv zero, a7
+c.slli zero, 63
+c.slli t5, 0
+c.srai a0, 0
+c.srli a5, 0
