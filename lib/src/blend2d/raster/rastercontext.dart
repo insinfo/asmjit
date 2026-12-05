@@ -211,6 +211,10 @@ final class BLRasterContextImpl extends BLContextImpl {
   /// The flags of the resolved operation (`resolved.flags`).
   int _resolvedFlags = 0;
 
+  /// The result of a render call that bails out (`bail_result`, see
+  /// `_resolveOp()`).
+  BLResult _bailOut = BLResultCode.kSuccess;
+
   BLRasterContextImpl._(BLContextVirt virtIn, this.internalState)
       : super(virtIn, internalState) {
     // Initializes BLRasterContext2DImpl.
@@ -2824,107 +2828,96 @@ BLResult _clearRectDImpl(BLRasterContextImpl ctxImpl, BLRect rect) {
 //
 // Every frontend render call has three variants - implicit style (the
 // style of the slot), explicit solid color (`rgba32`) and explicit style
-// (`ext`). [_RenderOp] is the operation that follows the resolve step.
+// (`ext`); the frontend functions take the style as null (implicit), an
+// `int` (rgba32) or a [BLObjectCore]. [_resolveOp] runs the matching
+// `BL_CONTEXT_RESOLVE_*_OP()` - if it returns false the render call returns
+// [BLRasterContextImpl._bailOut], otherwise the resolved dispatch info is in
+// the context (`finalize_explicit_op<kSync>()` just returns the result).
 
-typedef _RenderOp = BLResult Function(BLRasterContextImpl ctxImpl,
-    int signature, int alpha, RenderFetchDataHeader fetchData);
-
-BLResult _implicitOp(BLRasterContextImpl ctxImpl, int nopFlags, int slot,
-    bool bail, BLResult bailResult, _RenderOp op) {
-  if (!_resolveImplicitStyleOp(ctxImpl, nopFlags, slot, bail)) {
-    return bailResult;
-  }
-  return op(
-      ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha, ctxImpl._dsFetchData!);
-}
-
-BLResult _explicitSolidOp(BLRasterContextImpl ctxImpl, int nopFlags, int slot,
-    int rgba32, bool bail, BLResult bailResult, _RenderOp op) {
-  if (!_resolveExplicitSolidOp(ctxImpl, nopFlags, slot, rgba32, bail)) {
-    return bailResult;
-  }
-  return op(
-      ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha, ctxImpl._dsFetchData!);
-}
-
-BLResult _explicitStyleOp(BLRasterContextImpl ctxImpl, int nopFlags, int slot,
-    BLObjectCore style, bool bail, BLResult bailResult, _RenderOp op) {
-  final int r =
-      _resolveExplicitStyleOp(ctxImpl, nopFlags, slot, style, bail, bailResult);
-  if (r != _kProceed) return r;
-
-  // `finalize_explicit_op<kSync>()` just returns the result.
-  return op(
-      ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha, ctxImpl._dsFetchData!);
-}
-
-/// Dispatches a fill render call to the implicit, explicit solid or
-/// explicit style variant: [style] is null (implicit), an `int` (rgba32) or
-/// a [BLObjectCore].
-BLResult _dispatchOp(
+bool _resolveOp(
     BLRasterContextImpl ctxImpl,
     int implicitNopFlags,
     int explicitNopFlags,
     int slot,
     Object? style,
     bool bail,
-    BLResult bailResult,
-    _RenderOp op) {
+    BLResult bailResult) {
   if (style == null) {
-    return _implicitOp(ctxImpl, implicitNopFlags, slot, bail, bailResult, op);
+    if (_resolveImplicitStyleOp(ctxImpl, implicitNopFlags, slot, bail)) {
+      return true;
+    }
+    ctxImpl._bailOut = bailResult;
+    return false;
   }
+
   if (style is int) {
-    return _explicitSolidOp(
-        ctxImpl, explicitNopFlags, slot, style, bail, bailResult, op);
+    if (_resolveExplicitSolidOp(ctxImpl, explicitNopFlags, slot, style, bail)) {
+      return true;
+    }
+    ctxImpl._bailOut = bailResult;
+    return false;
   }
-  return _explicitStyleOp(ctxImpl, explicitNopFlags, slot,
-      style as BLObjectCore, bail, bailResult, op);
+
+  final int r = _resolveExplicitStyleOp(
+      ctxImpl, explicitNopFlags, slot, style as BLObjectCore, bail, bailResult);
+  if (r == _kProceed) return true;
+  ctxImpl._bailOut = r;
+  return false;
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill All
 // ====================================================
 
-BLResult _fillAllImpl(BLRasterContextImpl ctxImpl, Object? style) =>
-    _dispatchOp(
-        ctxImpl,
-        ContextFlags.kNoFillOpAllImplicit,
-        ContextFlags.kNoFillOpAllExplicit,
-        BLContextStyleSlot.kFill,
-        style,
-        false,
-        BLResultCode.kSuccess,
-        _fillAll);
+BLResult _fillAllImpl(BLRasterContextImpl ctxImpl, Object? style) {
+  if (!_resolveOp(
+      ctxImpl,
+      ContextFlags.kNoFillOpAllImplicit,
+      ContextFlags.kNoFillOpAllExplicit,
+      BLContextStyleSlot.kFill,
+      style,
+      false,
+      BLResultCode.kSuccess)) {
+    return ctxImpl._bailOut;
+  }
+  return _fillAll(
+      ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha, ctxImpl._dsFetchData!);
+}
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Rect
 // =====================================================
 
 BLResult _fillRectIImpl(
-        BLRasterContextImpl ctxImpl, BLRectI rect, Object? style) =>
-    _dispatchOp(
-        ctxImpl,
-        ContextFlags.kNoFillOpImplicit,
-        ContextFlags.kNoFillOpExplicit,
-        BLContextStyleSlot.kFill,
-        style,
-        false,
-        BLResultCode.kSuccess,
-        (ctx, signature, alpha, fetchData) =>
-            _fillUnclippedRectI(ctx, signature, alpha, fetchData, rect));
+    BLRasterContextImpl ctxImpl, BLRectI rect, Object? style) {
+  if (!_resolveOp(
+      ctxImpl,
+      ContextFlags.kNoFillOpImplicit,
+      ContextFlags.kNoFillOpExplicit,
+      BLContextStyleSlot.kFill,
+      style,
+      false,
+      BLResultCode.kSuccess)) {
+    return ctxImpl._bailOut;
+  }
+  return _fillUnclippedRectI(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, rect);
+}
 
 BLResult _fillRectDImpl(
-        BLRasterContextImpl ctxImpl, BLRect rect, Object? style) =>
-    _dispatchOp(
-        ctxImpl,
-        ContextFlags.kNoFillOpImplicit,
-        ContextFlags.kNoFillOpExplicit,
-        BLContextStyleSlot.kFill,
-        style,
-        false,
-        BLResultCode.kSuccess, (ctx, signature, alpha, fetchData) {
-      final BLBox boxD =
-          BLBox(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
-      return _fillUnclippedBoxD(ctx, signature, alpha, fetchData, boxD);
-    });
+    BLRasterContextImpl ctxImpl, BLRect rect, Object? style) {
+  if (!_resolveOp(
+      ctxImpl,
+      ContextFlags.kNoFillOpImplicit,
+      ContextFlags.kNoFillOpExplicit,
+      BLContextStyleSlot.kFill,
+      style,
+      false,
+      BLResultCode.kSuccess)) {
+    return ctxImpl._bailOut;
+  }
+  final BLBox boxD = BLBox(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+  return _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, boxD);
+}
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Path
 // =====================================================
@@ -2932,36 +2925,46 @@ BLResult _fillRectDImpl(
 BLResult _fillPathDImpl(
     BLRasterContextImpl ctxImpl, BLPoint origin, BLPath path, Object? style) {
   final bool bail = path.isEmpty;
-  return _dispatchOp(
+  if (!_resolveOp(
       ctxImpl,
       ContextFlags.kNoFillOpImplicit,
       ContextFlags.kNoFillOpExplicit,
       BLContextStyleSlot.kFill,
       style,
       bail,
-      BLResultCode.kSuccess, (ctx, signature, alpha, fetchData) {
-    final BLPoint originFixed =
-        ctx.finalTransformFixed.mapPoint(origin.x, origin.y);
-    return _fillUnclippedPathWithOrigin(
-        ctx, signature, alpha, fetchData, originFixed, path, ctx.fillRule);
-  });
+      BLResultCode.kSuccess)) {
+    return ctxImpl._bailOut;
+  }
+  final BLPoint originFixed =
+      ctxImpl.finalTransformFixed.mapPoint(origin.x, origin.y);
+  return _fillUnclippedPathWithOrigin(
+      ctxImpl,
+      ctxImpl._diSignature,
+      ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!,
+      originFixed,
+      path,
+      ctxImpl.fillRule);
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Geometry
 // =========================================================
 
 BLResult _fillGeometryImpl(
-        BLRasterContextImpl ctxImpl, int type, Object? data, Object? style) =>
-    _dispatchOp(
-        ctxImpl,
-        ContextFlags.kNoFillOpImplicit,
-        ContextFlags.kNoFillOpExplicit,
-        BLContextStyleSlot.kFill,
-        style,
-        false,
-        BLResultCode.kSuccess,
-        (ctx, signature, alpha, fetchData) => _fillUnclippedGeometry(
-            ctx, signature, alpha, fetchData, type, data));
+    BLRasterContextImpl ctxImpl, int type, Object? data, Object? style) {
+  if (!_resolveOp(
+      ctxImpl,
+      ContextFlags.kNoFillOpImplicit,
+      ContextFlags.kNoFillOpExplicit,
+      BLContextStyleSlot.kFill,
+      style,
+      false,
+      BLResultCode.kSuccess)) {
+    return ctxImpl._bailOut;
+  }
+  return _fillUnclippedGeometry(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, type, data);
+}
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Text
 // =====================================================
@@ -2973,16 +2976,18 @@ BLResult _fillTextOpDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
       ? blMakeError(BLResultCode.kErrorFontNotInitialized)
       : BLResultCode.kSuccess;
 
-  return _dispatchOp(
+  if (!_resolveOp(
       ctxImpl,
       ContextFlags.kNoFillOpImplicit,
       ContextFlags.kNoFillOpExplicit,
       BLContextStyleSlot.kFill,
       style,
       bail,
-      bailResult,
-      (ctx, signature, alpha, fetchData) => _fillUnclippedText(
-          ctx, signature, alpha, fetchData, origin, font, opType, opData));
+      bailResult)) {
+    return ctxImpl._bailOut;
+  }
+  return _fillUnclippedText(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, origin, font, opType, opData);
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Mask
@@ -3066,16 +3071,18 @@ BLResult _fillMaskDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
   final bool bail = bailResult != BLResultCode.kSuccess;
 
   // NOTE: Upstream uses `kNoFillOpImplicit` for all three variants.
-  return _dispatchOp(
+  if (!_resolveOp(
       ctxImpl,
       ContextFlags.kNoFillOpImplicit,
       ContextFlags.kNoFillOpImplicit,
       BLContextStyleSlot.kFill,
       style,
       bail,
-      bailResult,
-      (ctx, signature, alpha, fetchData) => _fillUnclippedMaskD(
-          ctx, signature, alpha, fetchData, origin, mask, maskRect));
+      bailResult)) {
+    return ctxImpl._bailOut;
+  }
+  return _fillUnclippedMaskD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, origin, mask, maskRect);
 }
 
 BLResult _fillMaskIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
@@ -3096,33 +3103,38 @@ BLResult _fillMaskIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
       ctxImpl, origin, maskArea, maskImpl.size, dstBox, srcOffset);
   final BLResult bailResult = _blitResult;
 
-  return _dispatchOp(
+  if (!_resolveOp(
       ctxImpl,
       ContextFlags.kNoFillOpImplicit,
       ContextFlags.kNoFillOpImplicit,
       BLContextStyleSlot.kFill,
       style,
       bail,
-      bailResult,
-      (ctx, signature, alpha, fetchData) => _fillClippedBoxMaskedA(
-          ctx, signature, alpha, fetchData, dstBox, mask, srcOffset));
+      bailResult)) {
+    return ctxImpl._bailOut;
+  }
+  return _fillClippedBoxMaskedA(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, dstBox, mask, srcOffset);
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Stroke Geometry
 // ===========================================================
 
 BLResult _strokeGeometryImpl(
-        BLRasterContextImpl ctxImpl, int type, Object? data, Object? style) =>
-    _dispatchOp(
-        ctxImpl,
-        ContextFlags.kNoStrokeOpImplicit,
-        ContextFlags.kNoStrokeOpExplicit,
-        BLContextStyleSlot.kStroke,
-        style,
-        false,
-        BLResultCode.kSuccess,
-        (ctx, signature, alpha, fetchData) => _strokeUnclippedGeometry(
-            ctx, signature, alpha, fetchData, type, data));
+    BLRasterContextImpl ctxImpl, int type, Object? data, Object? style) {
+  if (!_resolveOp(
+      ctxImpl,
+      ContextFlags.kNoStrokeOpImplicit,
+      ContextFlags.kNoStrokeOpExplicit,
+      BLContextStyleSlot.kStroke,
+      style,
+      false,
+      BLResultCode.kSuccess)) {
+    return ctxImpl._bailOut;
+  }
+  return _strokeUnclippedGeometry(ctxImpl, ctxImpl._diSignature,
+      ctxImpl._diAlpha, ctxImpl._dsFetchData!, type, data);
+}
 
 // bl::RasterEngine - ContextImpl - Frontend - Stroke Path
 // =======================================================
@@ -3130,19 +3142,20 @@ BLResult _strokeGeometryImpl(
 BLResult _strokePathDImpl(
     BLRasterContextImpl ctxImpl, BLPoint origin, BLPath path, Object? style) {
   final bool bail = path.isEmpty;
-  return _dispatchOp(
+  if (!_resolveOp(
       ctxImpl,
       ContextFlags.kNoStrokeOpImplicit,
       ContextFlags.kNoStrokeOpExplicit,
       BLContextStyleSlot.kStroke,
       style,
       bail,
-      BLResultCode.kSuccess, (ctx, signature, alpha, fetchData) {
-    final BLPoint originFixed =
-        ctx.finalTransformFixed.mapPoint(origin.x, origin.y);
-    return _strokeUnclippedPath(
-        ctx, signature, alpha, fetchData, originFixed, path);
-  });
+      BLResultCode.kSuccess)) {
+    return ctxImpl._bailOut;
+  }
+  final BLPoint originFixed =
+      ctxImpl.finalTransformFixed.mapPoint(origin.x, origin.y);
+  return _strokeUnclippedPath(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, originFixed, path);
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Stroke Text
@@ -3155,16 +3168,18 @@ BLResult _strokeTextOpDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
       ? blMakeError(BLResultCode.kErrorFontNotInitialized)
       : BLResultCode.kSuccess;
 
-  return _dispatchOp(
+  if (!_resolveOp(
       ctxImpl,
       ContextFlags.kNoStrokeOpImplicit,
       ContextFlags.kNoStrokeOpExplicit,
       BLContextStyleSlot.kStroke,
       style,
       bail,
-      bailResult,
-      (ctx, signature, alpha, fetchData) => _strokeUnclippedText(
-          ctx, signature, alpha, fetchData, origin, font, opType, opData));
+      bailResult)) {
+    return ctxImpl._bailOut;
+  }
+  return _strokeUnclippedText(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+      ctxImpl._dsFetchData!, origin, font, opType, opData);
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Blit Image
