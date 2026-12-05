@@ -11,6 +11,7 @@
 library;
 
 import '../arm/a64_inst_api.dart';
+import '../arm32/a32_inst_api.dart';
 import '../riscv/rv_inst_api.dart';
 import '../x86/x86_inst_api.dart';
 import '../runtime/cpuinfo.dart' show CpuFeatures;
@@ -227,6 +228,9 @@ abstract final class InstAPI {
     if (arch == Arch.riscv64) {
       return rvStringToInstId(s);
     }
+    if (arch == Arch.arm) {
+      return a32StringToInstId(s);
+    }
     return kIdNone;
   }
 
@@ -247,6 +251,9 @@ abstract final class InstAPI {
     }
     if (arch == Arch.riscv64) {
       return rvValidate(instId, operands, validationFlags: validationFlags);
+    }
+    if (arch == Arch.arm) {
+      return a32Validate(instId, operands);
     }
     return AsmJitError.invalidArch;
   }
@@ -284,6 +291,9 @@ abstract final class InstAPI {
     }
     // RISC-V: the port has no RISC-V CPU features; [out] is left untouched.
     if (arch == Arch.riscv64) return AsmJitError.ok;
+    if (arch == Arch.arm) {
+      return a32QueryFeatures(instId, operands, out);
+    }
     return AsmJitError.invalidArch;
   }
 }

@@ -93,6 +93,16 @@ class Environment {
     );
   }
 
+  /// A 32-bit ARM (A32) environment with the ABI of the host (port
+  /// convenience).
+  factory Environment.arm() {
+    return Environment(
+      arch: Arch.arm,
+      platformABI: PlatformABI.host,
+      objectFormat: ObjectFormat.jit,
+    );
+  }
+
   /// Tests whether the environment is empty, all fields zero (`is_empty()`).
   bool get isEmpty =>
       arch == Arch.unknown &&

@@ -338,6 +338,10 @@ abstract final class InstHints {
   static const int kPushPop = 0x02;
 }
 
+/// `A32InstId.kMov` (lib/src/asmjit/arm32/a32_inst_db.g.dart), checked by
+/// test/asmjit/a32_assembler_test.dart.
+const int _kA32InstIdMov = 85;
+
 /// Bit mask of [types] (`1u << uint32_t(RegType::k...)`).
 int _regTypeMask(List<RegType> types) {
   var mask = 0;
@@ -610,6 +614,42 @@ class ArchTraits {
       TypeId.float64: RegType.vec64,
     },
     movId: 260, // RVInstId.kMv
+  );
+
+  /// AArch32 (A32) traits. Upstream has no AArch32 backend (and no
+  /// `a32_arch_traits`): the values follow the AAPCS (SP r13, FP r11, LR
+  /// r14, PC r15, 8-byte stack alignment at public interfaces) and the
+  /// 12-bit offsets of LDR/STR. As upstream, [forArch] keeps returning
+  /// `no_arch_traits` for [Arch.arm]; the A32 backend uses these.
+  static final arm = ArchTraits._(
+    arch: Arch.arm,
+    spRegId: 13,
+    fpRegId: 11,
+    linkRegId: 14,
+    pcRegId: 15,
+    hwStackAlignment: 8,
+    minStackOffset: 4095,
+    maxStackOffset: 4095,
+    supportedRegTypes: _regTypeMask(const [
+      RegType.gp32,
+      RegType.vec32,
+      RegType.vec64,
+      RegType.vec128,
+    ]),
+    instHints: const [InstHints.kPushPop, InstHints.kPushPop, 0, 0],
+    typeIdToRegType: const {
+      TypeId.int8: RegType.gp32,
+      TypeId.uint8: RegType.gp32,
+      TypeId.int16: RegType.gp32,
+      TypeId.uint16: RegType.gp32,
+      TypeId.int32: RegType.gp32,
+      TypeId.uint32: RegType.gp32,
+      TypeId.intPtr: RegType.gp32,
+      TypeId.uintPtr: RegType.gp32,
+      TypeId.float32: RegType.vec32,
+      TypeId.float64: RegType.vec64,
+    },
+    movId: _kA32InstIdMov,
   );
 
   static final Map<Arch, ArchTraits> _noArch = {};

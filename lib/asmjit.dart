@@ -106,6 +106,28 @@ export 'src/asmjit/riscv/rv_inst_db.g.dart';
 export 'src/asmjit/riscv/rv_operand.dart'
     show RVGp, RVFp, RVMem, RVRoundingMode, RVFence;
 
+// AArch32 (A32): the classes; the registers and operand helpers (`r0`,
+// `d0`, `ptr()`, `lsl()`...) are in package:asmjit/a32.dart.
+export 'src/asmjit/arm32/a32.dart'
+    show
+        A32Gp,
+        A32Vec,
+        A32Cond,
+        A32Shift,
+        A32DataType,
+        A32Inst,
+        A32ShiftOp,
+        A32RegList,
+        A32VecList,
+        A32OffsetMode,
+        A32Mem;
+export 'src/asmjit/arm32/a32_assembler.dart';
+export 'src/asmjit/arm32/a32_emit.dart' show A32EmitError;
+export 'src/asmjit/arm32/a32_emitter.dart';
+export 'src/asmjit/arm32/a32_formatter.dart';
+export 'src/asmjit/arm32/a32_inst_api.dart';
+export 'src/asmjit/arm32/a32_inst_db.g.dart' show A32InstId, kA32InstNames;
+
 // Inline
 export 'src/inline/inline_bytes.dart';
 export 'src/inline/inline_asm.dart';

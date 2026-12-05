@@ -22,6 +22,7 @@ import 'dart:typed_data';
 import '../arm/a64_builder.dart';
 import '../arm/a64_code_builder.dart';
 import '../arm/a64_formatter.dart';
+import '../arm32/a32_formatter.dart';
 import '../riscv/rv_formatter.dart';
 import '../x86/x86.dart';
 import '../x86/x86_builder.dart';
@@ -419,6 +420,10 @@ abstract final class Formatter {
           sb, formatFlags, emitter, arch, regType, regId);
       return;
     }
+    if (arch.family == ArchFamily.arm) {
+      A32Formatter.formatRegister(sb, regType, regId);
+      return;
+    }
     if (_isFamilyArm(arch)) {
       ArmFormatter.formatRegister(
           sb, formatFlags, emitter, arch, regType, regId);
@@ -437,6 +442,10 @@ abstract final class Formatter {
       StringBuffer sb, int formatFlags, Object? emitter, Arch arch, Object op) {
     if (arch.isX86Family) {
       X86Formatter.formatOperand(sb, formatFlags, emitter, arch, op);
+      return;
+    }
+    if (arch.family == ArchFamily.arm) {
+      A32Formatter.formatOperand(sb, formatFlags, emitter, op);
       return;
     }
     if (_isFamilyArm(arch)) {
@@ -539,6 +548,11 @@ abstract final class Formatter {
     if (arch.isRiscvFamily) {
       RVFormatter.formatInstruction(
           sb, formatFlags, emitter, arch, instId, operands);
+      return;
+    }
+    if (arch.family == ArchFamily.arm) {
+      A32Formatter.formatInstruction(
+          sb, formatFlags, emitter, instId, operands);
       return;
     }
     throw AsmJitException(AsmJitError.invalidArch, 'format_instruction');
