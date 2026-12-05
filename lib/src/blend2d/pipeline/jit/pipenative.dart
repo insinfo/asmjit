@@ -81,7 +81,12 @@ abstract final class JitPipelineCall {
     final stride = dst.stride;
     final rowBytes = stride.abs();
     final rows = math.max(y1 - y0, 0);
-    final dstNative = _dst.ensure(rows * rowBytes + 1);
+    // The rows keep the alignment they have relative to row 0 (which is
+    // 64-byte aligned, as image data): the code paths of a pipeline depend
+    // on the alignment of the destination pointer.
+    final skew = (y0 * stride) & 63;
+    final dstBase = _dst.ensure(rows * rowBytes + 128);
+    final dstNative = _at(dstBase, ((-dstBase.address) & 63) + skew);
     for (var y = y0; y < y1; y++) {
       final from = dst.pixelOffset + y * stride;
       final n = math.min(rowBytes, dstData.length - from);
@@ -164,13 +169,28 @@ abstract final class JitPipelineCall {
           fillData.bits.length - fillData.bitTopPtr);
       cellCount = math.min(rows * (fillData.cellStride >> 2),
           fillData.cells.length - fillData.cellTopPtr);
-      final bits = _bits.ensure(bitWords * 8 + 8).cast<Uint64>();
-      final bitsView = bits.asTypedList(bitWords);
+      // Upstream's bit and cell buffers are band-sized; the pipeline may
+      // clear a few vectors past the last row it processes, so one more
+      // zeroed row (and some bytes) follows the copied rows.
+      final bitSlack = fillData.bitStride + 256;
+      final cellSlack = fillData.cellStride + 1024;
+      final bits = _bits.ensure(bitWords * 8 + bitSlack).cast<Uint64>();
+      bits
+          .cast<Uint8>()
+          .asTypedList(bitWords * 8 + bitSlack)
+          .fillRange(bitWords * 8, bitWords * 8 + bitSlack, 0);
+      final bitsView =
+          ByteData.sublistView(bits.cast<Uint8>().asTypedList(bitWords * 8));
       for (var i = 0; i < bitWords; i++) {
         final w = fillData.bits[fillData.bitTopPtr + i];
-        bitsView[i] = _bitsMsb ? _reverseBits64(w) : w;
+        bitsView.setUint64(
+            i * 8, _bitsMsb ? _reverseBits64(w) : w, Endian.host);
       }
-      final cells = _cells.ensure(cellCount * 4 + 4).cast<Uint32>();
+      final cells = _cells.ensure(cellCount * 4 + cellSlack).cast<Uint32>();
+      cells
+          .cast<Uint8>()
+          .asTypedList(cellCount * 4 + cellSlack)
+          .fillRange(cellCount * 4, cellCount * 4 + cellSlack, 0);
       cells
           .asTypedList(cellCount)
           .setRange(0, cellCount, fillData.cells, fillData.cellTopPtr);
@@ -215,9 +235,12 @@ abstract final class JitPipelineCall {
     }
 
     if (bitWords > 0 || cellCount > 0) {
-      final bitsView = _bits.ptr.cast<Uint64>().asTypedList(bitWords);
+      // NOTE: The bit words go through ByteData: storing to an external
+      // Uint64List view crashed the Dart VM (3.6, arm64) with SIGBUS.
+      final bitsView =
+          ByteData.sublistView(_bits.ptr.asTypedList(bitWords * 8));
       for (var i = 0; i < bitWords; i++) {
-        final w = bitsView[i];
+        final w = bitsView.getUint64(i * 8, Endian.host);
         fillData.bits[fillData.bitTopPtr + i] =
             _bitsMsb ? _reverseBits64(w) : w;
       }

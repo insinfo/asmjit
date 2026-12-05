@@ -256,6 +256,20 @@ final class PipeDynamicRuntime extends PipeRuntime {
     funcs.get = _blPipeGenRuntimeGet;
   }
 
+  /// `PipeDynamicRuntime::_global` (created on first use).
+  static PipeDynamicRuntime get global => _global ??= PipeDynamicRuntime();
+  static PipeDynamicRuntime? _global;
+
+  /// Whether JIT pipelines can be generated and called on this host (an
+  /// x86-64 or AArch64 host; the port calls pipelines with native copies of
+  /// the pipeline data, see [JitPipelineCall]). Upstream builds without JIT
+  /// support (`BL_BUILD_NO_JIT`) use the static runtime instead.
+  static bool get isAvailable {
+    if (!JitPipelineCall.isSupported) return false;
+    final arch = Environment.host().arch;
+    return arch == Arch.x64 || arch == Arch.aarch64;
+  }
+
   /// The JIT runtime.
   JitRuntime get jitRuntime => _jitRuntime;
 

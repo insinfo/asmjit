@@ -146,9 +146,11 @@ static const BLFormat kFormats[3] = {BL_FORMAT_PRGB32, BL_FORMAT_XRGB32, BL_FORM
 
 int main(int argc, char** argv) {
   PipeRuntime* rt = &PipeStaticRuntime::_global;
-  bool jit = argc >= 3 && strcmp(argv[1], "jit") == 0;
+  // `jitref`: the inputs of the JIT mode rendered by the reference pipeline.
+  bool jit_ref = argc >= 2 && strcmp(argv[1], "jitref") == 0;
+  bool jit = jit_ref || (argc >= 3 && strcmp(argv[1], "jit") == 0);
   static JIT::PipeDynamicRuntime* jit_rt;
-  if (jit) {
+  if (jit && !jit_ref) {
     jit_rt = new JIT::PipeDynamicRuntime(PipeRuntimeFlags::kIsolated);
     jit_rt->_cpu_features.reset();
     add_profile(jit_rt->_cpu_features, argv[2]);
@@ -156,20 +158,24 @@ int main(int argc, char** argv) {
     rt = jit_rt;
   }
 
-  static uint8_t dst[64 * 16 * 4];
+  static uint8_t dst[320 * 16 * 4];
   static uint8_t src[16 * 16 * 4];
   static uint32_t lut[2048];
-  static BLBitWord bits[16 * 4];
-  static uint32_t cells[16 * 64];
+  static BLBitWord bits[16 * 8];
+  static uint32_t cells[16 * 320];
 
-  for (uint32_t k = 0; k < 3000; k++) {
+  // The JIT mode adds 600 cases (3000..3599) with wider destinations (up to
+  // 300 pixels) and analytic boxes that don't start at zero.
+  uint32_t case_count = jit ? 3600u : 3000u;
+  for (uint32_t k = 0; k < case_count; k++) {
+    bool wide = k >= 3000;
     Lcg r(1000 + k);
     g_line.clear();
 
     uint32_t dst_fmt = kFormats[r.below(3)];
     uint32_t comp_op = r.below(2) ? BL_COMP_OP_SRC_OVER : BL_COMP_OP_SRC_COPY;
     uint32_t fill_type = 1 + r.below(3);
-    uint32_t w = 1 + r.below(40);
+    uint32_t w = 1 + r.below(wide ? 300 : 40);
     uint32_t h = 1 + r.below(10);
     uint32_t dst_bpp = dst_fmt == BL_FORMAT_A8 ? 1 : 4;
     intptr_t dst_stride = intptr_t(w * dst_bpp + r.below(4));
@@ -333,7 +339,10 @@ int main(int argc, char** argv) {
       int x1 = 1 + int(r.below(w));
       int y0 = int(r.below(h));
       int y1 = y0 + 1 + int(r.below(h - uint32_t(y0)));
+      int x0 = wide ? int(r.below(uint32_t(x1))) : 0;
       put_i(fill_rule); put_i(x1); put_i(y0); put_i(y1);
+      if (wide)
+        put_i(x0);
 
       uint32_t required_width = (w + 1 + 4 + 3) & ~3u;
       uint32_t bit_words = ((required_width / 4) + 63) >> 6;
@@ -342,7 +351,7 @@ int main(int argc, char** argv) {
       memset(bits, 0, sizeof(bits));
       memset(cells, 0, sizeof(cells));
       for (int y = y0; y < y1; y++) {
-        for (uint32_t g = 0; g <= uint32_t(x1) / 4; g++) {
+        for (uint32_t g = uint32_t(x0) / 4; g <= uint32_t(x1) / 4; g++) {
           if (r.below(2)) {
             bits[uint32_t(y) * bit_words + g / 64] |= PrivateBitWordOps::index_as_mask(g % 64);
             for (uint32_t c = 0; c < 4; c++)
@@ -351,7 +360,7 @@ int main(int argc, char** argv) {
         }
       }
       fill_data.init_analytic(alpha, fill_rule, bits, bit_words * 8, cells, required_width * 4);
-      fill_data.analytic.box.reset(0, y0, x1, y1);
+      fill_data.analytic.box.reset(x0, y0, x1, y1);
     }
 
     DispatchData dd {};

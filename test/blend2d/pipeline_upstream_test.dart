@@ -72,11 +72,11 @@ const List<int> kFormats = <int>[
   BLFormat.kA8
 ];
 
-final Uint8List dst = Uint8List(64 * 16 * 4);
+final Uint8List dst = Uint8List(320 * 16 * 4);
 final Uint8List src = Uint8List(16 * 16 * 4);
 final Uint32List lut = Uint32List(2048);
-final Uint64List bits = Uint64List(16 * 4);
-final Uint32List cells = Uint32List(16 * 64);
+final Uint64List bits = Uint64List(16 * 8);
+final Uint32List cells = Uint32List(16 * 320);
 
 /// Makes the pixels of a [format] image valid: PRGB32 components are at
 /// most the alpha, XRGB32 alpha is 0xFF.
@@ -108,7 +108,10 @@ String runCase(int k, {PipeRuntime? runtime, bool validPixels = false}) {
   final int dstFmt = kFormats[r.below(3)];
   final int compOp = r.below(2) != 0 ? 0 : 1; // SrcOver : SrcCopy
   final int fillType = 1 + r.below(3);
-  final int w = 1 + r.below(40);
+  // Cases from 3000 (JIT tests only) are wider and their analytic boxes
+  // don't start at zero (tool/upstream_blend2d/pipeline_dump.cpp `jit`).
+  final bool wide = k >= 3000;
+  final int w = 1 + r.below(wide ? 300 : 40);
   final int h = 1 + r.below(10);
   final int dstBpp = dstFmt == BLFormat.kA8 ? 1 : 4;
   final int dstStride = w * dstBpp + r.below(4);
@@ -222,8 +225,16 @@ String runCase(int k, {PipeRuntime? runtime, bool validPixels = false}) {
 
   sig.addDstFormat(dstFmt);
   // The rendering context gives solid and gradient fills a PRGB32 source
-  // (the JIT compiler rejects `FormatExt::kNone`).
+  // (the JIT compiler rejects `FormatExt::kNone`); A8 destinations with
+  // XRGB32 pattern sources are simplified to a solid fill by the rendering
+  // context and are skipped, as pipeline_dump.cpp `jit` does.
   if (runtime != null && srcFmt == 0) srcFmt = BLFormat.kPRGB32;
+  if (runtime != null &&
+      dstFmt == BLFormat.kA8 &&
+      fetchKind == 1 &&
+      srcFmt == BLFormat.kXRGB32) {
+    return '${o.join(' ')} skip';
+  }
   sig.addSrcFormat(srcFmt);
   sig.addCompOp(compOp);
   sig.addFillType(fillType);
@@ -256,7 +267,9 @@ String runCase(int k, {PipeRuntime? runtime, bool validPixels = false}) {
     final int x1 = 1 + r.below(w);
     final int y0 = r.below(h);
     final int y1 = y0 + 1 + r.below(h - y0);
+    final int x0 = wide ? r.below(x1) : 0;
     o.addAll(<Object>[fillRule, x1, y0, y1]);
+    if (wide) o.add(x0);
 
     final int requiredWidth = (w + 1 + 4 + 3) & ~3;
     final int bitWords = ((requiredWidth ~/ 4) + 63) >> 6;
@@ -265,7 +278,7 @@ String runCase(int k, {PipeRuntime? runtime, bool validPixels = false}) {
     bits.fillRange(0, bits.length, 0);
     cells.fillRange(0, cells.length, 0);
     for (int y = y0; y < y1; y++) {
-      for (int g = 0; g <= x1 ~/ 4; g++) {
+      for (int g = x0 ~/ 4; g <= x1 ~/ 4; g++) {
         if (r.below(2) != 0) {
           bits[y * bitWords + g ~/ 64] |= 1 << (g % 64);
           for (int c = 0; c < 4; c++) {
@@ -276,7 +289,7 @@ String runCase(int k, {PipeRuntime? runtime, bool validPixels = false}) {
     }
     fillData.initAnalytic(
         alpha, fillRule, bits, 0, bitWords * 8, cells, 0, requiredWidth * 4);
-    fillData.box.reset(0, y0, x1, y1);
+    fillData.box.reset(x0, y0, x1, y1);
   }
 
   final DispatchData dd = DispatchData();

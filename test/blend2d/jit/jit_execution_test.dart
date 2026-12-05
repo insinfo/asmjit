@@ -5,15 +5,19 @@
 //
 // (b) with upstream's JIT pipelines (test/data/blend2d_pipeline_jit_
 //     <profile>.txt, tool/upstream_blend2d/pipeline_dump.cpp `jit`): every
-//     destination (and the cells and bits of analytic fills after the fill)
+//     destination (and the cells and bits of analytic fills after the fill;
+//     600 more cases with destinations up to 300 pixels wide and analytic
+//     boxes that don't start at zero)
 //     must be identical, for the profiles the host can execute (a64 on
 //     AArch64, SSE2/SSE4.1 on x86-64);
 // (a) with the reference pipeline, whose results are upstream's, for the
 //     host CPU and the other x86 profiles the host has (AVX2, AVX-512 with
 //     masked-op hints): identical destinations, except radial gradients,
 //     which may differ by 2 as upstream's bl_test_context_jit allows (FMA),
-//     and dithered gradients into A8 destinations, which upstream's JIT
-//     doesn't dither (checked by (b)).
+//     dithered gradients into A8 destinations, which upstream's JIT doesn't
+//     dither, and analytic SrcCopy fills of A8 destinations, where
+//     upstream's JIT differs from its reference depending on the alignment
+//     of the destination (both checked by (b)).
 //
 // Hosts without JIT pipelines (32-bit) skip the tests, as upstream falls
 // back to the static runtime.
@@ -25,7 +29,6 @@ import 'package:asmjit/src/blend2d/pipeline/jit/jit.dart';
 import 'package:test/test.dart';
 
 import '../../support/blend2d_jit.dart';
-import '../geometry_data.dart';
 import '../pipeline_upstream_test.dart' as cases;
 
 const List<int> _sse2 = [X86Feature.kSSE, X86Feature.kSSE2];
@@ -62,13 +65,16 @@ final String? _skip =
 /// Whether case [line] (a pipeline_upstream_test line) is run with JIT
 /// pipelines: A8 destinations with XRGB32 pattern sources are never
 /// compiled upstream (simplified to a solid fill by the rendering context).
+/// The cases of pipeline_upstream_test plus the 600 wider ones of the JIT
+/// data (pipeline_dump.cpp `jit`).
+const int _caseCount = 3600;
+
 bool _jitCase(String line) {
   final f = line.split(' ');
   return !(f[2] == '3' && f[8] == '1' && f[9] == '2');
 }
 
 void main() {
-  final lines = readData('blend2d_pipeline.txt');
   final host = CpuInfo.host();
 
   // (b) Upstream's JIT results.
@@ -93,14 +99,11 @@ void main() {
 
       var compared = 0;
       final failures = <String>[];
-      for (var k = 0; k < lines.length; k++) {
+      for (var k = 0; k < upstream.length; k++) {
         final expected = upstream[k]!;
-        if (!_jitCase(lines[k])) {
-          expect(expected, 'skip');
-          continue;
-        }
         final line = cases.runCase(k, runtime: rt, validPixels: true);
         final actual = jitExecTail(line);
+        if (actual == 'skip' && expected == 'skip') continue;
         if (actual != expected) {
           failures.add('case $k: $actual, upstream $expected\n  $line');
         }
@@ -109,7 +112,7 @@ void main() {
       expect(failures, isEmpty,
           reason: '${failures.length} fills differ:\n'
               '${failures.take(10).join('\n')}');
-      expect(compared, greaterThan(2500));
+      expect(compared, greaterThan(3000));
     }, skip: _skip ?? (has ? null : 'the host has no $name'));
   }
 
@@ -127,9 +130,9 @@ void main() {
 
       var compared = 0;
       final failures = <String>[];
-      for (var k = 0; k < lines.length; k++) {
-        if (!_jitCase(lines[k])) continue;
+      for (var k = 0; k < _caseCount; k++) {
         final refLine = cases.runCase(k, validPixels: true);
+        if (!_jitCase(refLine)) continue;
         if (refLine.endsWith('pending') || refLine.endsWith('NI')) continue;
         final f = refLine.split(' ');
         // f: 'f' k dstFmt compOp fillType w h dstStride fetchKind ...
@@ -137,6 +140,10 @@ void main() {
         final radial = gradient && f[9] == '1';
         final dither = gradient && f[11] == '2';
         if (dither && f[2] == '3') continue;
+        // Analytic SrcCopy fills of A8 destinations: upstream's JIT differs
+        // from its reference pipeline for some destination alignments
+        // (case 3409, `pipeline_dump jit` vs `jitref`; (b) checks the JIT).
+        if (f[2] == '3' && f[3] == '1' && f[4] == '3') continue;
 
         final refDst = Uint8List.fromList(cases.dst);
         final jitLine = cases.runCase(k, runtime: rt, validPixels: true);

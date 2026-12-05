@@ -23,6 +23,13 @@
 //     and writes test/data/blend2d_pipeline_jit_<profile>.txt: `<case>
 //     <hashes>` (the hashes ending the line; `skip`/`NI` as upstream).
 //
+//   dart run tool/gen_blend2d_jit_data.dart contextjit <build-dir> <name>
+//     Runs `context_dump` with CONTEXT_DUMP_JIT=1 (upstream's BLContext with
+//     JIT pipelines; run from the repository root, with the arm64 build for
+//     `a64`) and writes test/data/blend2d_context_jit_<name>.txt: the
+//     result of every scene of test/data/blend2d_context.txt
+//     (`<scene name> <result>`).
+//
 //   dart run tool/gen_blend2d_jit_data.dart compare <dump.txt> <profile> [n]
 //     Compares a raw dump with the port and prints the first [n] diffs.
 import 'dart:io';
@@ -103,6 +110,26 @@ Future<void> main(List<String> args) async {
         File('$_dataDir/blend2d_pipeline_jit_$name.txt')
             .writeAsStringSync(out.toString());
       }
+    case 'contextjit':
+      final r = Process.runSync('${args[1]}/context_dump', [],
+          environment: {'CONTEXT_DUMP_JIT': '1'});
+      final out = StringBuffer()
+        ..writeln('# Results of the scenes of blend2d_context.txt rendered by '
+            "upstream's BLContext with JIT pipelines (${args[2]}): "
+            '<scene> <result> (tool/gen_blend2d_jit_data.dart contextjit).');
+      for (final line in (r.stdout as String).split('\n')) {
+        final eq = line.indexOf(' = ');
+        if (eq < 0) {
+          if (line.startsWith('runtime')) out.writeln('# $line');
+          continue;
+        }
+        final bar = line.indexOf(' | ');
+        final name = line.substring(0, line.indexOf(' '));
+        out.writeln(
+            '$name ${bar < 0 ? line.substring(eq + 3) : line.substring(eq + 3, bar)}');
+      }
+      File('$_dataDir/blend2d_context_jit_${args[2]}.txt')
+          .writeAsStringSync(out.toString());
     case 'compare':
       final parsed = jitListingParse(File(args[1]).readAsStringSync());
       final p = jitProfileByName(args[2]);

@@ -124,7 +124,13 @@ final class SceneRunner {
   final List<String> results = <String>[];
   final List<BLContextCookie> cookies = <BLContextCookie>[];
 
-  SceneRunner(this.face, String line) : t = Tokens(line);
+  /// The create flags of the context (upstream recorded the scenes with
+  /// the JIT disabled; test/blend2d/jit/ renders them with JIT pipelines).
+  final int createFlags;
+
+  SceneRunner(this.face, String line,
+      {this.createFlags = BLContextCreateFlags.kDisableJit})
+      : t = Tokens(line);
 
   int x32() => int.parse(t.s(), radix: 16);
   int x64() {
@@ -525,8 +531,7 @@ final class SceneRunner {
     final int bgSeed = x32();
     dst = genImage(w, h, fmt, bgSeed);
 
-    final BLResult r = ctx.begin(
-        dst, BLContextCreateInfo(flags: BLContextCreateFlags.kDisableJit));
+    final BLResult r = ctx.begin(dst, BLContextCreateInfo(flags: createFlags));
     if (r != BLResultCode.kSuccess) throw StateError('begin failed: $r');
 
     while (t.peek() != '=') {

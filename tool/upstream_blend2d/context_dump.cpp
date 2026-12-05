@@ -2,6 +2,10 @@
 // context) renders for a corpus of scenes (test/data/blend2d_context.txt,
 // compared by test/blend2d/context_upstream_test.dart).
 //
+// With CONTEXT_DUMP_JIT=1 in the environment the contexts use the JIT
+// pipelines instead (test/blend2d/jit/jit_context_test.dart, data generated
+// by tool/gen_blend2d_jit_data.dart `contextjit`).
+//
 // The context is created with BL_CONTEXT_CREATE_FLAG_DISABLE_JIT, so it uses
 // the static (reference) pipeline runtime like the Dart port; the first line
 // (`runtime ...`) records the runtime type the context picked (0 = static).
@@ -1243,7 +1247,7 @@ static bool begin_scene(Scene& s, const char* name, int w, int h, uint32_t fmt, 
   gen_image(s.dst, w, h, fmt, bgSeed);
 
   BLContextCreateInfo cci {};
-  cci.flags = BL_CONTEXT_CREATE_FLAG_DISABLE_JIT;
+  cci.flags = getenv("CONTEXT_DUMP_JIT") ? 0u : BL_CONTEXT_CREATE_FLAG_DISABLE_JIT;
   BLResult r = s.ctx.begin(s.dst, cci);
   if (r != BL_SUCCESS) {
     fprintf(stderr, "begin failed: %08X\n", r);
@@ -1606,7 +1610,7 @@ int main() {
   {
     BLImage img(4, 4, BL_FORMAT_PRGB32);
     BLContextCreateInfo cci {};
-    cci.flags = BL_CONTEXT_CREATE_FLAG_DISABLE_JIT;
+    cci.flags = getenv("CONTEXT_DUMP_JIT") ? 0u : BL_CONTEXT_CREATE_FLAG_DISABLE_JIT;
     BLContext ctx(img, cci);
     BLRasterContextImpl* impl = static_cast<BLRasterContextImpl*>(ctx._impl());
     put_s("runtime");
