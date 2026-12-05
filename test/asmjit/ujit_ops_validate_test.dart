@@ -114,6 +114,13 @@ void _group<T extends Enum>(String name, List<T> ops,
 
 X86Mem _m(X86Gp p, [int off = 0]) => X86Mem.baseDisp(p, off);
 
+/// `new_vec_array(arr, 2, uc.vec_width(), name)`.
+VecArray _arr(UniCompiler uc, String name) {
+  final out = VecArray();
+  uc.newVecArray(out, 2, uc.vecWidth, name);
+  return out;
+}
+
 void main() {
   _group<UniOpVV>('UniOpVV', UniOpVV.values, [
     ('dst', (uc, p, op) => uc.emit2v(op, uc.newVec('d'), uc.newVec('a'))),
@@ -232,9 +239,8 @@ void main() {
       ),
     (
       'OpArray',
-      (uc, p, op) => uc.emitVM(
-          op, uc.newVecArray(2, uc.vecWidth, 'd'), _m(p, 8),
-          alignment: Alignment.natural)
+      (uc, p, op) =>
+          uc.emitVM(op, _arr(uc, 'd'), _m(p, 8), alignment: Alignment.natural)
     ),
   ]);
 
@@ -257,9 +263,8 @@ void main() {
       ),
     (
       'OpArray',
-      (uc, p, op) => uc.emitMV(
-          op, _m(p, 8), uc.newVecArray(2, uc.vecWidth, 's'),
-          alignment: Alignment.natural)
+      (uc, p, op) =>
+          uc.emitMV(op, _m(p, 8), _arr(uc, 's'), alignment: Alignment.natural)
     ),
   ]);
 

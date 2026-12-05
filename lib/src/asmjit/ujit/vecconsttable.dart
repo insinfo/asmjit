@@ -18,14 +18,44 @@ class VecConst {
   /// The name of the field in upstream's `VecConstTable`.
   final String name;
 
-  /// The first 16 bytes of the constant (a 128-bit lane, little endian).
+  /// The first 16 bytes of the constant (a 128-bit lane, little endian), or
+  /// all the bytes of a [VecConst.raw] field.
   final Uint8List lane;
 
   /// Whether the constant is `VecConstNative` (32 bytes on x86, 16 bytes on
-  /// AArch64: the 128-bit lane repeated); otherwise it is `VecConst128`.
+  /// AArch64: the 128-bit lane repeated); otherwise it is `VecConst128` (or
+  /// a [VecConst.raw] field).
   final bool native;
 
-  VecConst._(this.name, this.lane, this.native);
+  /// The alignment of a [VecConst.raw] field (0 for the other constants,
+  /// which are aligned to their size).
+  final int rawAlignment;
+
+  VecConst._(this.name, this.lane, this.native) : rawAlignment = 0;
+
+  /// Any other field of a struct derived from `VecConstTable` (a derived
+  /// table can hold `VecConst256`, `VecConst512` or plain arrays such as
+  /// `uint64_t[65]`): [bytes] placed at the next multiple of [alignment].
+  VecConst.raw(this.name, Uint8List bytes, {required int alignment})
+      : lane = bytes,
+        native = false,
+        rawAlignment = alignment;
+
+  /// `VecConstNative<uint64_t> {{ REPEAT_128B(l, h) }}`: a native constant
+  /// whose 128-bit lane is [l] (low) and [h] (high), repeated.
+  factory VecConst.native128x64(String name, int h, int l) {
+    final d = ByteData(16)
+      ..setUint64(0, l, Endian.little)
+      ..setUint64(8, h, Endian.little);
+    return VecConst._(name, d.buffer.asUint8List(), true);
+  }
+
+  /// Whether this is a [VecConst.raw] field.
+  bool get isRaw => rawAlignment != 0;
+
+  /// The alignment of the field in a table whose native width is
+  /// [nativeWidth] bytes.
+  int alignIn(int nativeWidth) => isRaw ? rawAlignment : sizeIn(nativeWidth);
 
   /// `make_const<VecConstNative<uint64_t>>(v)`: [v] in every 64-bit element.
   factory VecConst.native64(String name, int v) {
@@ -50,11 +80,13 @@ class VecConst {
 
   /// The size of the constant in a table whose native width is
   /// [nativeWidth] bytes.
-  int sizeIn(int nativeWidth) => native ? nativeWidth : 16;
+  int sizeIn(int nativeWidth) =>
+      isRaw ? lane.length : (native ? nativeWidth : 16);
 
   /// The bytes of the constant in a table whose native width is
   /// [nativeWidth] bytes.
   Uint8List bytesIn(int nativeWidth) {
+    if (isRaw) return lane;
     final n = sizeIn(nativeWidth);
     final out = Uint8List(n);
     for (var i = 0; i < n; i += 16) {
@@ -198,29 +230,55 @@ class VecConstTable {
   late final int size;
   int _address = 0;
 
-  VecConstTable._(List<VecConst> entries, this.nativeWidth)
+  VecConstTable._(List<VecConst> entries, this.nativeWidth,
+      {VecConstTable? base, int minStructAlignment = 16})
       : entries = List.unmodifiable(entries) {
     // Struct layout: every field is aligned to its size (`ASMJIT_ALIGNAS`),
-    // and so is the struct.
+    // and so is the struct. The fields of a derived struct follow the base
+    // subobject (`sizeof(base)` bytes).
     var offset = 0;
-    var align = 16;
-    for (final c in this.entries) {
+    var align = minStructAlignment;
+    var first = 0;
+    if (base != null) {
+      for (final c in base.entries) {
+        _offsets[c] = base._offsets[c]!;
+      }
+      offset = base.size;
+      first = base.entries.length;
+      if (base._align > align) align = base._align;
+    }
+    for (var i = first; i < this.entries.length; i++) {
+      final c = this.entries[i];
       final n = c.sizeIn(nativeWidth);
-      offset = (offset + n - 1) & ~(n - 1);
+      final a = c.alignIn(nativeWidth);
+      offset = (offset + a - 1) & ~(a - 1);
       if (_offsets.containsKey(c)) {
         throw ArgumentError('duplicate constant ${c.name}');
       }
       _offsets[c] = offset;
       offset += n;
-      if (n > align) align = n;
+      if (a > align) align = a;
     }
+    _align = align;
     size = (offset + align - 1) & ~(align - 1);
   }
+
+  /// The alignment of the struct.
+  late final int _align;
 
   /// A table with the constants of [base] followed by [extra] (a struct
   /// derived from `VecConstTable`).
   factory VecConstTable.extend(VecConstTable base, List<VecConst> extra) =>
-      VecConstTable._([...base.entries, ...extra], base.nativeWidth);
+      VecConstTable._([...base.entries, ...extra], base.nativeWidth,
+          base: base);
+
+  /// The constructor of a class that models a struct derived from
+  /// [base] (its fields followed by [extra]); the struct is aligned to at
+  /// least [minStructAlignment] bytes (`BL_ALIGN_TYPE(T, 64)` upstream).
+  VecConstTable.derived(VecConstTable base, List<VecConst> extra,
+      {int minStructAlignment = 16})
+      : this._([...base.entries, ...extra], base.nativeWidth,
+            base: base, minStructAlignment: minStructAlignment);
 
   /// Whether [c] is a constant of this table.
   bool contains(VecConst c) => _offsets.containsKey(c);

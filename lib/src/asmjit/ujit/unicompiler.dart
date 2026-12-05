@@ -610,29 +610,58 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
   /// A new ZMM register (Dart convenience for `new_vec512()`).
   X86Zmm newZmm([String? name]) => (cc as X86Compiler).newZmm(name);
 
-  /// `new_vec_array(dst, n, vw, name)`: [n] vector registers named
-  /// `<name><i>`.
-  VecArray newVecArray(int n, VecWidth vw, String name) {
+  /// `new_vec_array(dst, n, vw, [prefix,] name)`: [dst] becomes [n] new
+  /// vector registers of width [vw] named `<prefix><name><i>`.
+  void newVecArray(OpArray dst, int n, VecWidth vw, String name,
+      {String prefix = ''}) {
     assert(n <= OpArray.kMaxSize);
-    final out = VecArray();
     for (var i = 0; i < n; i++) {
-      out._v[i] = newVecWithWidth(vw, '$name$i');
+      dst._v[i] = newVecWithWidth(vw, '$prefix$name$i');
     }
-    out._size = n;
-    return out;
+    dst._size = n;
   }
 
+  /// `new_vec_array(dst, n, ref, [prefix,] name)`: [dst] becomes [n] new
+  /// vector registers like [ref].
+  void newVecArrayLike(OpArray dst, int n, BaseReg ref, String name,
+          {String prefix = ''}) =>
+      newVecArray(dst, n, VecWidthUtils.vecWidthOf(ref), name, prefix: prefix);
+
   /// `new_vec128_array()`.
-  VecArray newVec128Array(int n, String name) =>
-      newVecArray(n, VecWidth.k128, name);
+  void newVec128Array(OpArray dst, int n, String name, {String prefix = ''}) =>
+      newVecArray(dst, n, VecWidth.k128, name, prefix: prefix);
 
   /// `new_vec256_array()`.
-  VecArray newVec256Array(int n, String name) =>
-      newVecArray(n, VecWidth.k256, name);
+  void newVec256Array(OpArray dst, int n, String name, {String prefix = ''}) =>
+      newVecArray(dst, n, VecWidth.k256, name, prefix: prefix);
 
   /// `new_vec512_array()`.
-  VecArray newVec512Array(int n, String name) =>
-      newVecArray(n, VecWidth.k512, name);
+  void newVec512Array(OpArray dst, int n, String name, {String prefix = ''}) =>
+      newVecArray(dst, n, VecWidth.k512, name, prefix: prefix);
+
+  /// `new_similar_reg(ref, name)`: a new virtual register of the type of
+  /// [ref].
+  BaseReg newSimilarReg(BaseReg ref, [String? name]) {
+    if (ref.isGp) {
+      return ref.size == 8 ? newGp64(name) : newGp32(name);
+    }
+    if (isArmFamily) {
+      return switch (ref.size) {
+        4 => newVec128F32x1(name),
+        8 => newVec128F64x1(name),
+        _ => newVec128(name),
+      };
+    }
+    return newVecWithWidth(VecWidthUtils.vecWidthOf(ref), name);
+  }
+
+  /// `rename(op_array, [prefix,] name)`.
+  void rename(OpArray opArray, String name, {String prefix = ''}) {
+    for (var i = 0; i < opArray.size; i++) {
+      final reg = opArray[i] as BaseReg;
+      cc.virtRegById(reg.id)?.name = '$prefix$name$i';
+    }
+  }
 
   /// A stack area of [size] bytes (`cc->new_stack()`).
   BaseMem newStack(int size, int alignment, [String? name]) => isArmFamily
@@ -724,7 +753,20 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
   // [Constants]
   // ============================================================================
 
+  /// `_common_table_ptr`: the register holding the address of the constant
+  /// table plus [commonTableOffset] (null until a constant is addressed or
+  /// [initVecConstTablePtr] is called).
+  BaseReg? get commonTablePtr => _commonTablePtr;
+
+  /// `_common_table_offset`.
+  int get commonTableOffset => _commonTableOffset;
+
+  /// `ct_ptr()`: the address of the constant table.
+  int get ctPtr => ct.address;
+
   /// `_init_vec_const_table_ptr()`.
+  void initVecConstTablePtr() => _initVecConstTablePtr();
+
   void _initVecConstTablePtr() {
     if (_commonTablePtr != null) return;
     final ctAddr = ct.address;
@@ -856,10 +898,14 @@ class UniCompiler extends UniCompilerBase with UniCompilerX86, UniCompilerA64 {
       ? similarTo.vecWidth
       : VecWidthUtils.vecWidthOf(similarTo as BaseReg);
 
-  /// `_get_mem_const()`: the memory operand of [c] in the constant table.
-  BaseMem _getMemConst(VecConst c) {
+  BaseMem _getMemConst(VecConst c) => getMemConst(c);
+
+  /// `_get_mem_const(c)`: the memory operand of [c] in the constant table;
+  /// [byteOffset] addresses an element of a constant (upstream passes the
+  /// address of any byte of the table, such as `&table.array[i]`).
+  BaseMem getMemConst(VecConst c, [int byteOffset = 0]) {
     // Make sure we are addressing a constant from the `ct` constant pool.
-    final offset = ct.offsetOf(c);
+    final offset = ct.offsetOf(c) + byteOffset;
     final ctAddr = ct.address;
 
     if (isX86Family && is32Bit) {
@@ -1515,6 +1561,30 @@ class OpArray {
 
   int get size => _size;
   int get maxSize => kMaxSize;
+
+  /// `reset()`.
+  void reset() {
+    _v.fillRange(0, kMaxSize, NoneOperand.instance);
+    _size = 0;
+  }
+
+  /// `init(op0, op1, ...)`: the operands of [ops].
+  void init(List<Operand> ops) {
+    if (ops.length > kMaxSize) throw ArgumentError('OpArray size too large');
+    for (var i = 0; i < ops.length; i++) {
+      _v[i] = ops[i];
+    }
+    _size = ops.length;
+  }
+
+  /// `init(const OpArray& other)`.
+  void initFrom(OpArray other) {
+    for (var i = 0; i < other._size; i++) {
+      _v[i] = other._v[i];
+    }
+    _size = other._size;
+  }
+
   bool get isEmpty => _size == 0;
   bool get isScalar => _size == 1;
   bool get isVector => _size > 1;

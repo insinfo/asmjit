@@ -4,10 +4,14 @@
 
 import 'dart:math' as math;
 
+import '../arm/a64.dart';
+import '../core/labels.dart';
+import '../core/operand.dart';
 import '../core/reg_type.dart';
 import '../core/reg_utils.dart';
 import '../core/compiler.dart';
 import '../core/type.dart';
+import '../x86/x86_operands.dart';
 
 /// Data alignment in bytes (`enum class Alignment : uint32_t`).
 ///
@@ -202,6 +206,90 @@ class Swizzle4 {
   bool operator ==(Object other) => other is Swizzle4 && value == other.value;
   @override
   int get hashCode => value.hashCode;
+}
+
+// Memory operands
+// ---------------
+
+/// `mem_ptr(base, disp)`: `x86::ptr(base, disp)` or `a64::ptr(base, disp)`
+/// depending on the architecture of [base].
+BaseMem memPtr(BaseReg base, [int disp = 0]) =>
+    base is A64Gp ? A64Mem.baseOffset(base, disp) : X86Mem.baseDisp(base, disp);
+
+/// `mem_ptr(base, index, shift, disp)`: `x86::ptr(base, index, shift, disp)`
+/// or `a64::ptr(base, index, a64::lsl(shift))` (AArch64 has no
+/// displacement in this form, [disp] must be zero).
+BaseMem memPtrIndex(BaseReg base, BaseReg index,
+    [int shift = 0, int disp = 0]) {
+  if (base is A64Gp) {
+    assert(disp == 0);
+    return A64Mem.baseIndex(base, index as A64Gp, shift: shift);
+  }
+  return X86Mem.baseIndexScale(base, index, 1 << shift, disp: disp);
+}
+
+/// `mem_ptr(label, disp)` (the architecture is given by [a64]).
+BaseMem memPtrLabel(Label label, {int disp = 0, required bool a64}) =>
+    a64 ? A64Mem.label(label, disp) : X86Mem(label: label, displacement: disp);
+
+/// The mutators of upstream's `Mem` used by UJIT users, as copies (the
+/// port's memory operands are immutable).
+extension UjitMemOps on BaseMem {
+  /// A copy whose access size is [size] (`set_size()`).
+  BaseMem cloneWithSize(int size) {
+    final m = this;
+    if (m is X86Mem) return m.withSize(size);
+    final a = m as A64Mem;
+    return A64Mem.raw(
+        base: a.base,
+        displacement: a.displacement,
+        index: a.index,
+        shift: a.shift,
+        addrMode: a.addrMode,
+        size: size,
+        extend: a.extend,
+        label: a.label,
+        regHome: a.regHome);
+  }
+
+  /// `clone_adjusted(off)`: a copy whose displacement is increased by
+  /// [off].
+  BaseMem cloneAdjusted(int off) => cloneWithOffset(displacement + off);
+
+  /// A copy whose displacement is [offset] (`set_offset()`).
+  BaseMem cloneWithOffset(int offset) {
+    final m = this;
+    if (m is X86Mem) return m.withDisplacement(offset);
+    final a = m as A64Mem;
+    return A64Mem.raw(
+        base: a.base,
+        displacement: offset,
+        index: a.index,
+        shift: a.shift,
+        addrMode: a.addrMode,
+        size: a.size,
+        extend: a.extend,
+        label: a.label,
+        regHome: a.regHome);
+  }
+
+  /// A copy with the index register [index] shifted by [shift]
+  /// (`set_index(index)` + `set_shift(shift)`).
+  BaseMem cloneWithIndex(BaseReg index, [int shift = 0]) {
+    final m = this;
+    if (m is X86Mem) return m.withIndex(index, 1 << shift);
+    final a = m as A64Mem;
+    return A64Mem.raw(
+        base: a.base,
+        displacement: a.displacement,
+        index: index as A64Gp,
+        shift: shift,
+        addrMode: a.addrMode,
+        size: a.size,
+        extend: a.extend,
+        label: a.label,
+        regHome: a.regHome);
+  }
 }
 
 // Helpers
