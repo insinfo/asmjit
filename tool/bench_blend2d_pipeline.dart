@@ -2,15 +2,19 @@
 // same workloads as tool/upstream_blend2d/pipeline_bench.cpp:
 //
 //   dart compile exe tool/bench_blend2d_pipeline.dart -o /tmp/bench_pipe
-//   /tmp/bench_pipe [jit|jitnative]
+//   /tmp/bench_pipe [jit|jitcopy|jitnative]
 //
 // Each line prints the best of 10 rounds (the machine may be busy) and the
 // FNV-1a hash of the destination after one fill of the initial image, which
 // must match upstream's.
 //
 // `jit`: the port's JIT pipelines (PipeDynamicRuntime, host CPU) called as
-// the rendering context calls them (the pipeline data is marshalled to
-// native memory and the destination copied back on every call);
+// the rendering context calls them: the pipeline data is marshalled to
+// native memory on every call, the pixels, the source and the analytic
+// bit/cell buffers are native memory used in place (as images and the
+// context's zero buffer); `jitcopy` uses Dart buffers instead, which are
+// copied to native memory and back on every call (the path of external
+// Dart pixel data);
 // `jitnative`: the same pipelines called on native data (marshalled once),
 // the pipeline alone (`pipeline_bench jit` measures upstream's).
 
@@ -28,6 +32,7 @@ import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart';
 import 'package:asmjit/src/blend2d/pipeline/piperuntime.dart';
 import 'package:asmjit/src/blend2d/pipeline/reference/fixedpiperuntime.dart';
 import 'package:asmjit/src/blend2d/pixelops/interpolation.dart';
+import 'package:asmjit/src/blend2d/support/nativememory.dart';
 
 const int w = 512;
 const int h = 512;
@@ -43,9 +48,12 @@ int _fnv1a(Uint8List p) {
 void main(List<String> args) {
   final String mode = args.isEmpty ? 'ref' : args[0];
   final bool jit = mode != 'ref';
+  // Native buffers (as BLImage pixels and the context's zero buffer).
+  final bool native = mode != 'jitcopy';
+  Uint8List bytes(int n) => native ? NativeMemory.allocBytes(n) : Uint8List(n);
   final Uint8List init = Uint8List(w * h * 4);
   final ByteData ibd = ByteData.sublistView(init);
-  final Uint8List src = Uint8List(64 * 64 * 4);
+  final Uint8List src = bytes(64 * 64 * 4);
   final ByteData sbd = ByteData.sublistView(src);
   int s = 1;
   for (int i = 0; i < w * h; i++) {
@@ -56,7 +64,7 @@ void main(List<String> args) {
     s = (s * 1664525 + 1013904223) & 0xFFFFFFFF;
     sbd.setUint32(i * 4, s | 0xFF000000, Endian.little);
   }
-  final Uint8List dst = Uint8List.fromList(init);
+  final Uint8List dst = bytes(init.length)..setAll(0, init);
   final Uint32List lut = Uint32List(256);
   interpolatePrgb32(
       lut,
@@ -77,8 +85,11 @@ void main(List<String> args) {
       ],
       2);
 
-  final Uint64List bits = Uint64List(h * 4);
-  final Uint32List cells = Uint32List(h * (w + 8));
+  final Uint64List bits =
+      native ? NativeMemory.allocUint64(h * 4, slack: 512) : Uint64List(h * 4);
+  final Uint32List cells = native
+      ? NativeMemory.allocUint32(h * (w + 8), slack: 4096)
+      : Uint32List(h * (w + 8));
 
   final ContextData ctx = ContextData();
   ctx.dst.pixelData = dst;
