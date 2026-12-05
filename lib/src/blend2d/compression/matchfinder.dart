@@ -38,7 +38,24 @@ void matchfinderRebase(Int16List data, int numEntries) {
   // negative, clear all bits except the sign bit; this changes the value to
   // -32768. Otherwise, set the sign bit; this is equivalent to subtracting
   // 32768.
-  for (var i = 0; i < numEntries; i++) {
+  //
+  // The port does it four entries at a time (the role of upstream's SIMD
+  // variants) with 16-bit lanes of 64-bit words: `m` is 0x7FFF in the lanes
+  // that are negative, so `(w | 0x8000) & ~m` gives 0x8000 (-32768) there
+  // and `v | 0x8000` (`v - 32768`) elsewhere.
+  var i = 0;
+  if ((data.offsetInBytes & 7) == 0) {
+    const int signs = 0x8000800080008000;
+    final Uint64List words =
+        data.buffer.asUint64List(data.offsetInBytes, numEntries >> 2);
+    for (var j = 0; j < words.length; j++) {
+      final int w = words[j];
+      final int m = ((w & signs) >>> 15) * 0x7FFF;
+      words[j] = (w | signs) & ~m;
+    }
+    i = words.length << 2;
+  }
+  for (; i < numEntries; i++) {
     final v = data[i];
     data[i] = v < 0 ? kMatchfinderWindowSizeNeg : v - kMatchfinderWindowSize;
   }
