@@ -117,6 +117,11 @@ String stringifyFetchType(int value) => switch (value) {
       _ => '<Unknown>',
     };
 
+/// Whether [compileFillFuncCode] rethrows the errors of rejected pipelines
+/// (a debugging aid; by default it returns false as upstream returns
+/// `nullptr`).
+bool jitCompileRethrow = false;
+
 /// Compiles the pipeline of [signature] into [code] - the body of
 /// `PipeDynamicRuntime::_compile_fill_func()` up to `cc.finalize()` (the
 /// final code is serialized to an assembler attached to [code], so a logger
@@ -185,6 +190,7 @@ bool compileFillFuncCode(CodeHolder code, int signature,
   } on StateError {
     rethrow;
   } on Object {
+    if (jitCompileRethrow) rethrow;
     return false;
   }
 
@@ -199,6 +205,7 @@ bool compileFillFuncCode(CodeHolder code, int signature,
     rethrow;
   } on Object {
     // An instruction the assembler rejects (upstream's error handler).
+    if (jitCompileRethrow) rethrow;
     return false;
   }
   return eh._err == AsmJitError.ok;
@@ -375,7 +382,7 @@ int _blPipeGenRuntimeTest(PipeRuntime self_, int signature, DispatchData out,
   // NOTE: This is not traced by bl_make_error() as this case is expected.
   if (fillFunc == null) return BLResultCode.kErrorNoEntry;
 
-  out.init(_nativeFillFuncAdapter(fillFunc));
+  out.init(_nativeFillFuncAdapter(fillFunc, signature));
   cache?.store(signature, out);
   return BLResultCode.kSuccess;
 }
@@ -386,13 +393,13 @@ int _blPipeGenRuntimeGet(PipeRuntime self_, int signature, DispatchData out,
   final fillFunc = self.fillFunc(signature);
   if (fillFunc == null) return BLResultCode.kErrorInvalidState;
 
-  out.init(_nativeFillFuncAdapter(fillFunc));
+  out.init(_nativeFillFuncAdapter(fillFunc, signature));
   cache?.store(signature, out);
   return BLResultCode.kSuccess;
 }
 
 /// A [FillFunc] that runs the native pipeline [func] on the Dart pipeline
 /// data (marshalled to native memory by [JitPipelineCall]).
-FillFunc _nativeFillFuncAdapter(JitFunction func) =>
+FillFunc _nativeFillFuncAdapter(JitFunction func, int signature) =>
     (ContextData ctxData, FillData fillData, FetchData fetchData) =>
-        JitPipelineCall.run(func, ctxData, fillData, fetchData);
+        JitPipelineCall.run(func, ctxData, fillData, fetchData, signature);

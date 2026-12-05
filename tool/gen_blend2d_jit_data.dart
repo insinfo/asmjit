@@ -16,6 +16,13 @@
 //     test prints as a diff when a hash differs. With FULL=<dir> the raw
 //     dumps are also kept in <dir>/<profile>.txt.
 //
+//   dart run tool/gen_blend2d_jit_data.dart jitexec <build-dir> <profile>...
+//     Runs `pipeline_dump jit <profile>` (upstream JIT pipelines executed
+//     on the random fills of test/blend2d/pipeline_upstream_test.dart; x86
+//     profiles sse2/sse41 with the x86_64 build, a64 with the arm64 build)
+//     and writes test/data/blend2d_pipeline_jit_<profile>.txt: `<case>
+//     <hashes>` (the hashes ending the line; `skip`/`NI` as upstream).
+//
 //   dart run tool/gen_blend2d_jit_data.dart compare <dump.txt> <profile> [n]
 //     Compares a raw dump with the port and prints the first [n] diffs.
 import 'dart:io';
@@ -80,6 +87,21 @@ Future<void> main(List<String> args) async {
         File('$_dataDir/blend2d_jit_listing_$name.txt')
             .writeAsStringSync(out.toString());
         print('$name: ${parsed.length} listings');
+      }
+    case 'jitexec':
+      for (final name in args.skip(2)) {
+        final r = Process.runSync('${args[1]}/pipeline_dump', ['jit', name]);
+        final out = StringBuffer()
+          ..writeln('# Upstream JIT pipelines ($name) on the cases of '
+              'pipeline_upstream_test.dart (tool/gen_blend2d_jit_data.dart '
+              'jitexec): <case> <tail of the pipeline_dump line>.');
+        for (final line in (r.stdout as String).split('\n')) {
+          if (line.isEmpty) continue;
+          final f = line.split(' ');
+          out.writeln('${f[1]} ${jitExecTail(line)}');
+        }
+        File('$_dataDir/blend2d_pipeline_jit_$name.txt')
+            .writeAsStringSync(out.toString());
       }
     case 'compare':
       final parsed = jitListingParse(File(args[1]).readAsStringSync());

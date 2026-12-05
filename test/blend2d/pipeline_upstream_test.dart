@@ -11,6 +11,7 @@ import 'package:asmjit/src/blend2d/core/format.dart';
 import 'package:asmjit/src/blend2d/core/gradient.dart';
 import 'package:asmjit/src/blend2d/core/matrix.dart';
 import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart';
+import 'package:asmjit/src/blend2d/pipeline/piperuntime.dart';
 import 'package:asmjit/src/blend2d/pipeline/reference/fixedpiperuntime.dart';
 import 'package:asmjit/src/blend2d/pixelops/interpolation.dart';
 import 'package:test/test.dart';
@@ -77,7 +78,30 @@ final Uint32List lut = Uint32List(2048);
 final Uint64List bits = Uint64List(16 * 4);
 final Uint32List cells = Uint32List(16 * 64);
 
-String runCase(int k) {
+/// Makes the pixels of a [format] image valid: PRGB32 components are at
+/// most the alpha, XRGB32 alpha is 0xFF.
+void makeValidPixels(Uint8List p, int format, int w, int h, int stride) {
+  if (format == BLFormat.kA8) return;
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      final int i = y * stride + x * 4;
+      if (format == BLFormat.kXRGB32) {
+        p[i + 3] = 0xFF;
+      } else {
+        for (int c = 0; c < 3; c++) {
+          if (p[i + c] > p[i + 3]) p[i + c] = p[i + 3];
+        }
+      }
+    }
+  }
+}
+
+/// Runs case [k] with the reference runtime, or with [runtime] (the JIT
+/// execution test, test/blend2d/jit/). With [validPixels] the random
+/// pixels are made valid for their format after they are drawn
+/// (premultiplied PRGB32, opaque XRGB32), as JIT and reference pipelines
+/// only agree on valid pixels.
+String runCase(int k, {PipeRuntime? runtime, bool validPixels = false}) {
   final Lcg r = Lcg(1000 + k);
   final List<Object> o = <Object>['f'];
 
@@ -91,6 +115,7 @@ String runCase(int k) {
   for (int i = 0; i < dstStride * h; i++) {
     dst[i] = r.next() >>> 24;
   }
+  if (validPixels) makeValidPixels(dst, dstFmt, w, h, dstStride);
   o.addAll(<Object>[k, dstFmt, compOp, fillType, w, h, dstStride]);
 
   final ContextData ctx = ContextData();
@@ -111,6 +136,15 @@ String runCase(int k) {
 
   if (fetchKind == 0) {
     fetchData.solid.prgb32 = r.next();
+    if (validPixels) {
+      final Uint8List c = Uint8List(4)
+        ..buffer
+            .asByteData()
+            .setUint32(0, fetchData.solid.prgb32, Endian.little);
+      makeValidPixels(c, BLFormat.kPRGB32, 1, 1, 4);
+      fetchData.solid.prgb32 =
+          c.buffer.asByteData().getUint32(0, Endian.little);
+    }
     o.add(x32(fetchData.solid.prgb32));
   } else if (fetchKind == 1) {
     srcFmt = kFormats[r.below(3)];
@@ -121,6 +155,7 @@ String runCase(int k) {
     for (int i = 0; i < sstride * sh; i++) {
       src[i] = r.next() >>> 24;
     }
+    if (validPixels) makeValidPixels(src, srcFmt, sw, sh, sstride);
     final int em = r.below(9);
     final int quality = r.below(2);
     final int sub = r.below(3);
@@ -186,6 +221,9 @@ String runCase(int k) {
   if (sig.hasPendingFlag) return '${o.join(' ')} pending';
 
   sig.addDstFormat(dstFmt);
+  // The rendering context gives solid and gradient fills a PRGB32 source
+  // (the JIT compiler rejects `FormatExt::kNone`).
+  if (runtime != null && srcFmt == 0) srcFmt = BLFormat.kPRGB32;
   sig.addSrcFormat(srcFmt);
   sig.addCompOp(compOp);
   sig.addFillType(fillType);
@@ -242,7 +280,7 @@ String runCase(int k) {
   }
 
   final DispatchData dd = DispatchData();
-  final PipeStaticRuntime rt = PipeStaticRuntime.global;
+  final PipeRuntime rt = runtime ?? PipeStaticRuntime.global;
   final int res = rt.funcs.get!(rt, sig.value, dd, null);
   if (res != 0) {
     o.add('NI');

@@ -260,3 +260,14 @@ Map<int, String> jitListingParse(String text) {
   flush();
   return out;
 }
+
+/// The tail of a pipeline_dump / pipeline_upstream_test line that holds the
+/// results: the destination hash (plus the bits and cells hashes of
+/// analytic fills), or `skip`, `NI`, `pending`.
+String jitExecTail(String line) {
+  final f = line.split(' ');
+  final last = f.last;
+  if (last == 'skip' || last == 'NI' || last == 'pending') return last;
+  final analytic = f[4] == '3';
+  return f.sublist(f.length - (analytic ? 3 : 1)).join(' ');
+}

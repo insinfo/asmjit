@@ -15,6 +15,17 @@
 // the fill (and of the cells and bits for analytic fills, which the fill
 // must clear). Conic gradients are not used (their setup calls libm).
 //
+// `pipeline_dump jit <profile>` runs the same cases with upstream's JIT
+// pipelines (an isolated PipeDynamicRuntime with the CPU features of
+// <profile>: sse2, sse41 on x86_64 builds, a64 on arm64 builds; no CpuHints)
+// instead (test/data/blend2d_pipeline_jit_<profile>.txt, compared by
+// test/blend2d/jit/jit_execution_test.dart). The pixels are made valid for
+// their format after they are drawn (premultiplied PRGB32, opaque XRGB32),
+// solid and gradient fills get a PRGB32 source format (as the rendering
+// context does; the JIT compiler rejects kNone) and A8 destinations with
+// XRGB32 pattern sources are skipped (the rendering context simplifies them
+// to a solid fill, the JIT generator doesn't support them).
+//
 // The bit-buffer is written in `PrivateBitWordOps` order, which is LSB first
 // on X86 and MSB first elsewhere upstream; the port (and its rasterizer) use
 // the LSB order on every host, so the Dart test sets the same bits LSB first
@@ -26,6 +37,7 @@
 #include <blend2d/pipeline/pipedefs_p.h>
 #include <blend2d/pipeline/piperuntime_p.h>
 #include <blend2d/pipeline/reference/fixedpiperuntime_p.h>
+#include <blend2d/pipeline/jit/pipegenruntime_p.h>
 #include <blend2d/pixelops/funcs_p.h>
 
 #include <stdint.h>
@@ -91,10 +103,58 @@ static void gen_matrix(Lcg& r, BLMatrix2D& m) {
   }
 }
 
+static void make_valid_pixels(uint8_t* p, uint32_t format, uint32_t w, uint32_t h, intptr_t stride) {
+  if (format == BL_FORMAT_A8)
+    return;
+  for (uint32_t y = 0; y < h; y++) {
+    for (uint32_t x = 0; x < w; x++) {
+      uint8_t* px = p + intptr_t(y) * stride + x * 4;
+      if (format == BL_FORMAT_XRGB32) {
+        px[3] = 0xFF;
+      }
+      else {
+        for (uint32_t c = 0; c < 3; c++)
+          if (px[c] > px[3])
+            px[c] = px[3];
+      }
+    }
+  }
+}
+
+static void add_profile(asmjit::CpuFeatures& f, const char* profile) {
+#if BL_TARGET_ARCH_X86
+  using X = asmjit::CpuFeatures::X86;
+  if (strcmp(profile, "sse2") == 0) {
+    f.add(X::kSSE, X::kSSE2);
+    return;
+  }
+  if (strcmp(profile, "sse41") == 0) {
+    f.add(X::kSSE, X::kSSE2, X::kSSE3, X::kSSSE3, X::kSSE4_1);
+    return;
+  }
+#else
+  if (strcmp(profile, "a64") == 0) {
+    f.add(asmjit::CpuFeatures::ARM::kARMv8a, asmjit::CpuFeatures::ARM::kASIMD, asmjit::CpuFeatures::ARM::kFP);
+    return;
+  }
+#endif
+  fprintf(stderr, "unknown profile %s\n", profile);
+  exit(1);
+}
+
 static const BLFormat kFormats[3] = {BL_FORMAT_PRGB32, BL_FORMAT_XRGB32, BL_FORMAT_A8};
 
-int main() {
+int main(int argc, char** argv) {
   PipeRuntime* rt = &PipeStaticRuntime::_global;
+  bool jit = argc >= 3 && strcmp(argv[1], "jit") == 0;
+  static JIT::PipeDynamicRuntime* jit_rt;
+  if (jit) {
+    jit_rt = new JIT::PipeDynamicRuntime(PipeRuntimeFlags::kIsolated);
+    jit_rt->_cpu_features.reset();
+    add_profile(jit_rt->_cpu_features, argv[2]);
+    jit_rt->_cpu_hints = asmjit::CpuHints::kNone;
+    rt = jit_rt;
+  }
 
   static uint8_t dst[64 * 16 * 4];
   static uint8_t src[16 * 16 * 4];
@@ -115,6 +175,8 @@ int main() {
     intptr_t dst_stride = intptr_t(w * dst_bpp + r.below(4));
     for (size_t i = 0; i < size_t(dst_stride) * h; i++)
       dst[i] = uint8_t(r.next() >> 24);
+    if (jit)
+      make_valid_pixels(dst, dst_fmt, w, h, dst_stride);
 
     put_s("f");
     put_i(k); put_i(dst_fmt); put_i(comp_op); put_i(fill_type); put_i(w); put_i(h); put_i(dst_stride);
@@ -136,6 +198,12 @@ int main() {
 
     if (fetch_kind == 0) {
       fetch_data.solid.prgb32 = r.next();
+      if (jit) {
+        uint8_t c[4];
+        memcpy(c, &fetch_data.solid.prgb32, 4);
+        make_valid_pixels(c, BL_FORMAT_PRGB32, 1, 1, 4);
+        memcpy(&fetch_data.solid.prgb32, c, 4);
+      }
       put_x32(fetch_data.solid.prgb32);
     }
     else if (fetch_kind == 1) {
@@ -146,6 +214,8 @@ int main() {
       intptr_t sstride = intptr_t(sw) * intptr_t(sbpp) + intptr_t(r.below(3));
       for (size_t i = 0; i < size_t(sstride) * size_t(sh); i++)
         src[i] = uint8_t(r.next() >> 24);
+      if (jit)
+        make_valid_pixels(src, src_fmt, uint32_t(sw), uint32_t(sh), sstride);
       uint32_t em = r.below(9);
       uint32_t quality = r.below(2);
       uint32_t sub = r.below(3);
@@ -222,6 +292,12 @@ int main() {
     }
 
     sig.add_dst_format(FormatExt(dst_fmt));
+    if (jit && src_fmt == 0)
+      src_fmt = BL_FORMAT_PRGB32;
+    if (jit && dst_fmt == BL_FORMAT_A8 && fetch_kind == 1 && src_fmt == BL_FORMAT_XRGB32) {
+      printf("%s skip\n", g_line.c_str());
+      continue;
+    }
     sig.add_src_format(FormatExt(src_fmt));
     sig.add_comp_op(CompOpExt(comp_op));
     sig.add_fill_type(FillType(fill_type));
@@ -279,7 +355,11 @@ int main() {
     }
 
     DispatchData dd {};
-    BLResult res = rt->_funcs.get(rt, sig.value, &dd, nullptr);
+    // The JIT runtime stores the pipeline in the lookup cache (it must be
+    // given one).
+    PipeLookupCache cache {};
+    cache.reset();
+    BLResult res = rt->_funcs.get(rt, sig.value, &dd, jit ? &cache : nullptr);
     if (res != BL_SUCCESS) {
       put_s("NI");
     }

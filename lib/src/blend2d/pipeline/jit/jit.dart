@@ -21,7 +21,11 @@
 
 library;
 
+import 'dart:ffi';
 import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart' as ffi;
 
 import 'package:asmjit/asmjit.dart';
 
