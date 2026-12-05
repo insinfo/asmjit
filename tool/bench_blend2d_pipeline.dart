@@ -3,6 +3,10 @@
 //
 //   dart compile exe tool/bench_blend2d_pipeline.dart -o /tmp/bench_pipe
 //   /tmp/bench_pipe
+//
+// Each line prints the best of 10 rounds (the machine may be busy) and the
+// FNV-1a hash of the destination after one fill of the initial image, which
+// must match upstream's.
 
 import 'dart:typed_data';
 
@@ -20,23 +24,42 @@ import 'package:asmjit/src/blend2d/pixelops/interpolation.dart';
 const int w = 512;
 const int h = 512;
 
+int _fnv1a(Uint8List p) {
+  int hash = 0x811C9DC5;
+  for (int i = 0; i < p.length; i++) {
+    hash = ((hash ^ p[i]) * 0x01000193) & 0xFFFFFFFF;
+  }
+  return hash;
+}
+
 void main() {
-  final Uint8List dst = Uint8List(w * h * 4);
-  final ByteData dbd = ByteData.sublistView(dst);
+  final Uint8List init = Uint8List(w * h * 4);
+  final ByteData ibd = ByteData.sublistView(init);
   final Uint8List src = Uint8List(64 * 64 * 4);
   final ByteData sbd = ByteData.sublistView(src);
   int s = 1;
   for (int i = 0; i < w * h; i++) {
     s = (s * 1664525 + 1013904223) & 0xFFFFFFFF;
-    dbd.setUint32(i * 4, s, Endian.little);
+    ibd.setUint32(i * 4, s, Endian.little);
   }
   for (int i = 0; i < 64 * 64; i++) {
     s = (s * 1664525 + 1013904223) & 0xFFFFFFFF;
     sbd.setUint32(i * 4, s | 0xFF000000, Endian.little);
   }
+  final Uint8List dst = Uint8List.fromList(init);
   final Uint32List lut = Uint32List(256);
   interpolatePrgb32(
       lut,
+      256,
+      <BLGradientStop>[
+        BLGradientStop.rgba32(0.0, BLRgba32(0xFF102030)),
+        BLGradientStop.rgba32(1.0, BLRgba32(0x80F0A050))
+      ],
+      2);
+
+  final Uint32List lut64 = Uint32List(256 * 2);
+  interpolatePrgb64(
+      lut64,
       256,
       <BLGradientStop>[
         BLGradientStop.rgba32(0.0, BLRgba32(0xFF102030)),
@@ -58,15 +81,20 @@ void main() {
     'solid-over',
     'solid-over-a128',
     'pattern-aligned',
+    'pattern-fxfy-bi',
+    'pattern-affine-nn',
     'pattern-affine-bi',
     'linear',
     'radial',
+    'conic',
+    'linear-dither',
     'analytic-solid'
   ];
 
   final PipeStaticRuntime rt = PipeStaticRuntime.global;
 
   for (int k = 0; k < names.length; k++) {
+    final String name = names[k];
     final FetchData fd = FetchData();
     Signature sig = Signature();
     int compOp = 0; // SrcOver
@@ -74,30 +102,51 @@ void main() {
     int srcFmt = 0;
     int fillType = FillType.kBoxA;
 
-    if (k <= 2) {
+    if (name.startsWith('solid')) {
       fd.solid.prgb32 = 0x80402010;
-      if (k == 0) compOp = 1; // SrcCopy
-      if (k == 2) alpha = 128;
-    } else if (k <= 4) {
+      if (name == 'solid-copy') compOp = 1; // SrcCopy
+      if (name == 'solid-over-a128') alpha = 128;
+    } else if (name.startsWith('pattern')) {
       FetchUtils.initImageSource(fd.pattern, src, 0, 64 * 4, 64, 64);
       srcFmt = BLFormat.kPRGB32;
-      if (k == 3) {
+      if (name == 'pattern-aligned') {
         sig =
             FetchUtils.initPatternAxAy(fd.pattern, BLExtendMode.kRepeat, 3, 5);
+      } else if (name == 'pattern-fxfy-bi') {
+        sig = FetchUtils.initPatternFxFy(fd.pattern, BLExtendMode.kRepeat,
+            BLPatternQuality.kBilinear, 4, 3 * 256 + 77, 5 * 256 + 130);
       } else {
         sig = FetchUtils.initPatternAffine(
             fd.pattern,
             BLExtendMode.kReflect,
-            BLPatternQuality.kBilinear,
+            name == 'pattern-affine-nn'
+                ? BLPatternQuality.kNearest
+                : BLPatternQuality.kBilinear,
             4,
             BLMatrix2D(0.9, 0.3, -0.3, 0.9, 10.0, 20.0));
       }
-    } else if (k <= 6) {
-      final List<double> values = k == 5
-          ? <double>[10.0, 20.0, 400.0, 300.0, 0.0, 0.0]
-          : <double>[256.0, 256.0, 200.0, 220.0, 300.0, 0.0];
-      sig = FetchUtils.initGradient(fd.gradient, k - 5, BLExtendMode.kPad,
-          BLGradientQuality.kNearest, values, lut, 256, BLMatrix2D());
+    } else if (name != 'analytic-solid') {
+      final int type = name == 'radial'
+          ? 1
+          : name == 'conic'
+              ? 2
+              : 0;
+      final List<double> values = switch (type) {
+        0 => <double>[10.0, 20.0, 400.0, 300.0, 0.0, 0.0],
+        1 => <double>[256.0, 256.0, 200.0, 220.0, 300.0, 0.0],
+        _ => <double>[256.0, 256.0, 0.5, 1.0, 0.0, 0.0],
+      };
+      // Dithering reads a 64-bit LUT.
+      final bool dither = name == 'linear-dither';
+      sig = FetchUtils.initGradient(
+          fd.gradient,
+          type,
+          BLExtendMode.kPad,
+          dither ? BLGradientQuality.kDither : BLGradientQuality.kNearest,
+          values,
+          dither ? lut64 : lut,
+          256,
+          BLMatrix2D());
     } else {
       fd.solid.prgb32 = 0x80402010;
       fillType = FillType.kAnalytic;
@@ -110,17 +159,17 @@ void main() {
 
     final DispatchData dd = DispatchData();
     if (rt.funcs.get!(rt, sig.value, dd, null) != 0) {
-      print('${names[k]}: NI');
+      print('$name: NI');
       continue;
     }
 
     final FillData fill = FillData();
-    int iters = 0;
-    final Stopwatch sw = Stopwatch()..start();
-    while (sw.elapsedMicroseconds < 500000) {
+    void run() {
       if (fillType == FillType.kBoxA) {
         fill.initBoxA8bpc(alpha, 0, 0, w, h);
       } else {
+        // A full-width span per row: one cell pair at each end (the
+        // compositor clears them, so set them again).
         for (int y = 0; y < h; y++) {
           bits[y * 4] = -1;
           bits[y * 4 + 1] = -1;
@@ -133,10 +182,33 @@ void main() {
         fill.box.reset(0, 0, w, h);
       }
       dd.fillFunc!(ctx, fill, fd);
+    }
+
+    dst.setAll(0, init);
+    run();
+    final int hash = _fnv1a(dst);
+
+    final Stopwatch sw = Stopwatch()..start();
+    int iters = 0;
+    while (sw.elapsedMicroseconds < 200000) {
+      run();
       iters++;
     }
-    final double mpix = iters * w * h / (sw.elapsedMicroseconds / 1e6) / 1e6;
-    print(
-        '${names[k].padRight(18)} ${mpix.toStringAsFixed(1).padLeft(8)} Mpix/s');
+    final int roundIters = iters ~/ 4 + 1;
+    double best = 0.0;
+    for (int round = 0; round < 10; round++) {
+      sw
+        ..reset()
+        ..start();
+      for (int i = 0; i < roundIters; i++) {
+        run();
+      }
+      final double mpix =
+          roundIters * w * h / (sw.elapsedMicroseconds / 1e6) / 1e6;
+      if (mpix > best) best = mpix;
+    }
+    final String hex = hash.toRadixString(16).toUpperCase().padLeft(8, '0');
+    print('${name.padRight(18)} ${best.toStringAsFixed(1).padLeft(8)} Mpix/s'
+        ' (hash $hex)');
   }
 }

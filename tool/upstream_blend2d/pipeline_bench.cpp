@@ -1,6 +1,9 @@
 // Throughput of upstream's reference pipeline (PipeStaticRuntime) for the
 // workloads of tool/bench_blend2d_pipeline.dart (megapixels per second).
 // Built by tool/upstream_blend2d/build.sh like the dump programs.
+//
+// Each line prints the best of 10 rounds and the FNV-1a hash of the
+// destination after one fill of the initial image (compare with the port).
 
 #include <blend2d/core/api-build_p.h>
 #include <blend2d/core/gradient_p.h>
@@ -21,11 +24,19 @@ using namespace bl::Pipeline;
 static const int W = 512;
 static const int H = 512;
 
+static uint32_t init[W * H];
 static uint32_t dst[W * H];
 static uint32_t src[64 * 64];
 static uint32_t lut[256];
+static uint64_t lut64[256];
 static BLBitWord bits[H * 4];
 static uint32_t cells[H * (W + 8)];
+
+static uint32_t fnv1a(const uint8_t* p, size_t n) {
+  uint32_t h = 0x811C9DC5u;
+  for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 0x01000193u; }
+  return h;
+}
 
 static double now() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -43,15 +54,21 @@ int main() {
   ctx.dst.format = BL_FORMAT_PRGB32;
 
   uint32_t s = 1;
-  for (int i = 0; i < W * H; i++) { s = s * 1664525u + 1013904223u; dst[i] = s; }
+  for (int i = 0; i < W * H; i++) { s = s * 1664525u + 1013904223u; init[i] = s; }
+  memcpy(dst, init, sizeof(dst));
   for (int i = 0; i < 64 * 64; i++) { s = s * 1664525u + 1013904223u; src[i] = s | 0xFF000000u; }
 
   BLGradientStop stops[2] = {BLGradientStop(0.0, BLRgba32(0xFF102030u)), BLGradientStop(1.0, BLRgba32(0x80F0A050u))};
   PixelOps::Interpolation::interpolate_prgb32(lut, 256, stops, 2);
+  PixelOps::Interpolation::interpolate_prgb64(lut64, 256, stops, 2);
 
-  const char* names[] = {"solid-copy", "solid-over", "solid-over-a128", "pattern-aligned", "pattern-affine-bi", "linear", "radial", "analytic-solid"};
+  const char* names[] = {"solid-copy", "solid-over", "solid-over-a128", "pattern-aligned", "pattern-fxfy-bi",
+                         "pattern-affine-nn", "pattern-affine-bi", "linear", "radial", "conic", "linear-dither",
+                         "analytic-solid"};
+  const int count = int(sizeof(names) / sizeof(names[0]));
 
-  for (int w = 0; w < 8; w++) {
+  for (int k = 0; k < count; k++) {
+    const char* name = names[k];
     FetchData fd;
     memset(&fd, 0, sizeof(fd));
     Signature sig{};
@@ -60,27 +77,40 @@ int main() {
     uint32_t src_fmt = 0;
     FillType fill_type = FillType::kBoxA;
 
-    if (w <= 2) {
+    if (strncmp(name, "solid", 5) == 0) {
       fd.solid.prgb32 = 0x80402010u;
-      if (w == 0) comp_op = BL_COMP_OP_SRC_COPY;
-      if (w == 2) alpha = 128;
+      if (strcmp(name, "solid-copy") == 0) comp_op = BL_COMP_OP_SRC_COPY;
+      if (strcmp(name, "solid-over-a128") == 0) alpha = 128;
     }
-    else if (w <= 4) {
+    else if (strncmp(name, "pattern", 7) == 0) {
       FetchUtils::init_image_source(fd.pattern, reinterpret_cast<uint8_t*>(src), 64 * 4, 64, 64);
       src_fmt = BL_FORMAT_PRGB32;
-      if (w == 3) {
+      if (strcmp(name, "pattern-aligned") == 0) {
         sig = FetchUtils::init_pattern_ax_ay(fd.pattern, BL_EXTEND_MODE_REPEAT, 3, 5);
+      }
+      else if (strcmp(name, "pattern-fxfy-bi") == 0) {
+        sig = FetchUtils::init_pattern_fx_fy(fd.pattern, BL_EXTEND_MODE_REPEAT, BL_PATTERN_QUALITY_BILINEAR, 4,
+                                             3 * 256 + 77, 5 * 256 + 130);
       }
       else {
         BLMatrix2D m(0.9, 0.3, -0.3, 0.9, 10.0, 20.0);
-        sig = FetchUtils::init_pattern_affine(fd.pattern, BL_EXTEND_MODE_REFLECT, BL_PATTERN_QUALITY_BILINEAR, 4, m);
+        BLPatternQuality q = strcmp(name, "pattern-affine-nn") == 0 ? BL_PATTERN_QUALITY_NEAREST : BL_PATTERN_QUALITY_BILINEAR;
+        sig = FetchUtils::init_pattern_affine(fd.pattern, BL_EXTEND_MODE_REFLECT, q, 4, m);
       }
     }
-    else if (w <= 6) {
-      double values[6] = {10.0, 20.0, 400.0, 300.0, 0.0, 0.0};
-      if (w == 6) { values[0] = 256; values[1] = 256; values[2] = 200; values[3] = 220; values[4] = 300; values[5] = 0; }
+    else if (strcmp(name, "analytic-solid") != 0) {
+      int type = strcmp(name, "radial") == 0 ? 1 : strcmp(name, "conic") == 0 ? 2 : 0;
+      double values[3][6] = {
+        {10.0, 20.0, 400.0, 300.0, 0.0, 0.0},
+        {256.0, 256.0, 200.0, 220.0, 300.0, 0.0},
+        {256.0, 256.0, 0.5, 1.0, 0.0, 0.0}
+      };
       BLMatrix2D m(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-      sig = FetchUtils::init_gradient(fd.gradient, BLGradientType(w - 5), BL_EXTEND_MODE_PAD, BL_GRADIENT_QUALITY_NEAREST, values, lut, 256, m);
+      // Dithering reads a 64-bit LUT.
+      bool dither = strcmp(name, "linear-dither") == 0;
+      BLGradientQuality q = dither ? BL_GRADIENT_QUALITY_DITHER : BL_GRADIENT_QUALITY_NEAREST;
+      void* table = dither ? static_cast<void*>(lut64) : static_cast<void*>(lut);
+      sig = FetchUtils::init_gradient(fd.gradient, BLGradientType(type), BL_EXTEND_MODE_PAD, q, values[type], table, 256, m);
     }
     else {
       fd.solid.prgb32 = 0x80402010u;
@@ -94,16 +124,13 @@ int main() {
 
     DispatchData dd {};
     if (rt->_funcs.get(rt, sig.value, &dd, nullptr) != BL_SUCCESS) {
-      printf("%s: NI\n", names[w]);
+      printf("%s: NI\n", name);
       continue;
     }
 
     FillData fill;
     memset(&fill, 0, sizeof(fill));
-    int iters = 0;
-    double t0 = now();
-    double t1 = t0;
-    while (t1 - t0 < 0.5) {
+    auto run = [&]() {
       if (fill_type == FillType::kBoxA) {
         fill.init_box_a_8bpc(alpha, 0, 0, W, H);
       }
@@ -120,10 +147,27 @@ int main() {
         fill.analytic.box.reset(0, 0, W, H);
       }
       dd.fill_func(&ctx, &fill, &fd);
+    };
+
+    memcpy(dst, init, sizeof(dst));
+    run();
+    uint32_t hash = fnv1a(reinterpret_cast<const uint8_t*>(dst), sizeof(dst));
+
+    int iters = 0;
+    double t0 = now();
+    while (now() - t0 < 0.2) {
+      run();
       iters++;
-      t1 = now();
     }
-    printf("%-18s %8.1f Mpix/s\n", names[w], double(iters) * W * H / (t1 - t0) / 1e6);
+    int round_iters = iters / 4 + 1;
+    double best = 0.0;
+    for (int round = 0; round < 10; round++) {
+      t0 = now();
+      for (int i = 0; i < round_iters; i++) run();
+      double mpix = double(round_iters) * W * H / (now() - t0) / 1e6;
+      if (mpix > best) best = mpix;
+    }
+    printf("%-18s %8.1f Mpix/s (hash %08X)\n", name, best, hash);
     fflush(stdout);
   }
   return 0;
