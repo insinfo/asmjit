@@ -608,10 +608,19 @@ final class CompOpSrcOverP32 extends CompOpBaseP32 {
   @override
   void _vSpanWithGA(Uint32List d, int q, Uint8List mask, int maskPtr, int w) {
     if (_solid) {
+      // `srcOverOpP32M(d, s, m)` is `srcOverOpP32(d, s.m)`; `s.m` is
+      // computed again only when the mask changes.
       final int s = fetchOp.fetch();
       final int end = q + w;
+      int m = mask[maskPtr];
+      int sm = srcOverMaskedSrc(s, m);
       for (; q < end; q++) {
-        d[q] = srcOverOpP32M(d[q], s, mask[maskPtr++]);
+        final int mi = mask[maskPtr++];
+        if (mi != m) {
+          m = mi;
+          sm = srcOverMaskedSrc(s, m);
+        }
+        d[q] = srcOverOpP32(d[q], sm);
       }
     } else {
       final Uint32List src = _srcBuf;

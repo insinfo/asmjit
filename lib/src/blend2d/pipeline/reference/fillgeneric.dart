@@ -174,6 +174,10 @@ const int _kPixelsPerBitWord = _kPixelsPerOneBit * 64;
 /// `PrivateBitWordOps::kNumBits`.
 const int _kNumBits = 64;
 
+/// Masks of the `VLoop` composited per `compositeVSpanWithGA()` call.
+const int _kVMaskBatch = 256;
+final Uint8List _vMask = Uint8List(_kVMaskBatch);
+
 /// `FillAnalytic_Base<CompOp>::fill_func()`.
 void fillAnalytic(CompOpBase compOp, ContextData ctxData, FillData fillData,
     FetchData fetchData) {
@@ -356,14 +360,24 @@ void fillAnalytic(CompOpBase compOp, ContextData ctxData, FillData fillData,
         cells[cellPtr] = 0;
         msk = _calcMask(cov, fillRuleMask, globalAlpha);
 
+        // Upstream composites each pixel with `composite_pixel_masked()`
+        // right after computing its mask; the port collects up to
+        // `_kVMaskBatch` masks and composites them with
+        // `compositeVSpanWithGA()`, which applies the same per-pixel
+        // operation (the compositor doesn't read the cells).
         while (i != 0) {
-          i--;
-          cellPtr++;
-          dstPtr = compOp.compositePixelMasked(dstPtr, msk);
+          final int n = i < _kVMaskBatch ? i : _kVMaskBatch;
+          final Uint8List vMask = _vMask;
+          for (int k = 0; k < n; k++) {
+            vMask[k] = msk;
+            cellPtr++;
 
-          cov = (cov + cells[cellPtr]).toSigned(32);
-          cells[cellPtr] = 0;
-          msk = _calcMask(cov, fillRuleMask, globalAlpha);
+            cov = (cov + cells[cellPtr]).toSigned(32);
+            cells[cellPtr] = 0;
+            msk = _calcMask(cov, fillRuleMask, globalAlpha);
+          }
+          dstPtr = compOp.compositeVSpanWithGA(dstPtr, vMask, 0, n);
+          i -= n;
         }
 
         if (x0 >= xEnd) {
