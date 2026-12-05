@@ -101,3 +101,9 @@ and records the size and hash of each PNG file they write plus libm calls
 (`test/data/blend2d_samples.txt`, compared with `example/blend2d/` by
 `test/blend2d/samples_test.dart`). It copies `example/blend2d/resources/`
 (Leaves.jpeg, ABeeZee-Regular.ttf) into a temporary working directory.
+
+`image_io_dump.cpp` compiles upstream's `bl_test_image_io.cpp` verbatim,
+makes a few image files in a temporary directory (Leaves.jpeg re-encoded as
+PNG/BMP/QOI and variants; their hashes are recorded) and records the
+tester's output for a list of command lines
+(`test/data/blend2d_image_io.txt`, `test/blend2d/image_io_test.dart`).

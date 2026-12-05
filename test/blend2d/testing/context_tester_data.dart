@@ -123,3 +123,12 @@ T withTesterLibm<T>(TesterLibm libm, T Function() body) {
 String hex64(int v) =>
     ((v >>> 32) & 0xFFFFFFFF).toRadixString(16).toUpperCase().padLeft(8, '0') +
     (v & 0xFFFFFFFF).toRadixString(16).toUpperCase().padLeft(8, '0');
+
+/// FNV-1a (64-bit) of [bytes] (the dumps hash files with it).
+int fnv1a64(List<int> bytes) {
+  int h = 0xcbf29ce484222325;
+  for (final int b in bytes) {
+    h = (h ^ b) * 0x100000001b3;
+  }
+  return h;
+}

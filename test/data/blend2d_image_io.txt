@@ -1,0 +1,163 @@
+file leaves.png 688910 2E55F5D663F53B1D
+file leaves.bmp 786486 FA59C7B3110C1672
+file leaves.qoi 546456 7A94F96DAE82FC00
+file leaves_mod.png 688345 100E51DEC8548A49
+file leaves_a8.png 1657 17866C7F308F2981
+file leaves_x.bmp 786486 FA59C7B3110C1672
+file small.png 79 0A18869938486854
+file sub/leaves.qoi 546456 7A94F96DAE82FC00
+=== --quiet --help
+Blend2D Image Codecs Tester [use --help for command line options]
+Usage:
+  bl_test_image_io [options] --<file|compare> [--help for help]
+
+Purpose:
+  Verify that image codecs can decode and encode images properly.
+
+Options:
+  --base-dir=<string>         - Base working directory                [default=<none>]
+  --file=<string>             - Path to a single file to decode       [default=<none>]
+  --compare <string> <string> - Path to two files to decode & compare [default=<none>]
+  --quiet                     - Don't write log unless necessary      [default=false]
+
+List of image codecs:
+  BMP  (Blend2D) - mime=image/x-bmp  files=bmp|ras                features=read|write|lossless
+  JPEG (Blend2D) - mime=image/jpeg   files=jpg|jpeg|jif|jfi|jfif  features=read|write|lossy
+  PNG  (Blend2D) - mime=image/png    files=png                    features=read|write|lossless
+  QOI  (Blend2D) - mime=image/qoi    files=qoi                    features=read|write|lossless
+exit 0
+=== --quiet
+Blend2D Image Codecs Tester [use --help for command line options]
+Usage:
+  bl_test_image_io [options] --<file|compare> [--help for help]
+
+Purpose:
+  Verify that image codecs can decode and encode images properly.
+
+Options:
+  --base-dir=<string>         - Base working directory                [default=<none>]
+  --file=<string>             - Path to a single file to decode       [default=<none>]
+  --compare <string> <string> - Path to two files to decode & compare [default=<none>]
+  --quiet                     - Don't write log unless necessary      [default=true]
+
+List of image codecs:
+  BMP  (Blend2D) - mime=image/x-bmp  files=bmp|ras                features=read|write|lossless
+  JPEG (Blend2D) - mime=image/jpeg   files=jpg|jpeg|jif|jfi|jfif  features=read|write|lossy
+  PNG  (Blend2D) - mime=image/png    files=png                    features=read|write|lossless
+  QOI  (Blend2D) - mime=image/qoi    files=qoi                    features=read|write|lossless
+exit 0
+=== --quiet --file=Leaves.jpeg
+Blend2D Image Codecs Tester [use --help for command line options]
+[Leaves.jpeg] loaded in 3.342 [ms] size=512x512 format=xrgb32
+exit 0
+=== --quiet --file=leaves.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.png] loaded in 2.039 [ms] size=512x512 format=xrgb32
+exit 0
+=== --quiet --file=leaves.bmp
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.bmp] loaded in 0.170 [ms] size=512x512 format=xrgb32
+exit 0
+=== --quiet --file=leaves.qoi
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.qoi] loaded in 0.733 [ms] size=512x512 format=xrgb32
+exit 0
+=== --quiet --file=leaves_a8.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves_a8.png] loaded in 0.366 [ms] size=512x512 format=prgb32
+exit 0
+=== --quiet --file=leaves_x.bmp
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves_x.bmp] loaded in 0.175 [ms] size=512x512 format=xrgb32
+exit 0
+=== --quiet --file=missing.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[missing.png] Error loading image (result=0x                                                                           65559)
+exit 1
+=== --quiet --file=leaves.qoi --base-dir=sub
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.qoi] loaded in 0.711 [ms] size=512x512 format=xrgb32
+exit 0
+=== --quiet --file=leaves.qoi --base-dir=sub/
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.qoi] loaded in 0.684 [ms] size=512x512 format=xrgb32
+exit 0
+=== --quiet --compare Leaves.jpeg leaves.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[Leaves.jpeg] loaded in 3.268 [ms] size=512x512 format=xrgb32
+[leaves.png] loaded in 2.094 [ms] size=512x512 format=xrgb32
+Images match!
+exit 0
+=== --quiet --compare leaves.png leaves.bmp
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.png] loaded in 2.019 [ms] size=512x512 format=xrgb32
+[leaves.bmp] loaded in 0.171 [ms] size=512x512 format=xrgb32
+Images match!
+exit 0
+=== --quiet --compare leaves.png leaves.qoi
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.png] loaded in 1.969 [ms] size=512x512 format=xrgb32
+[leaves.qoi] loaded in 0.733 [ms] size=512x512 format=xrgb32
+Images match!
+exit 0
+=== --quiet --compare leaves.bmp leaves.qoi
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.bmp] loaded in 0.150 [ms] size=512x512 format=xrgb32
+[leaves.qoi] loaded in 0.710 [ms] size=512x512 format=xrgb32
+Images match!
+exit 0
+=== --quiet --compare leaves.png leaves_mod.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.png] loaded in 1.987 [ms] size=512x512 format=xrgb32
+[leaves_mod.png] loaded in 1.961 [ms] size=512x512 format=xrgb32
+Images don't match:
+  MaximumDifference=90
+  CumulativeDifference=145369
+exit 1
+=== --quiet --compare leaves_mod.png Leaves.jpeg
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves_mod.png] loaded in 1.930 [ms] size=512x512 format=xrgb32
+[Leaves.jpeg] loaded in 3.209 [ms] size=512x512 format=xrgb32
+Images don't match:
+  MaximumDifference=90
+  CumulativeDifference=145369
+exit 1
+=== --quiet --compare leaves.png small.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.png] loaded in 1.951 [ms] size=512x512 format=xrgb32
+[small.png] loaded in 0.020 [ms] size=16x16 format=xrgb32
+Image sizes don't match!
+exit 1
+=== --quiet --compare leaves.png leaves_a8.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.png] loaded in 1.924 [ms] size=512x512 format=xrgb32
+[leaves_a8.png] loaded in 0.344 [ms] size=512x512 format=prgb32
+Images don't match:
+  MaximumDifference=255
+  CumulativeDifference=35895252
+exit 1
+=== --quiet --compare leaves_x.bmp leaves.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves_x.bmp] loaded in 0.166 [ms] size=512x512 format=xrgb32
+[leaves.png] loaded in 1.959 [ms] size=512x512 format=xrgb32
+Images match!
+exit 0
+=== --quiet --compare missing.png leaves.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[missing.png] Error loading first image (result=0x                                                                           65559)
+exit 1
+=== --quiet --compare leaves.png missing.png
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.png] loaded in 1.895 [ms] size=512x512 format=xrgb32
+[missing.png] Error loading second image (result=0x                                                                           65559)
+exit 1
+=== --quiet --compare leaves.qoi leaves.qoi --base-dir=sub
+Blend2D Image Codecs Tester [use --help for command line options]
+[leaves.qoi] loaded in 0.719 [ms] size=512x512 format=xrgb32
+[leaves.qoi] loaded in 0.679 [ms] size=512x512 format=xrgb32
+Images match!
+exit 0
+=== --quiet --compare leaves.png
+Blend2D Image Codecs Tester [use --help for command line options]
+Failed to process command line arguments: Invalid --compare <path1> <path2> (missing arguments)
+exit 1

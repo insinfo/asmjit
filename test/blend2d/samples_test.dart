@@ -14,8 +14,8 @@
 //   and BL_COMP_OP_DIFFERENCE, which the reference pipelines don't
 //   implement). Without JIT pipelines both runs use the reference pipelines.
 //
-// The samples run in a temporary working directory holding the resources
-// they read (example/blend2d/resources/).
+// The samples run "in" a temporary directory holding the resources they read
+// (example/blend2d/resources/), see testing/workdir.dart.
 import 'dart:io';
 
 import 'package:asmjit/asmjit.dart' show Arch, Environment;
@@ -33,6 +33,7 @@ import '../../example/blend2d/bl_sample_7.dart';
 import '../../example/blend2d/bl_sample_8.dart';
 import '../../example/blend2d/bl_sample_capi.dart';
 import 'testing/context_tester_data.dart';
+import 'testing/workdir.dart';
 
 typedef SampleFunc = int Function([BLContextCreateInfo? createInfo]);
 
@@ -59,14 +60,6 @@ const Map<String, SampleFunc> samples = {
   );
 }
 
-int fnv1a64(List<int> bytes) {
-  int h = 0xcbf29ce484222325;
-  for (final int b in bytes) {
-    h = (h ^ b) * 0x100000001b3;
-  }
-  return h;
-}
-
 void main() {
   final Map<String, String> upstream = {
     for (final String line
@@ -79,18 +72,15 @@ void main() {
   final bool isA64 = Environment.host().arch == Arch.aarch64;
 
   late Directory tmp;
-  late Directory savedCwd;
 
   setUpAll(() {
     tmp = Directory.systemTemp.createTempSync('bl_samples_');
     for (final String name in ['Leaves.jpeg', 'ABeeZee-Regular.ttf']) {
       File('example/blend2d/resources/$name').copySync('${tmp.path}/$name');
     }
-    savedCwd = Directory.current;
   });
 
   tearDownAll(() {
-    Directory.current = savedCwd;
     tmp.deleteSync(recursive: true);
   });
 
@@ -98,17 +88,13 @@ void main() {
   /// `<result> <png-size> <png-hash>`.
   String runSample(
       String name, SampleFunc fn, BLContextCreateInfo? cci, TesterLibm libm) {
-    Directory.current = tmp;
-    try {
-      final File png = File('$name.png');
-      if (png.existsSync()) png.deleteSync();
-      final int rc = withTesterLibm(libm, () => fn(cci));
-      final List<int> bytes = png.existsSync() ? png.readAsBytesSync() : [];
-      if (png.existsSync()) png.deleteSync();
-      return '$rc ${bytes.length} ${hex64(bytes.isEmpty ? 0 : fnv1a64(bytes))}';
-    } finally {
-      Directory.current = savedCwd;
-    }
+    final File png = File('${tmp.path}/$name.png');
+    if (png.existsSync()) png.deleteSync();
+    final int rc =
+        runInDirectory(tmp.path, () => withTesterLibm(libm, () => fn(cci)));
+    final List<int> bytes = png.existsSync() ? png.readAsBytesSync() : [];
+    if (png.existsSync()) png.deleteSync();
+    return '$rc ${bytes.length} ${hex64(bytes.isEmpty ? 0 : fnv1a64(bytes))}';
   }
 
   samples.forEach((String name, SampleFunc fn) {
