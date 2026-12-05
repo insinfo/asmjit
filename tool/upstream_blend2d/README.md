@@ -107,3 +107,11 @@ makes a few image files in a temporary directory (Leaves.jpeg re-encoded as
 PNG/BMP/QOI and variants; their hashes are recorded) and records the
 tester's output for a list of command lines
 (`test/data/blend2d_image_io.txt`, `test/blend2d/image_io_test.dart`).
+
+`bench_dump.cpp` compiles upstream's `bl_bench` (`blend2d-testing/bench`,
+Blend2D backend) verbatim, runs it with a small canvas and a fixed quantity
+(`--save-images --deep`) with the "[NO JIT]" backend and records the PNG
+files it saves (`test/data/blend2d_bench.txt`, compared with
+`benchmark/blend2d/` by `test/blend2d/bench_test.dart`). For timing
+comparisons build upstream's `bl_bench` target (cmake, `BLEND2D_TEST=ON`)
+and run it next to `dart compile exe benchmark/blend2d/bl_bench.dart`.
