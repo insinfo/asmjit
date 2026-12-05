@@ -99,6 +99,74 @@ List<double> _doubles(int seed, int n) {
 
 int _srcOverRef(int d, int s) => srcOverOpP32(d, s);
 
+// `blCbrtImpl()` before it used a 64-bit view (hi/lo 32-bit words).
+final Float64List _refF64 = Float64List(1);
+final Uint32List _refU32 = _refF64.buffer.asUint32List();
+final int _refHi = Endian.host == Endian.little ? 1 : 0;
+final int _refLo = Endian.host == Endian.little ? 0 : 1;
+
+double _cbrtRef(double x) {
+  const int b1 = 715094163; // (1023-1023/3-0.03306235651)*2**20
+  const int b2 = 696219795; // (1023-1023/3-54/3-0.03306235651)*2**20
+  const double p0 = 1.87595182427177009643;
+  const double p1 = -1.88497979543377169875;
+  const double p2 = 1.621429720105354466140;
+  const double p3 = -0.758397934778766047437;
+  const double p4 = 0.145996192886612446982;
+
+  final f = _refF64;
+  final u = _refU32;
+  final hi = _refHi;
+  final lo = _refLo;
+
+  f[0] = x;
+  var hx = u[hi];
+  final low = u[lo];
+  final sign = hx & 0x80000000;
+  hx ^= sign;
+  if (hx >= 0x7ff00000) return x + x;
+
+  double t;
+  if (hx < 0x00100000) {
+    if ((hx | low) == 0) return x;
+    u[hi] = 0x43500000;
+    u[lo] = 0;
+    t = f[0] * x;
+    f[0] = t;
+    final high = u[hi];
+    u[hi] = sign | ((high & 0x7fffffff) ~/ 3 + b2);
+    u[lo] = 0;
+    t = f[0];
+  } else {
+    u[hi] = sign | (hx ~/ 3 + b1);
+    u[lo] = 0;
+    t = f[0];
+  }
+
+  var r = (t * t) * (t / x);
+  t = t * ((p0 + r * (p1 + r * p2)) + ((r * r) * r) * (p3 + r * p4));
+
+  // Round t away from zero to 23 bits.
+  f[0] = t;
+  var l = u[lo] + 0x80000000;
+  var h = u[hi];
+  if (l > 0xFFFFFFFF) {
+    l &= 0xFFFFFFFF;
+    h = (h + 1) & 0xFFFFFFFF;
+  }
+  u[hi] = h;
+  u[lo] = l & 0xC0000000;
+  t = f[0];
+
+  // One step Newton iteration to 53 bits with error < 0.667 ulps.
+  final s = t * t;
+  r = x / s;
+  final w = t + t;
+  r = (r - t) / (w + r);
+  t = t + t * r;
+  return t;
+}
+
 void main() {
   test('Float32x4.splat(x).x rounds like a Float32List', () {
     for (final double x in _doubles(1, 200000)) {
@@ -122,6 +190,18 @@ void main() {
         expect(_bits(a), _bits(b), reason: '$x');
       }
       expect(Math.nearbyToInt(x), _nearbyToIntRef(x), reason: '$x');
+    }
+  });
+
+  test('blCbrtImpl with a 64-bit view equals the 32-bit word version', () {
+    for (final double x in _doubles(8, 300000)) {
+      final double a = blCbrtImpl(x);
+      final double b = _cbrtRef(x);
+      if (b.isNaN) {
+        expect(a.isNaN, isTrue, reason: '$x');
+      } else {
+        expect(_bits(a), _bits(b), reason: '$x');
+      }
     }
   });
 

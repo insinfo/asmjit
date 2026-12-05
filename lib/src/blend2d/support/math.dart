@@ -213,15 +213,16 @@ double blCbrt(double x) {
 double blSqrt(double x) => math.sqrt(x);
 
 final Float64List _cbrtF64 = Float64List(1);
-final Uint32List _cbrtU32 = _cbrtF64.buffer.asUint32List();
-final int _hiIdx = Endian.host == Endian.little ? 1 : 0;
-final int _loIdx = Endian.host == Endian.little ? 0 : 1;
+final Uint64List _cbrtU64 = Uint64List.view(_cbrtF64.buffer);
 
 /// `cbrt()`: dart:math has none, so this is the well known FreeBSD/musl
 /// implementation (msun s_cbrt.c, error < 0.667 ulp). It's not bit-identical
 /// to every C library's `cbrt()`: Apple's libm differs in ~11% of the
 /// inputs of the recorded test data by 1 ulp (the bit-exact tests replay
 /// upstream's libm results, see test/blend2d/geometry_data.dart).
+///
+/// The high and low words of the doubles are read and written through one
+/// 64-bit view (`hx` is `bits >>> 32`, `low` is `bits & 0xFFFFFFFF`).
 double blCbrtImpl(double x) {
   const int b1 = 715094163; // (1023-1023/3-0.03306235651)*2**20
   const int b2 = 696219795; // (1023-1023/3-54/3-0.03306235651)*2**20
@@ -232,13 +233,12 @@ double blCbrtImpl(double x) {
   const double p4 = 0.145996192886612446982;
 
   final f = _cbrtF64;
-  final u = _cbrtU32;
-  final hi = _hiIdx;
-  final lo = _loIdx;
+  final u = _cbrtU64;
 
   f[0] = x;
-  var hx = u[hi];
-  final low = u[lo];
+  final bits = u[0];
+  var hx = bits >>> 32;
+  final low = bits & 0xFFFFFFFF;
   final sign = hx & 0x80000000;
   hx ^= sign;
   if (hx >= 0x7ff00000) return x + x;
@@ -246,17 +246,14 @@ double blCbrtImpl(double x) {
   double t;
   if (hx < 0x00100000) {
     if ((hx | low) == 0) return x;
-    u[hi] = 0x43500000;
-    u[lo] = 0;
+    u[0] = 0x43500000 << 32;
     t = f[0] * x;
     f[0] = t;
-    final high = u[hi];
-    u[hi] = sign | ((high & 0x7fffffff) ~/ 3 + b2);
-    u[lo] = 0;
+    final high = u[0] >>> 32;
+    u[0] = (sign | ((high & 0x7fffffff) ~/ 3 + b2)) << 32;
     t = f[0];
   } else {
-    u[hi] = sign | (hx ~/ 3 + b1);
-    u[lo] = 0;
+    u[0] = (sign | (hx ~/ 3 + b1)) << 32;
     t = f[0];
   }
 
@@ -265,14 +262,14 @@ double blCbrtImpl(double x) {
 
   // Round t away from zero to 23 bits.
   f[0] = t;
-  var l = u[lo] + 0x80000000;
-  var h = u[hi];
+  final tb = u[0];
+  var l = (tb & 0xFFFFFFFF) + 0x80000000;
+  var h = tb >>> 32;
   if (l > 0xFFFFFFFF) {
     l &= 0xFFFFFFFF;
     h = (h + 1) & 0xFFFFFFFF;
   }
-  u[hi] = h;
-  u[lo] = l & 0xC0000000;
+  u[0] = (h << 32) | (l & 0xC0000000);
   t = f[0];
 
   // One step Newton iteration to 53 bits with error < 0.667 ulps.
@@ -563,6 +560,7 @@ abstract final class Math {
   static bool isBetween0And1(double x) => x >= 0.0 && x <= 1.0;
 
   /// `copy_sign(x, y)` (sign of -0.0 and NaN respected).
+  @pragma('vm:prefer-inline')
   static double copySign(double x, double y) {
     final int xb = f64ToBits(x) & 0x7FFFFFFFFFFFFFFF;
     final int yb = f64ToBits(y) & (1 << 63);
@@ -598,8 +596,11 @@ abstract final class Math {
     return r == 0.0 ? copySign(0.0, x) : r;
   }
 
+  @pragma('vm:prefer-inline')
   static double trunc(double x) => x.truncateToDouble();
+  @pragma('vm:prefer-inline')
   static double floor(double x) => x.floorToDouble();
+  @pragma('vm:prefer-inline')
   static double ceil(double x) => x.ceilToDouble();
 
   /// `nearby(float)`.
@@ -633,16 +634,19 @@ abstract final class Math {
 
   /// `trunc_to_int(double)` (`int(x)`; out of range is UB upstream, the
   /// port returns `INT_MIN` like `cvttsd2si`).
+  @pragma('vm:prefer-inline')
   static int truncToInt(double x) {
     if (!(x > -2147483649.0 && x < 2147483648.0)) return -2147483648;
     return x.toInt();
   }
 
+  @pragma('vm:prefer-inline')
   static int floorToInt(double x) {
     final int y = nearbyToInt(x);
     return y - (y.toDouble() > x ? 1 : 0);
   }
 
+  @pragma('vm:prefer-inline')
   static int ceilToInt(double x) {
     final int y = nearbyToInt(x);
     return y + (y.toDouble() < x ? 1 : 0);
@@ -662,6 +666,7 @@ abstract final class Math {
     return r.toInt();
   }
 
+  @pragma('vm:prefer-inline')
   static int truncToInt64(double x) {
     if (!(x >= -9223372036854775808.0 && x < 9223372036854775808.0)) {
       return -9223372036854775807 - 1;
@@ -669,6 +674,7 @@ abstract final class Math {
     return x.toInt();
   }
 
+  @pragma('vm:prefer-inline')
   static int floorToInt64(double x) {
     final int y = truncToInt64(x);
     return y - (y.toDouble() > x ? 1 : 0);
@@ -686,6 +692,7 @@ abstract final class Math {
     return y + (y.toDouble() - x == -0.5 ? 1 : 0);
   }
 
+  @pragma('vm:prefer-inline')
   static double frac(double x) => x - floor(x);
 
   /// `repeat(x, y)`.
@@ -702,10 +709,12 @@ abstract final class Math {
     return r;
   }
 
+  @pragma('vm:prefer-inline')
   static double square(double x) => x * x;
   static double cube(double x) => x * x * x;
 
   static double pow(double x, double y) => blPow(x, y);
+  @pragma('vm:prefer-inline')
   static double sqrt(double x) => blSqrt(x);
 
   /// `cbrt(x)`.
@@ -752,12 +761,14 @@ abstract final class Math {
   static double atan2(double y, double x) => blAtan2(y, x);
 
   /// `lerp(a, b, t)`.
+  @pragma('vm:prefer-inline')
   static double lerp(double a, double b, double t) => (a - t * a) + t * b;
 
   /// `lerp(a, b)`.
   static double lerpHalf(double a, double b) => 0.5 * a + 0.5 * b;
 
   /// `fast_lerp(a, b, t)`.
+  @pragma('vm:prefer-inline')
   static double fastLerp(double a, double b, double t) => a + t * (b - a);
 
   /// `fast_lerp(a, b)`.

@@ -100,52 +100,58 @@ void _makeGlyphs(_Lcg r, int n, double w, double h, BLPath p) {
 }
 
 void _run(String name, int iterations, int w, int h, int kind) {
-  // Passes: edges only, edges + rasterization + coverage mask.
+  // Passes: edges only, edges + rasterization + coverage mask; the best of
+  // 5 runs (the machine may be busy).
   for (var pass = 0; pass < 2; pass++) {
     final doFill = pass == 1;
-    final b = _Bench(w, h);
-    final r = _Lcg(0x12345678);
-    final pts = Float64List(5000 * 2);
-    final path = BLPath();
-    final a = BLPath(), bp = BLPath(), c = BLPath();
-    final so = BLStrokeOptions()..width = 3.0;
-    final approx = BLApproximationOptions();
-    final sink =
-        StrokeSink(b.workData.edgeBuilder, b.m, BLTransformType.kScale);
-    final sw = Stopwatch()..start();
-    for (var it = 0; it < iterations; it++) {
-      int res;
-      switch (kind) {
-        case 0:
-          _makePoly(r, 32, w.toDouble(), h.toDouble(), pts);
-          res = addFilledPolygonEdges(
-              b.workData, pts, 0, 32, b.m, BLTransformType.kScale);
-        case 1:
-          _makeCircles(r, 20, w.toDouble(), h.toDouble(), path);
-          res = addFilledPathEdges(
-              b.workData, path.view, b.m, BLTransformType.kScale);
-        case 2:
-          _makePoly(r, 5000, w.toDouble(), h.toDouble(), pts);
-          res = addFilledPolygonEdges(
-              b.workData, pts, 0, 5000, b.m, BLTransformType.kScale);
-        case 3:
-          _makeGlyphs(r, 500, w.toDouble(), h.toDouble(), path);
-          res = addFilledPathEdges(
-              b.workData, path.view, b.m, BLTransformType.kScale);
-        default:
-          _makeCircles(r, 10, w.toDouble(), h.toDouble(), path);
-          a.clear();
-          b.workData.edgeBuilder.begin();
-          res = strokePath(
-              path.view, so, approx, a, bp, c, strokeGeometrySink, sink);
-          if (res == BLResultCode.kSuccess) {
-            res = b.workData.edgeBuilder.done();
-          }
+    var best = 1 << 62;
+    late _Bench b;
+    for (var run = 0; run < 5; run++) {
+      b = _Bench(w, h);
+      final r = _Lcg(0x12345678);
+      final pts = Float64List(5000 * 2);
+      final path = BLPath();
+      final a = BLPath(), bp = BLPath(), c = BLPath();
+      final so = BLStrokeOptions()..width = 3.0;
+      final approx = BLApproximationOptions();
+      final sink =
+          StrokeSink(b.workData.edgeBuilder, b.m, BLTransformType.kScale);
+      final sw = Stopwatch()..start();
+      for (var it = 0; it < iterations; it++) {
+        int res;
+        switch (kind) {
+          case 0:
+            _makePoly(r, 32, w.toDouble(), h.toDouble(), pts);
+            res = addFilledPolygonEdges(
+                b.workData, pts, 0, 32, b.m, BLTransformType.kScale);
+          case 1:
+            _makeCircles(r, 20, w.toDouble(), h.toDouble(), path);
+            res = addFilledPathEdges(
+                b.workData, path.view, b.m, BLTransformType.kScale);
+          case 2:
+            _makePoly(r, 5000, w.toDouble(), h.toDouble(), pts);
+            res = addFilledPolygonEdges(
+                b.workData, pts, 0, 5000, b.m, BLTransformType.kScale);
+          case 3:
+            _makeGlyphs(r, 500, w.toDouble(), h.toDouble(), path);
+            res = addFilledPathEdges(
+                b.workData, path.view, b.m, BLTransformType.kScale);
+          default:
+            _makeCircles(r, 10, w.toDouble(), h.toDouble(), path);
+            a.clear();
+            b.workData.edgeBuilder.begin();
+            res = strokePath(
+                path.view, so, approx, a, bp, c, strokeGeometrySink, sink);
+            if (res == BLResultCode.kSuccess) {
+              res = b.workData.edgeBuilder.done();
+            }
+        }
+        if (res != BLResultCode.kSuccess) throw StateError('result $res');
+        b.fill(doFill);
       }
-      if (res != BLResultCode.kSuccess) throw StateError('result $res');
-      b.fill(doFill);
+      if (sw.elapsedMicroseconds < best) best = sw.elapsedMicroseconds;
     }
-    final t = sw.elapsedMicroseconds;
+    final t = best;
     var sum = 0;
     for (final v in b.mask) {
       sum += v;
