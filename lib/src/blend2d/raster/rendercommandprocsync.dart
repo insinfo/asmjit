@@ -9,6 +9,7 @@ import '../core/result.dart';
 import '../pipeline/pipedefs.dart';
 import 'analyticrasterizer.dart';
 import 'edgestorage.dart';
+import 'native/nativesync.dart' show nativeSyncFillAnalytic;
 import 'rendercommand.dart';
 import 'workdata.dart';
 
@@ -107,6 +108,11 @@ BLResult fillAnalytic(WorkData workData, DispatchData dispatchData, int alpha,
 
   // Should have been verified by the caller.
   assert(edgeStorage.boundingBox.y0 < edgeStorage.boundingBox.y1);
+
+  // The port's native band phase (native/nativesync.dart, opt-in).
+  final BLResult? nativeResult = nativeSyncFillAnalytic(
+      workData, dispatchData, alpha, edgeStorage, fillRule, fetchData);
+  if (nativeResult != null) return nativeResult;
 
   final int bandHeight = edgeStorage.bandHeight;
   final int bandHeightMask = bandHeight - 1;

@@ -425,7 +425,16 @@ final class DispatchData {
   void init(FillFunc? fillFuncInit, [FetchFunc? fetchFuncInit]) {
     fillFunc = fillFuncInit;
     fetchFunc = fetchFuncInit;
+    nativeFillFunc = 0;
+    nativeSignature = 0;
   }
+
+  /// The port's addition: the address of the native (JIT) `fill_func` that
+  /// [fillFunc] calls (0 for Dart pipelines), so that native code can call
+  /// the pipeline directly (the native band phase,
+  /// doc/design_multithread.md), and the signature it was compiled for.
+  int nativeFillFunc = 0;
+  int nativeSignature = 0;
 
   /// Tests whether the dispatch data contains a one-stage pipeline.
   bool get isOneStage => fetchFunc == null;
@@ -433,6 +442,8 @@ final class DispatchData {
   void assign(DispatchData other) {
     fillFunc = other.fillFunc;
     fetchFunc = other.fetchFunc;
+    nativeFillFunc = other.nativeFillFunc;
+    nativeSignature = other.nativeSignature;
   }
 }
 

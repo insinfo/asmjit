@@ -309,6 +309,36 @@ abstract final class JitPipelineCall {
     }
   }
 
+  /// Writes [ctxData] and [fetchData] (of the fetch type of [signature])
+  /// with upstream's layout to the native buffers of this class and
+  /// returns their addresses `(ctx_data, fetch_data)` - for native code
+  /// that calls pipelines directly (the native band phase of
+  /// doc/design_multithread.md). Null when the destination pixels are not
+  /// native memory. The data is valid until the next call of this class.
+  static (int, int)? nativeContextAndFetch(
+      ContextData ctxData, FetchData fetchData, int signature) {
+    final dst = ctxData.dst;
+    final dstData = dst.pixelData;
+    if (dstData == null) return null;
+    final dstAddress = NativeMemory.addressOf(dstData);
+    if (dstAddress == 0) return null;
+    final layout = PipeLayout.p64;
+    final ctxBd = _bd(_ctx, layout.contextDataSize);
+    ctxBd.setUint64(layout.ctx('dst.pixel_data'), dstAddress + dst.pixelOffset,
+        Endian.host);
+    ctxBd.setInt64(layout.ctx('dst.stride'), dst.stride, Endian.host);
+    ctxBd.setInt32(layout.ctx('dst.size.w'), dst.size.w, Endian.host);
+    ctxBd.setInt32(layout.ctx('dst.size.h'), dst.size.h, Endian.host);
+    ctxBd.setUint32(layout.ctx('dst.format'), dst.format, Endian.host);
+    ctxBd.setUint32(layout.ctx('dst.flags'), dst.flags, Endian.host);
+    ctxBd.setInt32(
+        layout.ctx('pixel_origin.x'), ctxData.pixelOrigin.x, Endian.host);
+    ctxBd.setInt32(
+        layout.ctx('pixel_origin.y'), ctxData.pixelOrigin.y, Endian.host);
+    _writeFetchData(Signature(signature).fetchType, fetchData, layout);
+    return (_ctx.ptr.address, _fetch.ptr.address);
+  }
+
   /// Copies the destination rows [y0]..[y1] to native memory (keeping
   /// their alignment relative to a 64-byte aligned row 0) and returns the
   /// address of row [y0].

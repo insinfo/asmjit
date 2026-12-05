@@ -71,6 +71,9 @@ final class NativeAnalyticFill {
   late final _FillD _leaf;
   late final _FillD _nonLeaf;
 
+  /// Number of fills run (statistics for tests and benchmarks).
+  int runCount = 0;
+
   final NativeScratch _args = NativeScratch();
   final NativeScratch _edges = NativeScratch();
   final NativeScratch _bandEdges = NativeScratch();
@@ -187,6 +190,7 @@ final class NativeAnalyticFill {
     u32(NativeFillAnalyticArgs.kYEnd, yEnd);
     u32(NativeFillAnalyticArgs.kDstWidth, dstWidth);
 
+    runCount++;
     final Pointer<Void> p = Pointer<Void>.fromAddress(args);
     return callsDart ? _nonLeaf(p) : _leaf(p);
   }

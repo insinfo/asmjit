@@ -397,6 +397,8 @@ int _blPipeGenRuntimeTest(PipeRuntime self_, int signature, DispatchData out,
   if (fillFunc == null) return BLResultCode.kErrorNoEntry;
 
   out.init(_nativeFillFuncAdapter(fillFunc, signature));
+  out.nativeFillFunc = fillFunc.address;
+  out.nativeSignature = signature;
   cache?.store(signature, out);
   return BLResultCode.kSuccess;
 }
@@ -408,6 +410,8 @@ int _blPipeGenRuntimeGet(PipeRuntime self_, int signature, DispatchData out,
   if (fillFunc == null) return BLResultCode.kErrorInvalidState;
 
   out.init(_nativeFillFuncAdapter(fillFunc, signature));
+  out.nativeFillFunc = fillFunc.address;
+  out.nativeSignature = signature;
   cache?.store(signature, out);
   return BLResultCode.kSuccess;
 }
