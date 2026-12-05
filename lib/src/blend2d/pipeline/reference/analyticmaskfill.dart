@@ -38,19 +38,34 @@ final class CompOpMaskStoreA8 extends CompOpBaseA8 {
 
   @override
   int compositeCSpanMasked(int dstPtr, int w, int m) {
+    // Copies of a buffer filled with `m` (a byte loop otherwise).
+    final Uint8List fill = _fill;
+    if (_fillValue != m) {
+      fill.fillRange(0, fill.length, m);
+      _fillValue = m;
+    }
     final int end = dstPtr + w;
-    for (int p = dstPtr; p < end; p++) {
-      _store(p, m);
+    for (int p = dstPtr; p < end; p += fill.length) {
+      final int n = end - p < fill.length ? end - p : fill.length;
+      _dst.setRange(p, p + n, fill);
     }
     return end;
   }
 
   @override
   int compositeVSpanWithGA(int dstPtr, Uint8List mask, int maskPtr, int w) {
-    for (int i = 0; i < w; i++) {
-      _store(dstPtr + i, mask[maskPtr + i]);
-    }
+    _dst.setRange(dstPtr, dstPtr + w, mask, maskPtr);
     return dstPtr + w;
+  }
+
+  final Uint8List _fill = Uint8List(256);
+  int _fillValue = 0;
+  Uint8List _dst = Uint8List(0);
+
+  @override
+  void bindDst(ContextData ctxData) {
+    super.bindDst(ctxData);
+    _dst = ctxData.dst.pixelData!;
   }
 
   @override

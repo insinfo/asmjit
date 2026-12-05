@@ -1,5 +1,5 @@
 // Checks the shortcuts the port takes in the reference pipeline and in
-// support/math.dart for speed (they are not upstream code): each one is
+// support/ (math.dart, intops.dart) for speed (they are not upstream code): each one is
 // compared with the straightforward computation over many random inputs.
 // The upstream comparisons (pipeline_upstream_test.dart, ...) cover them
 // too, but only on the inputs upstream recorded.
@@ -16,6 +16,7 @@ import 'package:asmjit/src/blend2d/pipeline/pipedefs.dart';
 import 'package:asmjit/src/blend2d/pipeline/reference/compopgeneric.dart';
 import 'package:asmjit/src/blend2d/pipeline/reference/fixedpiperuntime.dart';
 import 'package:asmjit/src/blend2d/pixelops/interpolation.dart';
+import 'package:asmjit/src/blend2d/support/intops.dart';
 import 'package:asmjit/src/blend2d/support/math.dart';
 import 'package:test/test.dart';
 
@@ -122,6 +123,27 @@ void main() {
       }
       expect(Math.nearbyToInt(x), _nearbyToIntRef(x), reason: '$x');
     }
+  });
+
+  test('IntOps.ctz32 / ctz64 (de Bruijn)', () {
+    int ref(int x) {
+      if (x == 0) return -1;
+      final int lsb = x & -x;
+      return lsb < 0 ? 63 : lsb.bitLength - 1;
+    }
+
+    final _Rng r = _Rng(7);
+    for (int i = 0; i < 200000; i++) {
+      final int x = r.next64() >> (r.next32() % 64);
+      final int y = x << (r.next32() % 64);
+      for (final int v in <int>[x, y, x & 0xFFFFFFFF, -x]) {
+        expect(IntOps.ctz64(v), ref(v), reason: '$v');
+        expect(IntOps.ctz32(v), ref(v & 0xFFFFFFFF), reason: '$v');
+      }
+    }
+    expect(IntOps.ctz64(0), -1);
+    expect(IntOps.ctz32(1 << 32), -1);
+    expect(IntOps.ctz64(-9223372036854775807 - 1), 63);
   });
 
   test('SrcOver with a valid solid source, two pixels per word', () {

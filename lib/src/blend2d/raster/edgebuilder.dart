@@ -2681,6 +2681,10 @@ final class EdgeBuilder {
 
   /// `flatten_safe_mono_curve<MonoCurveT>(mono_curve, appender, src,
   /// sign_bit)` - [src] is the point index [si] into [srcData].
+  ///
+  /// Inlined, so that the calls on [monoCurve] (an instance of a final
+  /// class at every call site) are direct, as in upstream's template.
+  @pragma('vm:prefer-inline')
   BLResult flattenSafeMonoCurve(FlattenMonoCurve monoCurve,
       EdgeAppender appender, Float64List srcData, int si, int signBit) {
     monoCurve.begin(srcData, si, signBit);

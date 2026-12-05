@@ -8,6 +8,8 @@
 // returned by the unsigned 64-bit variants may be negative Dart ints (that
 // is the same bit pattern as upstream's `uint64_t`).
 
+import 'dart:typed_data';
+
 /// Overflow flag used by [IntOps.addOverflowI32] and friends (upstream
 /// `bl::OverflowFlag`, an `unsigned char` accumulated with `|`).
 final class OverflowFlag {
@@ -231,14 +233,30 @@ abstract final class IntOps {
   static int clz64(int x) => x < 0 ? 0 : 64 - x.bitLength;
 
   /// `ctz<uint32_t>(x)` - undefined (returns -1) when `x == 0`.
-  static int ctz32(int x) => ((x & kMask32) & -(x & kMask32)).bitLength - 1;
+  @pragma('vm:prefer-inline')
+  static int ctz32(int x) {
+    x &= kMask32;
+    return x == 0 ? -1 : _ctzDeBruijn[((x & -x) * _deBruijn64) >>> 58];
+  }
 
   /// `ctz<uint64_t>(x)` - undefined (returns -1) when `x == 0`.
-  static int ctz64(int x) {
-    if (x == 0) return -1;
-    final int lsb = x & -x;
-    return lsb < 0 ? 63 : lsb.bitLength - 1;
-  }
+  ///
+  /// `x & -x` isolates the lowest set bit; multiplying the de Bruijn
+  /// sequence by it shifts a unique 6-bit pattern into the top bits
+  /// (faster than `bitLength`).
+  @pragma('vm:prefer-inline')
+  static int ctz64(int x) =>
+      x == 0 ? -1 : _ctzDeBruijn[((x & -x) * _deBruijn64) >>> 58];
+
+  static const int _deBruijn64 = 0x03F79D71B4CB0A89;
+
+  static final Uint8List _ctzDeBruijn = () {
+    final Uint8List t = Uint8List(64);
+    for (int i = 0; i < 64; i++) {
+      t[((1 << i) * _deBruijn64) >>> 58] = i;
+    }
+    return t;
+  }();
 
   /// `clz_static<uint32_t>()` (the constexpr fallback, same results).
   static int clzStatic32(int x) => clz32(x);
