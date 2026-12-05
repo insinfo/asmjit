@@ -13,6 +13,131 @@ import 'package:asmjit/blend2d.dart';
 import 'package:asmjit/src/blend2d/codec/pngops.dart' as png_ops;
 import 'package:test/test.dart';
 
+final bool _fullTests = Platform.environment['BLEND2D_FULL_TESTS'] == '1';
+
+/// `render_simple_image()` of codec_test.cpp.
+void _renderSimpleImage(BLImage image, BLRandom rnd, int cmdCount) {
+  final BLContext ctx = BLContext.forImage(image);
+  ctx.clearAll();
+
+  final double w = image.width.toDouble();
+  final double h = image.height.toDouble();
+  final double s = w < h ? w : h;
+
+  for (int i = 0; i < cmdCount; i++) {
+    final int shape = rnd.nextUInt32() & 0x3;
+    final BLRgba32 color = BLRgba32(rnd.nextUInt32() | 0xFF000000);
+
+    ctx.setFillStyle(color);
+
+    switch (shape) {
+      case 0:
+        final double x0 = rnd.nextDouble() * w;
+        final double y0 = rnd.nextDouble() * h;
+        final double x1 = rnd.nextDouble() * w;
+        final double y1 = rnd.nextDouble() * h;
+
+        final double rx = x0 < x1 ? x0 : x1;
+        final double ry = y0 < y1 ? y0 : y1;
+        final double rw = (x0 < x1 ? x1 : x0) - rx;
+        final double rh = (y0 < y1 ? y1 : y0) - ry;
+
+        ctx.fillRectD(rx, ry, rw, rh);
+
+      case 1:
+        final double x0 = rnd.nextDouble() * w;
+        final double y0 = rnd.nextDouble() * h;
+        final double x1 = rnd.nextDouble() * w;
+        final double y1 = rnd.nextDouble() * h;
+        final double x2 = rnd.nextDouble() * w;
+        final double y2 = rnd.nextDouble() * h;
+
+        ctx.fillTriangle(BLTriangle(x0, y0, x1, y1, x2, y2));
+
+      case 2:
+        final double cx = rnd.nextDouble() * w;
+        final double cy = rnd.nextDouble() * h;
+        final double r = rnd.nextDouble() * s;
+
+        ctx.fillCircle(BLCircle(cx, cy, r));
+
+      case 3:
+        final double cx = rnd.nextDouble() * w;
+        final double cy = rnd.nextDouble() * h;
+        final double r = rnd.nextDouble() * s;
+        final double start = rnd.nextDouble() * 3;
+        final double sweep = rnd.nextDouble() * 6;
+
+        ctx.fillPie(BLArc(cx, cy, r, r, start, sweep));
+    }
+  }
+  ctx.end();
+}
+
+/// `test_encoding_decoding_random_images()` of codec_test.cpp
+/// ([compressionLevel] -1 means no `compression` property).
+void _testEncodingDecodingRandomImages(
+    BLSizeI size,
+    int fmt,
+    BLImageCodec codec,
+    BLRandom rnd,
+    int testCount,
+    int cmdCount,
+    int compressionLevel) {
+  for (int i = 0; i < testCount; i++) {
+    final BLImage image1 = BLImage();
+
+    expect(image1.create(size.w, size.h, fmt), BLResultCode.kSuccess);
+    _renderSimpleImage(image1, rnd, cmdCount);
+
+    final BLImageEncoder encoder = BLImageEncoder();
+    expect(codec.createEncoder(encoder), BLResultCode.kSuccess);
+
+    if (compressionLevel >= 0) {
+      expect(
+          encoder.setProperty(
+              'compression', BLVar.fromUInt64(compressionLevel)),
+          BLResultCode.kSuccess);
+    }
+
+    final BLArray<int> encodedData = BLArray.uint8();
+    encoder.writeFrame(encodedData, image1);
+
+    final BLImageDecoder decoder = BLImageDecoder();
+    expect(codec.createDecoder(decoder), BLResultCode.kSuccess);
+
+    final BLImage image2 = BLImage();
+    expect(decoder.readFrameFromBuffer(image2, encodedData),
+        BLResultCode.kSuccess);
+
+    // `ImageUtils::diff_info()` - XRGB32 ignores the alpha byte.
+    final BLImageData a = BLImageData(), b = BLImageData();
+    image1.getData(a);
+    image2.getData(b);
+    expect(b.format, fmt);
+    int maxDiff = 0;
+    for (int y = 0; y < size.h; y++) {
+      for (int x = 0; x < size.w; x++) {
+        final int ia = a.pixelOffset + y * a.stride + x * 4;
+        final int ib = b.pixelOffset + y * b.stride + x * 4;
+        for (int c = 0; c < (fmt == BLFormat.kXRGB32 ? 3 : 4); c++) {
+          final int d = (b.pixelData![ib + c] - a.pixelData![ia + c]).abs();
+          if (d > maxDiff) maxDiff = d;
+        }
+      }
+    }
+    expect(maxDiff, 0);
+  }
+}
+
+/// `image_codec_test_sizes[]`.
+final List<BLSizeI> _imageCodecTestSizes = <BLSizeI>[
+  BLSizeI(1, 1), BLSizeI(1, 2), BLSizeI(2, 2), BLSizeI(3, 3), //
+  BLSizeI(4, 4), BLSizeI(5, 4), BLSizeI(6, 6), BLSizeI(1, 7),
+  BLSizeI(7, 1), BLSizeI(11, 13), BLSizeI(15, 15), BLSizeI(16, 15),
+  BLSizeI(99, 54), BLSizeI(132, 23), BLSizeI(301, 301),
+];
+
 const List<String> _kFormatNames = <String>['-', 'prgb32', 'xrgb32', 'a8'];
 
 int _fnv1a(Uint8List p, int offset, int n, [int h = 0x811C9DC5]) {
@@ -339,60 +464,35 @@ void main() {
     expect(codec, jpg);
   });
 
-  // Port of blend2d/codec/codec_test.cpp. Upstream renders the images with
-  // BLContext (not ported yet); the port uses the dump's synthetic images
-  // (the pixel content doesn't change what the test checks: lossless
-  // roundtrips).
-  test('image_codec_bmp/png/qoi roundtrips (codec_test.cpp)', () {
-    const List<List<int>> sizes = <List<int>>[
-      <int>[1, 1], <int>[1, 2], <int>[2, 2], <int>[3, 3], <int>[4, 4], //
-      <int>[5, 4], <int>[6, 6], <int>[1, 7], <int>[7, 1], <int>[11, 13],
-      <int>[15, 15], <int>[16, 15], <int>[99, 54], <int>[132, 23],
-    ];
-    int pattern = 100;
-    for (final String cn in <String>['BMP', 'PNG', 'QOI']) {
-      final BLImageCodec codec = BLImageCodec();
-      expect(codec.findByName(cn), BLResultCode.kSuccess);
-      for (final List<int> sz in sizes) {
-        final List<int> levels = cn == 'PNG' ? <int>[0, 3, 6, 12] : <int>[-1];
+  // Port of blend2d/codec/codec_test.cpp: random images rendered with
+  // BLContext are encoded and decoded back losslessly. Upstream runs 100
+  // images per size and format (and PNG compression level); by default the
+  // port runs 2 of them (and PNG levels 0, 3, 6, 12), BLEND2D_FULL_TESTS=1
+  // runs the upstream counts.
+  for (final String cn in <String>['BMP', 'PNG', 'QOI']) {
+    test('image_codec_${cn.toLowerCase()} (codec_test.cpp)', () {
+      final int testCount = _fullTests ? 100 : 2;
+      const int cmdCount = 10;
+      final List<int> levels = cn != 'PNG'
+          ? const <int>[-1]
+          : _fullTests
+              ? <int>[for (int i = 0; i <= 12; i++) i]
+              : const <int>[0, 3, 6, 12];
+
+      for (final BLSizeI imageSize in _imageCodecTestSizes) {
+        final BLImageCodec codec = BLImageCodec();
+        expect(codec.findByName(cn), BLResultCode.kSuccess);
+
+        final BLRandom rnd = BLRandom(0x123456789ABCDEF);
         for (final int level in levels) {
-          for (final int fmt in <int>[BLFormat.kXRGB32, BLFormat.kPRGB32]) {
-            final BLImage image1 = _makeImage(sz[0], sz[1], fmt, pattern++);
-            final BLImageEncoder encoder = BLImageEncoder();
-            expect(codec.createEncoder(encoder), BLResultCode.kSuccess);
-            if (level >= 0) {
-              expect(
-                  encoder.setProperty('compression', BLVar.fromUInt64(level)),
-                  BLResultCode.kSuccess);
-            }
-            final BLArray<int> encodedData = BLArray.uint8();
-            encoder.writeFrame(encodedData, image1);
-
-            final BLImageDecoder decoder = BLImageDecoder();
-            expect(codec.createDecoder(decoder), BLResultCode.kSuccess);
-            final BLImage image2 = BLImage();
-            expect(decoder.readFrameFromBuffer(image2, encodedData),
-                BLResultCode.kSuccess);
-
-            // `ImageUtils::diff_info()` - XRGB32 ignores the alpha byte.
-            final BLImageData a = BLImageData(), b = BLImageData();
-            image1.getData(a);
-            image2.getData(b);
-            expect(b.format, fmt);
-            for (int y = 0; y < sz[1]; y++) {
-              for (int x = 0; x < sz[0]; x++) {
-                final int ia = a.pixelOffset + y * a.stride + x * 4;
-                final int ib = b.pixelOffset + y * b.stride + x * 4;
-                for (int c = 0; c < (fmt == BLFormat.kXRGB32 ? 3 : 4); c++) {
-                  expect(b.pixelData![ib + c], a.pixelData![ia + c]);
-                }
-              }
-            }
-          }
+          _testEncodingDecodingRandomImages(imageSize, BLFormat.kXRGB32, codec,
+              rnd, testCount, cmdCount, level);
+          _testEncodingDecodingRandomImages(imageSize, BLFormat.kPRGB32, codec,
+              rnd, testCount, cmdCount, level);
         }
       }
-    }
-  });
+    });
+  }
 
   test('PNG encoder compression property', () {
     final BLImageCodec codec = BLImageCodec();
