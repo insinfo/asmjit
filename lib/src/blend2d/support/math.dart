@@ -582,6 +582,13 @@ abstract final class Math {
 
   /// `nearby(x)` (`rint()`: round half to even).
   static double nearby(double x) {
+    if (x.abs() < 2251799813685248.0) {
+      // |x| < 2^51: `x + 1.5 * 2^52` is in [2^52, 2^53), where doubles are
+      // the integers, so the addition rounds `x` half to even (exactly what
+      // `rint()` does) and the subtraction is exact.
+      final double r = (x + 6755399441055744.0) - 6755399441055744.0;
+      return r == 0.0 ? copySign(0.0, x) : r;
+    }
     if (!x.isFinite || x.abs() >= 4503599627370496.0) return x;
     final double r = x.roundToDouble();
     // `roundToDouble()` rounds half away from zero; fix ties to even.
@@ -613,6 +620,12 @@ abstract final class Math {
   /// `nearby_to_int(double)` (`cvtsd2si` / `lrint`, `int` result). Out of
   /// range values give `INT_MIN` like x86's integer indefinite value.
   static int nearbyToInt(double x) {
+    if (x.abs() < 2251799813685248.0) {
+      // See [nearby].
+      final double r = (x + 6755399441055744.0) - 6755399441055744.0;
+      if (!(r >= -2147483648.0 && r <= 2147483647.0)) return -2147483648;
+      return r.toInt();
+    }
     final double r = nearby(x);
     if (!(r >= -2147483648.0 && r <= 2147483647.0)) return -2147483648;
     return r.toInt();
