@@ -23,6 +23,9 @@
 //   scale       - BLImage::scale() of PRGB32/XRGB32/A8 images.
 //   scale_a8_narrow - proof of the A8 vertical scale overflow.
 //
+// `pixels_dump bench` prints the throughput of the converters of
+// tool/bench_blend2d_pixelconverter.dart (same pairs, sizes and inputs).
+//
 // Everything here is deterministic. test/data/blend2d_pixels.txt comes from
 // an arm64 build: upstream builds without SSE2/SSSE3/AVX2 (arm64) only have
 // the generic converters, which the port follows. x86_64 builds select
@@ -44,6 +47,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <vector>
 
 // Deterministic generator shared with the Dart test.
@@ -745,8 +749,102 @@ static void dump_scale() {
   });
 }
 
-int main() {
+// Bench
+// =====
+
+static BLFormatInfo make_fmt(uint32_t depth, uint32_t flags, uint8_t rs, uint8_t gs, uint8_t bs, uint8_t as,
+                             uint8_t rsh, uint8_t gsh, uint8_t bsh, uint8_t ash) {
+  BLFormatInfo f {};
+  f.depth = depth;
+  f.flags = BLFormatFlags(flags);
+  f.set_sizes(rs, gs, bs, as);
+  f.set_shifts(rsh, gsh, bsh, ash);
+  return f;
+}
+
+static double now_seconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static void bench_pair(const char* name, const BLFormatInfo& di, const BLFormatInfo& si) {
+  const uint32_t w = 1024, h = 256;
+  intptr_t src_stride = intptr_t(bytes_per_line(si, w));
+  intptr_t dst_stride = intptr_t(bytes_per_line(di, w));
+  std::vector<uint8_t> src(size_t(src_stride) * h);
+  std::vector<uint8_t> dst(size_t(dst_stride) * h);
+  Lcg r(0x2468u);
+  for (size_t i = 0; i < src.size(); i++) src[i] = r.byte();
+
+  BLPixelConverter cvt;
+  if (cvt.create(di, si) != BL_SUCCESS) {
+    printf("%-20s create failed\n", name);
+    return;
+  }
+  double t0 = now_seconds();
+  uint32_t n = 0;
+  while (now_seconds() - t0 < 0.3) {
+    cvt.convert_rect(dst.data(), dst_stride, src.data(), src_stride, w, h);
+    n++;
+  }
+  uint32_t iterations = n * 3 + 1;
+  t0 = now_seconds();
+  for (uint32_t i = 0; i < iterations; i++)
+    cvt.convert_rect(dst.data(), dst_stride, src.data(), src_stride, w, h);
+  double t = (now_seconds() - t0) / iterations;
+  printf("%-20s %8.1f MPix/s (hash %08X)\n", name, double(w) * h / t / 1e6, fnv1a(dst.data(), dst.size()));
+}
+
+static void bench() {
+  const uint32_t RGB = BL_FORMAT_FLAG_RGB;
+  const uint32_t RGBA = BL_FORMAT_FLAG_RGBA;
+  const uint32_t P = BL_FORMAT_FLAG_PREMULTIPLIED;
+  const uint32_t BS = BL_FORMAT_FLAG_BYTE_SWAP;
+
+  const BLFormatInfo prgb32 = bl_format_info[BL_FORMAT_PRGB32];
+  const BLFormatInfo xrgb32 = bl_format_info[BL_FORMAT_XRGB32];
+  const BLFormatInfo a8 = bl_format_info[BL_FORMAT_A8];
+  BLFormatInfo argb32 = prgb32;
+  argb32.clear_flags(BL_FORMAT_FLAG_PREMULTIPLIED);
+
+  const BLFormatInfo bgr24 = make_fmt(24, RGB, 8, 8, 8, 0, 16, 8, 0, 0);
+  const BLFormatInfo rgb24 = make_fmt(24, RGB | BS, 8, 8, 8, 0, 16, 8, 0, 0);
+  const BLFormatInfo rgb565 = make_fmt(16, RGB, 5, 6, 5, 0, 11, 5, 0, 0);
+  const BLFormatInfo argb4444 = make_fmt(16, RGBA, 4, 4, 4, 4, 8, 4, 0, 12);
+  const BLFormatInfo abgr32 = make_fmt(32, RGBA, 8, 8, 8, 8, 0, 8, 16, 24);
+  const BLFormatInfo abgr32p = make_fmt(32, RGBA | P, 8, 8, 8, 8, 0, 8, 16, 24);
+  BLFormatInfo idx8 {};
+  idx8.depth = 8;
+  idx8.flags = BLFormatFlags(RGBA | BL_FORMAT_FLAG_INDEXED);
+  idx8.palette = reinterpret_cast<BLRgba32*>(palettes[0]);
+  BLFormatInfo idx4 = idx8;
+  idx4.depth = 4;
+
+  bench_pair("xrgb32<-bgr24", xrgb32, bgr24);
+  bench_pair("xrgb32<-rgb24", xrgb32, rgb24);
+  bench_pair("xrgb32<-rgb565", xrgb32, rgb565);
+  bench_pair("prgb32<-argb4444", prgb32, argb4444);
+  bench_pair("prgb32<-abgr32", prgb32, abgr32);
+  bench_pair("prgb32<-abgr32p", prgb32, abgr32p);
+  bench_pair("bgr24<-xrgb32", bgr24, xrgb32);
+  bench_pair("rgb565<-xrgb32", rgb565, xrgb32);
+  bench_pair("abgr32<-prgb32", abgr32, prgb32);
+  bench_pair("abgr32p<-prgb32", abgr32p, prgb32);
+  bench_pair("prgb32<-argb32", prgb32, argb32);
+  bench_pair("argb32<-prgb32", argb32, prgb32);
+  bench_pair("xrgb32<-prgb32", xrgb32, prgb32);
+  bench_pair("prgb32<-prgb32", prgb32, prgb32);
+  bench_pair("prgb32<-a8", prgb32, a8);
+  bench_pair("a8<-prgb32", a8, prgb32);
+  bench_pair("prgb32<-idx8", prgb32, idx8);
+  bench_pair("prgb32<-idx4", prgb32, idx4);
+}
+
+int main(int argc, char** argv) {
   init_palettes();
+  if (argc >= 2 && strcmp(argv[1], "bench") == 0) {
+    bench();
+    return 0;
+  }
   dump_tables();
   dump_format_info();
   dump_sanitize();

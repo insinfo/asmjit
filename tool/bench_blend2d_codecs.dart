@@ -23,7 +23,7 @@ void _benchDecode(String path) {
   final Uint8List data = File(path).readAsBytesSync();
   final BLImage img = BLImage();
 
-  // Warm up (JIT, caches) and pick an iteration count of ~1 second.
+  // Warm up (caches) and pick an iteration count for rounds of ~30 ms.
   final Stopwatch sw = Stopwatch()..start();
   int warmup = 0;
   while (sw.elapsedMilliseconds < 300) {
@@ -34,17 +34,20 @@ void _benchDecode(String path) {
     }
     warmup++;
   }
-  final int iterations = warmup * 3 + 1;
-
-  sw
-    ..reset()
-    ..start();
-  for (int i = 0; i < iterations; i++) {
-    img.readFromData(data);
+  // Best of 10 rounds (the machine may be busy).
+  final int iterations = warmup ~/ 3 + 1;
+  double ms = double.infinity;
+  for (int round = 0; round < 10; round++) {
+    sw
+      ..reset()
+      ..start();
+    for (int i = 0; i < iterations; i++) {
+      img.readFromData(data);
+    }
+    final double t = sw.elapsedMicroseconds / 1000.0 / iterations;
+    if (t < ms) ms = t;
   }
-  sw.stop();
 
-  final double ms = sw.elapsedMicroseconds / 1000.0 / iterations;
   final double mpix = img.width * img.height / (ms * 1000.0);
   stdout.writeln('$path: ${img.width}x${img.height} '
       '${ms.toStringAsFixed(3)} ms/image ${mpix.toStringAsFixed(1)} MPix/s');

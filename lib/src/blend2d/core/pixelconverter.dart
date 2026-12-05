@@ -441,14 +441,123 @@ BLResult blPixelConverterConvert(
     self.convertFunc(self, dstData, dstIndex, dstStride, srcData, srcIndex,
         srcStride, w, h, options);
 
+// bl::PixelConverter - Chunked Execution
+// ======================================
+//
+// Upstream's converters are C++ templates instantiated per `PixelAccess`
+// (pixel size and byte order), each a tight loop over `uint8_t*` rows. The
+// port runs every converter (except the raw copy) through
+// `_convertChunked()`: each row is processed in chunks of at most
+// `_kChunkSize` pixels that are copied into a source scratch buffer, converted
+// by a kernel into a destination scratch buffer and copied to the
+// destination. The scratch buffers are concrete typed lists, so the
+// per-pixel loads and stores of the kernels compile to plain memory accesses
+// whatever `Uint8List` implementation the caller passes (views, external
+// data), and kernels are specialized per pixel size and byte order (the
+// `@pragma('vm:prefer-inline')` impls are called with constant arguments).
+//
+// The results are the same as upstream's pixel-by-pixel loops, including
+// in-place conversions: when the source and destination share a buffer
+// without having the same layout (same start, stride and pixel size), the
+// chunk is reduced to what upstream reads before storing (one pixel, or one
+// source byte of an indexed format), so every read sees the same data as
+// upstream's sequential loop.
+
+/// `_convertChunked()` kernel: converts `n` pixels from `_chunkSrc` to
+/// `_chunkDst`.
+typedef _ChunkKernel = void Function(BLPixelConverterCore self, int n);
+
+/// Maximum number of pixels converted per kernel call.
+const int _kChunkSize = 1024;
+
+final Uint8List _chunkSrc = Uint8List(_kChunkSize * 4);
+final Uint8List _chunkDst = Uint8List(_kChunkSize * 4);
+final ByteData _chunkDstBD = ByteData.view(_chunkDst.buffer);
+final Uint16List _chunkSrc16 = Uint16List.view(_chunkSrc.buffer);
+final Uint32List _chunkSrc32 = Uint32List.view(_chunkSrc.buffer);
+final Uint16List _chunkDst16 = Uint16List.view(_chunkDst.buffer);
+final Uint32List _chunkDst32 = Uint32List.view(_chunkDst.buffer);
+
+/// Copy of the palette table of indexed converters (256 entries of up to 4
+/// bytes).
+final Uint8List _chunkTable = Uint8List(256 * 4);
+final ByteData _chunkTableBD = ByteData.view(_chunkTable.buffer);
+final Uint32List _chunkTable32 = Uint32List.view(_chunkTable.buffer);
+
+/// Converts a `w x h` rect with [kernel]; [dstBpp] is the destination pixel
+/// size in bytes and [srcDepth] the source depth in bits. [table] (with
+/// [tableSize] bytes) is copied to `_chunkTable` first.
+BLResult _convertChunked(
+    BLPixelConverterCore self,
+    Uint8List dstData,
+    int dstIndex,
+    int dstStride,
+    Uint8List srcData,
+    int srcIndex,
+    int srcStride,
+    int w,
+    int h,
+    BLPixelConverterOptions? options,
+    int dstBpp,
+    int srcDepth,
+    _ChunkKernel kernel,
+    [Uint8List? table,
+    int tableSize = 0]) {
+  options ??= blPixelConverterDefaultOptions;
+  final int gap = options.gap;
+
+  if (table != null) {
+    _chunkTable.setRange(0, tableSize, table);
+  }
+
+  int chunkSize = _kChunkSize;
+  if (dstData.buffer == srcData.buffer &&
+      (dstData.offsetInBytes + dstIndex != srcData.offsetInBytes + srcIndex ||
+          dstStride != srcStride ||
+          dstBpp * 8 != srcDepth)) {
+    chunkSize = srcDepth >= 8 ? 1 : 8 ~/ srcDepth;
+  }
+
+  final Uint8List chunkSrc = _chunkSrc;
+  final Uint8List chunkDst = _chunkDst;
+
+  for (int y = h; y != 0; y--) {
+    int d = dstIndex;
+    int s = srcIndex;
+    int i = w;
+
+    while (i != 0) {
+      final int n = i < chunkSize ? i : chunkSize;
+      final int srcBytes = (n * srcDepth + 7) >> 3;
+      final int dstBytes = n * dstBpp;
+
+      chunkSrc.setRange(0, srcBytes, srcData, s);
+      kernel(self, n);
+      dstData.setRange(d, d + dstBytes, chunkDst);
+
+      d += dstBytes;
+      s += srcBytes;
+      i -= n;
+    }
+
+    if (gap != 0) {
+      dstData.fillRange(d, d + gap, 0);
+    }
+
+    dstIndex += dstStride;
+    srcIndex += srcStride;
+  }
+
+  return BLResultCode.kSuccess;
+}
+
 // bl::PixelConverter - Pixel Access
 // =================================
 
-ByteData _bd(Uint8List data) =>
-    ByteData.view(data.buffer, data.offsetInBytes, data.lengthInBytes);
-
 /// `BLPixelAccess{8,16,24,32}<ByteOrder>::fetch*()` (`size` in bytes, [be]
-/// selects the swapped/big endian byte order).
+/// selects the swapped/big endian byte order) - [size] and [be] must be
+/// constants so the switch folds.
+@pragma('vm:prefer-inline')
 int _fetch(Uint8List d, ByteData bd, int i, int size, bool be) {
   switch (size) {
     case 1:
@@ -465,6 +574,7 @@ int _fetch(Uint8List d, ByteData bd, int i, int size, bool be) {
 }
 
 /// `BLPixelAccess{8,16,24,32}<ByteOrder>::store*()`.
+@pragma('vm:prefer-inline')
 void _store(Uint8List d, ByteData bd, int i, int v, int size, bool be) {
   switch (size) {
     case 1:
@@ -486,14 +596,61 @@ void _store(Uint8List d, ByteData bd, int i, int v, int size, bool be) {
   }
 }
 
-/// `bl_pixel_converter_fill_gap()`.
-int _fillGap(Uint8List data, int i, int size) {
-  final int end = i + size;
-  while (i != end) {
-    data[i++] = 0;
+/// Pixel [i] of a chunk buffer ([s8], [s16] and [s32] views of it) with
+/// `BLPixelAccess{8,16,24,32}<ByteOrder>::fetch*()` semantics - [size] and
+/// [be] must be constants.
+@pragma('vm:prefer-inline')
+int _fetchPx(
+    Uint8List s8, Uint16List s16, Uint32List s32, int i, int size, bool be) {
+  switch (size) {
+    case 1:
+      return s8[i];
+    case 2:
+      final int v = s16[i];
+      return be ? ((v & 0xFF) << 8) | (v >> 8) : v;
+    case 3:
+      final int j = i * 3;
+      return be
+          ? (s8[j] << 16) | (s8[j + 1] << 8) | s8[j + 2]
+          : s8[j] | (s8[j + 1] << 8) | (s8[j + 2] << 16);
+    default:
+      final int v = s32[i];
+      return be ? _bswap32(v) : v;
   }
-  return i;
 }
+
+/// Stores pixel [i] of a chunk buffer with
+/// `BLPixelAccess{8,16,24,32}<ByteOrder>::store*()` semantics.
+@pragma('vm:prefer-inline')
+void _storePx(Uint8List d8, Uint16List d16, Uint32List d32, int i, int v,
+    int size, bool be) {
+  switch (size) {
+    case 1:
+      d8[i] = v;
+    case 2:
+      d16[i] = be ? ((v & 0xFF) << 8) | ((v >> 8) & 0xFF) : v & 0xFFFF;
+    case 3:
+      final int j = i * 3;
+      if (be) {
+        d8[j] = v >> 16;
+        d8[j + 1] = v >> 8;
+        d8[j + 2] = v;
+      } else {
+        d8[j] = v;
+        d8[j + 1] = v >> 8;
+        d8[j + 2] = v >> 16;
+      }
+    default:
+      d32[i] = be ? _bswap32(v & 0xFFFFFFFF) : v & 0xFFFFFFFF;
+  }
+}
+
+@pragma('vm:prefer-inline')
+int _bswap32(int v) =>
+    ((v & 0xFF) << 24) |
+    ((v & 0xFF00) << 8) |
+    ((v >> 8) & 0xFF00) |
+    ((v >> 24) & 0xFF);
 
 // bl::PixelConverter - Copy
 // =========================
@@ -516,17 +673,14 @@ BLResult blConvertCopy(
   final int byteWidth = w * bytesPerPixel;
 
   final int gap = options.gap;
-  dstStride -= byteWidth + gap;
-  srcStride -= byteWidth;
 
   for (int y = h; y != 0; y--) {
     // The source and destination may be the same buffer (in-place convert):
     // the rows never partially overlap, so a forward copy is exact.
     dstData.setRange(dstIndex, dstIndex + byteWidth, srcData, srcIndex);
-    dstIndex += byteWidth;
-    srcIndex += byteWidth;
-
-    dstIndex = _fillGap(dstData, dstIndex, gap);
+    if (gap != 0) {
+      dstData.fillRange(dstIndex + byteWidth, dstIndex + byteWidth + gap, 0);
+    }
     dstIndex += dstStride;
     srcIndex += srcStride;
   }
@@ -539,156 +693,139 @@ BLResult blConvertCopy(
 
 /// `bl_convert_copy_or_8888`.
 BLResult blConvertCopyOr8888(
-    BLPixelConverterCore self,
-    Uint8List dstData,
-    int dstIndex,
-    int dstStride,
-    Uint8List srcData,
-    int srcIndex,
-    int srcStride,
-    int w,
-    int h,
-    BLPixelConverterOptions? options) {
-  options ??= blPixelConverterDefaultOptions;
+        BLPixelConverterCore self,
+        Uint8List dstData,
+        int dstIndex,
+        int dstStride,
+        Uint8List srcData,
+        int srcIndex,
+        int srcStride,
+        int w,
+        int h,
+        BLPixelConverterOptions? options) =>
+    _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+        srcStride, w, h, options, 4, 32, _copyOr8888Kernel);
 
+void _copyOr8888Kernel(BLPixelConverterCore self, int n) {
+  final Uint32List src = _chunkSrc32;
+  final Uint32List dst = _chunkDst32;
   final int fillMask = self.fillMask;
-  final ByteData dbd = _bd(dstData);
-  final ByteData sbd = _bd(srcData);
 
-  final int gap = options.gap;
-  dstStride -= w * 4 + gap;
-  srcStride -= w * 4;
-
-  for (int y = h; y != 0; y--) {
-    for (int i = w; i != 0; i--) {
-      dbd.setUint32(dstIndex, sbd.getUint32(srcIndex, Endian.little) | fillMask,
-          Endian.little);
-      dstIndex += 4;
-      srcIndex += 4;
-    }
-
-    dstIndex = _fillGap(dstData, dstIndex, gap);
-    dstIndex += dstStride;
-    srcIndex += srcStride;
+  int i = 0;
+  for (; i + 4 <= n; i += 4) {
+    dst[i] = src[i] | fillMask;
+    dst[i + 1] = src[i + 1] | fillMask;
+    dst[i + 2] = src[i + 2] | fillMask;
+    dst[i + 3] = src[i + 3] | fillMask;
   }
-
-  return BLResultCode.kSuccess;
+  for (; i < n; i++) {
+    dst[i] = src[i] | fillMask;
+  }
 }
 
 // bl::PixelConverter - Premultiply & Unpremultiply
 // ================================================
 
+/// `bl_convert_premultiply_8888`.
 BLResult _blConvertPremultiply8888(
-    BLPixelConverterCore self,
-    Uint8List dstData,
-    int dstIndex,
-    int dstStride,
-    Uint8List srcData,
-    int srcIndex,
-    int srcStride,
-    int w,
-    int h,
-    BLPixelConverterOptions? options) {
-  options ??= blPixelConverterDefaultOptions;
+        BLPixelConverterCore self,
+        Uint8List dstData,
+        int dstIndex,
+        int dstStride,
+        Uint8List srcData,
+        int srcIndex,
+        int srcStride,
+        int w,
+        int h,
+        BLPixelConverterOptions? options) =>
+    _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+        srcStride, w, h, options, 4, 32, _premultiply8888Kernel);
 
-  final int gap = options.gap;
-  dstStride -= w * 4 + gap;
-  srcStride -= w * 4;
+void _premultiply8888Kernel(BLPixelConverterCore self, int n) {
+  final Uint32List src = _chunkSrc32;
+  final Uint32List dst = _chunkDst32;
 
   final int alphaShift = self.alphaShift;
   final int alphaMask = (0xFF << alphaShift) & 0xFFFFFFFF;
   final int fillMask = self.fillMask;
 
-  final ByteData dbd = _bd(dstData);
-  final ByteData sbd = _bd(srcData);
+  for (int i = 0; i < n; i++) {
+    int pix = src[i];
+    final int a = (pix >> alphaShift) & 0xFF;
 
-  for (int y = h; y != 0; y--) {
-    for (int i = w; i != 0; i--) {
-      int pix = sbd.getUint32(srcIndex, Endian.little);
-      final int a = (pix >> alphaShift) & 0xFF;
+    pix |= alphaMask;
 
-      pix |= alphaMask;
+    int c0 = ((pix) & 0x00FF00FF) * a + 0x00800080;
+    int c1 = ((pix >> 8) & 0x00FF00FF) * a + 0x00800080;
 
-      int c0 = ((pix) & 0x00FF00FF) * a + 0x00800080;
-      int c1 = ((pix >> 8) & 0x00FF00FF) * a + 0x00800080;
+    c0 = (c0 + ((c0 >> 8) & 0x00FF00FF)) & 0xFF00FF00;
+    c1 = (c1 + ((c1 >> 8) & 0x00FF00FF)) & 0xFF00FF00;
 
-      c0 = (c0 + ((c0 >> 8) & 0x00FF00FF)) & 0xFF00FF00;
-      c1 = (c1 + ((c1 >> 8) & 0x00FF00FF)) & 0xFF00FF00;
-
-      dbd.setUint32(dstIndex, (c0 >> 8) | c1 | fillMask, Endian.little);
-
-      dstIndex += 4;
-      srcIndex += 4;
-    }
-
-    dstIndex = _fillGap(dstData, dstIndex, gap);
-    dstIndex += dstStride;
-    srcIndex += srcStride;
+    dst[i] = (c0 >> 8) | c1 | fillMask;
   }
-
-  return BLResultCode.kSuccess;
 }
 
 /// `bl::PixelOps::Scalar::unpremultiply_rgb_8bit()` applied to one channel.
+@pragma('vm:prefer-inline')
 int _unpremultiply(int c, int recip) => (c * recip + 0x8000) >> 16;
 
-final BLPixelConverterFunc _blConvertUnpremultiply8888A0 =
-    _makeUnpremultiply8888(0);
-final BLPixelConverterFunc _blConvertUnpremultiply8888A24 =
-    _makeUnpremultiply8888(24);
+/// `bl_convert_unpremultiply_8888<0>`.
+BLResult _blConvertUnpremultiply8888A0(
+        BLPixelConverterCore self,
+        Uint8List dstData,
+        int dstIndex,
+        int dstStride,
+        Uint8List srcData,
+        int srcIndex,
+        int srcStride,
+        int w,
+        int h,
+        BLPixelConverterOptions? options) =>
+    _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+        srcStride, w, h, options, 4, 32, _unpremultiply8888A0Kernel);
 
-/// `bl_convert_unpremultiply_8888<A_Shift>`.
-BLPixelConverterFunc _makeUnpremultiply8888(int aShift) {
+/// `bl_convert_unpremultiply_8888<24>`.
+BLResult _blConvertUnpremultiply8888A24(
+        BLPixelConverterCore self,
+        Uint8List dstData,
+        int dstIndex,
+        int dstStride,
+        Uint8List srcData,
+        int srcIndex,
+        int srcStride,
+        int w,
+        int h,
+        BLPixelConverterOptions? options) =>
+    _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+        srcStride, w, h, options, 4, 32, _unpremultiply8888A24Kernel);
+
+void _unpremultiply8888A0Kernel(BLPixelConverterCore self, int n) =>
+    _unpremultiply8888Impl(n, 0);
+
+void _unpremultiply8888A24Kernel(BLPixelConverterCore self, int n) =>
+    _unpremultiply8888Impl(n, 24);
+
+@pragma('vm:prefer-inline')
+void _unpremultiply8888Impl(int n, int aShift) {
   final int rShift = (aShift + 8) % 32;
   final int gShift = (aShift + 16) % 32;
   final int bShift = (aShift + 24) % 32;
 
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+  final Uint32List src = _chunkSrc32;
+  final Uint32List dst = _chunkDst32;
+  final Uint32List rcpTable = commonTable.unpremultiplyRcp;
 
-    final int gap = options.gap;
-    dstStride -= w * 4 + gap;
-    srcStride -= w * 4;
+  for (int i = 0; i < n; i++) {
+    final int pix = src[i];
+    final int a = (pix >> aShift) & 0xFF;
+    final int recip = rcpTable[a];
+    final int r = _unpremultiply((pix >> rShift) & 0xFF, recip);
+    final int g = _unpremultiply((pix >> gShift) & 0xFF, recip);
+    final int b = _unpremultiply((pix >> bShift) & 0xFF, recip);
 
-    final Uint32List rcpTable = commonTable.unpremultiplyRcp;
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
-
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = sbd.getUint32(srcIndex, Endian.little);
-        final int a = (pix >> aShift) & 0xFF;
-        final int recip = rcpTable[a];
-        final int r = _unpremultiply((pix >> rShift) & 0xFF, recip);
-        final int g = _unpremultiply((pix >> gShift) & 0xFF, recip);
-        final int b = _unpremultiply((pix >> bShift) & 0xFF, recip);
-
-        dbd.setUint32(
-            dstIndex,
-            ((r << rShift) | (g << gShift) | (b << bShift) | (a << aShift)) &
-                0xFFFFFFFF,
-            Endian.little);
-
-        dstIndex += 4;
-        srcIndex += 4;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
-    }
-
-    return BLResultCode.kSuccess;
-  };
+    dst[i] = ((r << rShift) | (g << gShift) | (b << bShift) | (a << aShift)) &
+        0xFFFFFFFF;
+  }
 }
 
 // bl::PixelConverter - A8 From PRGB32/ARGB32
@@ -696,40 +833,31 @@ BLPixelConverterFunc _makeUnpremultiply8888(int aShift) {
 
 /// `bl_convert_a8_from_8888`.
 BLResult blConvertA8From8888(
-    BLPixelConverterCore self,
-    Uint8List dstData,
-    int dstIndex,
-    int dstStride,
-    Uint8List srcData,
-    int srcIndex,
-    int srcStride,
-    int w,
-    int h,
-    BLPixelConverterOptions? options) {
-  options ??= blPixelConverterDefaultOptions;
+        BLPixelConverterCore self,
+        Uint8List dstData,
+        int dstIndex,
+        int dstStride,
+        Uint8List srcData,
+        int srcIndex,
+        int srcStride,
+        int w,
+        int h,
+        BLPixelConverterOptions? options) =>
+    _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+        srcStride, w, h, options, 1, self.bytesPerPixel * 8, _a8From8888Kernel);
 
-  final int gap = options.gap;
-  dstStride -= w + gap;
-  srcStride -= w * 4;
+void _a8From8888Kernel(BLPixelConverterCore self, int n) {
+  final Uint8List src = _chunkSrc;
+  final Uint8List dst = _chunkDst;
 
   final int srcBpp = self.bytesPerPixel;
   final int srcAI = self.alphaShift ~/ 8; // Little endian host.
 
-  srcIndex += srcAI;
-
-  for (int y = h; y != 0; y--) {
-    for (int i = w; i != 0; i--) {
-      dstData[dstIndex] = srcData[srcIndex];
-      dstIndex += 1;
-      srcIndex += srcBpp;
-    }
-
-    dstIndex = _fillGap(dstData, dstIndex, gap);
-    dstIndex += dstStride;
-    srcIndex += srcStride;
+  int srcIndex = srcAI;
+  for (int i = 0; i < n; i++) {
+    dst[i] = src[srcIndex];
+    srcIndex += srcBpp;
   }
-
-  return BLResultCode.kSuccess;
 }
 
 // bl::PixelConverter - RGB32 From A8/L8
@@ -737,824 +865,858 @@ BLResult blConvertA8From8888(
 
 /// `bl_convert_8888_from_x8`.
 BLResult blConvert8888FromX8(
-    BLPixelConverterCore self,
-    Uint8List dstData,
-    int dstIndex,
-    int dstStride,
-    Uint8List srcData,
-    int srcIndex,
-    int srcStride,
-    int w,
-    int h,
-    BLPixelConverterOptions? options) {
-  options ??= blPixelConverterDefaultOptions;
+        BLPixelConverterCore self,
+        Uint8List dstData,
+        int dstIndex,
+        int dstStride,
+        Uint8List srcData,
+        int srcIndex,
+        int srcStride,
+        int w,
+        int h,
+        BLPixelConverterOptions? options) =>
+    _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+        srcStride, w, h, options, 4, 8, _8888FromX8Kernel);
 
-  final int gap = options.gap;
-  dstStride -= w * 4 + gap;
-  srcStride -= w;
+void _8888FromX8Kernel(BLPixelConverterCore self, int n) {
+  final Uint8List src = _chunkSrc;
+  final Uint32List dst = _chunkDst32;
 
   final int fillMask = self.fillMask;
   final int zeroMask = self.zeroMask;
-  final ByteData dbd = _bd(dstData);
 
-  for (int y = h; y != 0; y--) {
-    for (int i = w; i != 0; i--) {
-      dbd.setUint32(
-          dstIndex,
-          ((srcData[srcIndex] * 0x01010101) & zeroMask) | fillMask,
-          Endian.little);
-      dstIndex += 4;
-      srcIndex += 1;
-    }
-
-    dstIndex = _fillGap(dstData, dstIndex, gap);
-    dstIndex += dstStride;
-    srcIndex += srcStride;
+  for (int i = 0; i < n; i++) {
+    dst[i] = ((src[i] * 0x01010101) & zeroMask) | fillMask;
   }
-
-  return BLResultCode.kSuccess;
 }
 
-// bl::PixelConverter - Any <- Indexed1
-// ====================================
+// bl::PixelConverter - Any <- Indexed
+// ===================================
+
+/// Creates the converter of an indexed source of [srcDepth] bits per pixel
+/// (`bl_convert_any_from_indexed{1,2,4,8}<PixelAccess>`); [kernel] reads the
+/// palette copied to `_chunkTable`.
+BLPixelConverterFunc _makeAnyFromIndexed(
+    int srcDepth, int kPixelSize, _ChunkKernel kernel) {
+  return (BLPixelConverterCore self,
+          Uint8List dstData,
+          int dstIndex,
+          int dstStride,
+          Uint8List srcData,
+          int srcIndex,
+          int srcStride,
+          int w,
+          int h,
+          BLPixelConverterOptions? options) =>
+      _convertChunked(
+          self,
+          dstData,
+          dstIndex,
+          dstStride,
+          srcData,
+          srcIndex,
+          srcStride,
+          w,
+          h,
+          options,
+          kPixelSize,
+          srcDepth,
+          kernel,
+          srcDepth == 8 ? self.dynamicTable! : self.embeddedTable,
+          (1 << srcDepth) * kPixelSize);
+}
 
 // Instead of doing a table lookup each time we create a XOR mask that is used
 // to get the second color value from the first one.
 
-BLPixelConverterFunc _makeAnyFromIndexed1(int kPixelSize) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcLine,
-      int srcLineIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+@pragma('vm:prefer-inline')
+void _anyFromIndexed1Impl(int n, int kPixelSize) {
+  final Uint8List src = _chunkSrc;
+  final Uint8List dst = _chunkDst;
+  final ByteData dbd = _chunkDstBD;
 
-    final int gap = options.gap;
-    dstStride -= w * kPixelSize + gap;
+  final int c0 = _fetch(_chunkTable, _chunkTableBD, 0, kPixelSize, false);
+  final int cm =
+      _fetch(_chunkTable, _chunkTableBD, 1 * kPixelSize, kPixelSize, false) ^
+          c0; // XOR mask.
 
-    final Uint8List table = self.embeddedTable;
-    final ByteData tbd = _bd(table);
-    final ByteData dbd = _bd(dstData);
+  // NOTE: Upstream compares `cm` with `0xFFFFFFFF >> (32 - kPixelSize)`
+  // (kPixelSize is in bytes), kept as is.
+  final bool special = c0 == 0 && cm == (0xFFFFFFFF >> (32 - kPixelSize));
 
-    final int c0 = _fetch(table, tbd, 0 * kPixelSize, kPixelSize, false);
-    final int cm =
-        _fetch(table, tbd, 1 * kPixelSize, kPixelSize, false) ^ c0; // XOR mask.
+  int srcIndex = 0;
+  int dstIndex = 0;
+  int i = n;
 
-    // NOTE: Upstream compares `cm` with `0xFFFFFFFF >> (32 - kPixelSize)`
-    // (kPixelSize is in bytes), kept as is.
-    final bool special = c0 == 0 && cm == (0xFFFFFFFF >> (32 - kPixelSize));
-
-    for (int y = h; y != 0; y--) {
-      int srcIndex = srcLineIndex;
-      int i = w;
-
-      while (i >= 8) {
-        final int b = srcLine[srcIndex++];
-        for (int k = 0; k < 8; k++) {
-          // `sar(b << (24 + k), 31)` - all ones if the bit is set.
-          final int m = ((b >> (7 - k)) & 1) != 0 ? 0xFFFFFFFF : 0;
-          _store(dstData, dbd, dstIndex + k * kPixelSize,
-              special ? m : c0 ^ (cm & m), kPixelSize, false);
-        }
-        dstIndex += 8 * kPixelSize;
-        i -= 8;
-      }
-
-      if (i != 0) {
-        final int b = srcLine[srcIndex++];
-        int k = 0;
-        do {
-          final int m = ((b >> (7 - k)) & 1) != 0 ? 0xFFFFFFFF : 0;
-          _store(dstData, dbd, dstIndex, special ? m : c0 ^ (cm & m),
-              kPixelSize, false);
-          dstIndex += kPixelSize;
-          k++;
-        } while (--i != 0);
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcLineIndex += srcStride;
+  while (i >= 8) {
+    final int b = src[srcIndex++];
+    for (int k = 0; k < 8; k++) {
+      // `sar(b << (24 + k), 31)` - all ones if the bit is set.
+      final int m = ((b >> (7 - k)) & 1) != 0 ? 0xFFFFFFFF : 0;
+      _store(dst, dbd, dstIndex + k * kPixelSize, special ? m : c0 ^ (cm & m),
+          kPixelSize, false);
     }
+    dstIndex += 8 * kPixelSize;
+    i -= 8;
+  }
 
-    return BLResultCode.kSuccess;
-  };
+  if (i != 0) {
+    final int b = src[srcIndex];
+    int k = 0;
+    do {
+      final int m = ((b >> (7 - k)) & 1) != 0 ? 0xFFFFFFFF : 0;
+      _store(
+          dst, dbd, dstIndex, special ? m : c0 ^ (cm & m), kPixelSize, false);
+      dstIndex += kPixelSize;
+      k++;
+    } while (--i != 0);
+  }
 }
 
-// bl::PixelConverter - Any <- Indexed2
-// ====================================
+@pragma('vm:prefer-inline')
+void _anyFromIndexed2Impl(int n, int kPixelSize) {
+  final Uint8List src = _chunkSrc;
+  final Uint8List dst = _chunkDst;
+  final ByteData dbd = _chunkDstBD;
+  final Uint8List table = _chunkTable;
+  final ByteData tbd = _chunkTableBD;
 
-BLPixelConverterFunc _makeAnyFromIndexed2(int kPixelSize) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcLine,
-      int srcLineIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+  int srcIndex = 0;
+  int dstIndex = 0;
+  int i = n;
 
-    final int gap = options.gap;
-    dstStride -= w * kPixelSize + gap;
+  while (i >= 4) {
+    final int b0 = src[srcIndex++];
 
-    final Uint8List table = self.embeddedTable;
-    final ByteData tbd = _bd(table);
-    final ByteData dbd = _bd(dstData);
+    final int p0 =
+        _fetch(table, tbd, (b0 >> 6) * kPixelSize, kPixelSize, false);
+    final int p1 =
+        _fetch(table, tbd, ((b0 >> 4) & 3) * kPixelSize, kPixelSize, false);
+    final int p2 =
+        _fetch(table, tbd, ((b0 >> 2) & 3) * kPixelSize, kPixelSize, false);
+    final int p3 = _fetch(table, tbd, (b0 & 3) * kPixelSize, kPixelSize, false);
 
-    for (int y = h; y != 0; y--) {
-      int srcIndex = srcLineIndex;
-      int i = w;
+    _store(dst, dbd, dstIndex + 0 * kPixelSize, p0, kPixelSize, false);
+    _store(dst, dbd, dstIndex + 1 * kPixelSize, p1, kPixelSize, false);
+    _store(dst, dbd, dstIndex + 2 * kPixelSize, p2, kPixelSize, false);
+    _store(dst, dbd, dstIndex + 3 * kPixelSize, p3, kPixelSize, false);
 
-      while (i >= 4) {
-        final int b0 = srcLine[srcIndex++];
+    dstIndex += 4 * kPixelSize;
+    i -= 4;
+  }
 
-        final int p0 =
-            _fetch(table, tbd, (b0 >> 6) * kPixelSize, kPixelSize, false);
-        final int p1 =
-            _fetch(table, tbd, ((b0 >> 4) & 3) * kPixelSize, kPixelSize, false);
-        final int p2 =
-            _fetch(table, tbd, ((b0 >> 2) & 3) * kPixelSize, kPixelSize, false);
-        final int p3 =
-            _fetch(table, tbd, (b0 & 3) * kPixelSize, kPixelSize, false);
-
-        _store(dstData, dbd, dstIndex + 0 * kPixelSize, p0, kPixelSize, false);
-        _store(dstData, dbd, dstIndex + 1 * kPixelSize, p1, kPixelSize, false);
-        _store(dstData, dbd, dstIndex + 2 * kPixelSize, p2, kPixelSize, false);
-        _store(dstData, dbd, dstIndex + 3 * kPixelSize, p3, kPixelSize, false);
-
-        dstIndex += 4 * kPixelSize;
-        i -= 4;
-      }
-
-      if (i != 0) {
-        final int b0 = srcLine[srcIndex++];
-        int shift = 6;
-        do {
-          _store(
-              dstData,
-              dbd,
-              dstIndex,
-              _fetch(table, tbd, ((b0 >> shift) & 3) * kPixelSize, kPixelSize,
-                  false),
-              kPixelSize,
-              false);
-          dstIndex += kPixelSize;
-          shift -= 2;
-        } while (--i != 0);
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcLineIndex += srcStride;
-    }
-
-    return BLResultCode.kSuccess;
-  };
+  if (i != 0) {
+    final int b0 = src[srcIndex];
+    int shift = 6;
+    do {
+      _store(
+          dst,
+          dbd,
+          dstIndex,
+          _fetch(
+              table, tbd, ((b0 >> shift) & 3) * kPixelSize, kPixelSize, false),
+          kPixelSize,
+          false);
+      dstIndex += kPixelSize;
+      shift -= 2;
+    } while (--i != 0);
+  }
 }
 
-// bl::PixelConverter - Any <- Indexed4
-// ====================================
+@pragma('vm:prefer-inline')
+void _anyFromIndexed4Impl(int n, int kPixelSize) {
+  final Uint8List src = _chunkSrc;
+  final Uint8List dst = _chunkDst;
+  final ByteData dbd = _chunkDstBD;
+  final Uint8List table = _chunkTable;
+  final ByteData tbd = _chunkTableBD;
 
-BLPixelConverterFunc _makeAnyFromIndexed4(int kPixelSize) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcLine,
-      int srcLineIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+  int srcIndex = 0;
+  int dstIndex = 0;
+  int i = n;
 
-    final Uint8List table = self.embeddedTable;
-    final ByteData tbd = _bd(table);
-    final ByteData dbd = _bd(dstData);
+  while (i >= 2) {
+    final int b0 = src[srcIndex++];
 
-    final int gap = options.gap;
-    dstStride -= w * kPixelSize + gap;
+    final int p0 =
+        _fetch(table, tbd, (b0 >> 4) * kPixelSize, kPixelSize, false);
+    final int p1 =
+        _fetch(table, tbd, (b0 & 15) * kPixelSize, kPixelSize, false);
 
-    for (int y = h; y != 0; y--) {
-      int srcIndex = srcLineIndex;
-      int i = w;
+    _store(dst, dbd, dstIndex + 0 * kPixelSize, p0, kPixelSize, false);
+    _store(dst, dbd, dstIndex + 1 * kPixelSize, p1, kPixelSize, false);
 
-      while (i >= 2) {
-        final int b0 = srcLine[srcIndex++];
+    dstIndex += 2 * kPixelSize;
+    i -= 2;
+  }
 
-        final int p0 =
-            _fetch(table, tbd, (b0 >> 4) * kPixelSize, kPixelSize, false);
-        final int p1 =
-            _fetch(table, tbd, (b0 & 15) * kPixelSize, kPixelSize, false);
-
-        _store(dstData, dbd, dstIndex + 0 * kPixelSize, p0, kPixelSize, false);
-        _store(dstData, dbd, dstIndex + 1 * kPixelSize, p1, kPixelSize, false);
-
-        dstIndex += 2 * kPixelSize;
-        i -= 2;
-      }
-
-      if (i != 0) {
-        final int b0 = srcLine[srcIndex];
-        _store(
-            dstData,
-            dbd,
-            dstIndex,
-            _fetch(table, tbd, (b0 >> 4) * kPixelSize, kPixelSize, false),
-            kPixelSize,
-            false);
-        dstIndex += kPixelSize;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcLineIndex += srcStride;
-    }
-
-    return BLResultCode.kSuccess;
-  };
+  if (i != 0) {
+    final int b0 = src[srcIndex];
+    _store(
+        dst,
+        dbd,
+        dstIndex,
+        _fetch(table, tbd, (b0 >> 4) * kPixelSize, kPixelSize, false),
+        kPixelSize,
+        false);
+  }
 }
 
-// bl::PixelConverter - Any <- Indexed8
-// ====================================
+@pragma('vm:prefer-inline')
+void _anyFromIndexed8Impl(int n, int kPixelSize) {
+  final Uint8List src = _chunkSrc;
+
+  if (kPixelSize == 4) {
+    final Uint32List dst = _chunkDst32;
+    final Uint32List table = _chunkTable32;
+    for (int i = 0; i < n; i++) {
+      dst[i] = table[src[i]];
+    }
+    return;
+  }
+
+  final Uint8List dst = _chunkDst;
+  final ByteData dbd = _chunkDstBD;
+  final Uint8List table = _chunkTable;
+  final ByteData tbd = _chunkTableBD;
+
+  int dstIndex = 0;
+  for (int i = 0; i < n; i++) {
+    _store(
+        dst,
+        dbd,
+        dstIndex,
+        _fetch(table, tbd, src[i] * kPixelSize, kPixelSize, false),
+        kPixelSize,
+        false);
+    dstIndex += kPixelSize;
+  }
+}
 
 /// `bl_convert_a8_from_indexed8_pal32` - used when no copy of the palette
 /// is required.
 BLResult _blConvertA8FromIndexed8Pal32(
-    BLPixelConverterCore self,
-    Uint8List dstData,
-    int dstIndex,
-    int dstStride,
-    Uint8List srcData,
-    int srcIndex,
-    int srcStride,
-    int w,
-    int h,
-    BLPixelConverterOptions? options) {
-  options ??= blPixelConverterDefaultOptions;
+        BLPixelConverterCore self,
+        Uint8List dstData,
+        int dstIndex,
+        int dstStride,
+        Uint8List srcData,
+        int srcIndex,
+        int srcStride,
+        int w,
+        int h,
+        BLPixelConverterOptions? options) =>
+    _convertChunked(
+        self,
+        dstData,
+        dstIndex,
+        dstStride,
+        srcData,
+        srcIndex,
+        srcStride,
+        w,
+        h,
+        options,
+        1,
+        8,
+        _a8FromIndexed8Pal32Kernel,
+        self.dynamicTable!,
+        256 * 4);
 
-  final int gap = options.gap;
-  dstStride -= w + gap;
-  srcStride -= w;
+void _a8FromIndexed8Pal32Kernel(BLPixelConverterCore self, int n) {
+  final Uint8List src = _chunkSrc;
+  final Uint8List dst = _chunkDst;
+  final Uint32List table = _chunkTable32;
 
-  final Uint32List table = self.dynamicTable32!;
-
-  for (int y = h; y != 0; y--) {
-    for (int i = w; i != 0; i--) {
-      final int b0 = srcData[srcIndex++];
-      dstData[dstIndex++] = table[b0] >> 24;
-    }
-
-    dstIndex = _fillGap(dstData, dstIndex, gap);
-    dstIndex += dstStride;
-    srcIndex += srcStride;
+  for (int i = 0; i < n; i++) {
+    dst[i] = table[src[i]] >> 24;
   }
-
-  return BLResultCode.kSuccess;
-}
-
-BLPixelConverterFunc _makeAnyFromIndexed8(int kPixelSize) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
-
-    final int gap = options.gap;
-    dstStride -= w * kPixelSize + gap;
-    srcStride -= w;
-
-    final Uint8List table = self.dynamicTable!;
-    final ByteData tbd = _bd(table);
-    final ByteData dbd = _bd(dstData);
-
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int b0 = srcData[srcIndex++];
-        _store(
-            dstData,
-            dbd,
-            dstIndex,
-            _fetch(table, tbd, b0 * kPixelSize, kPixelSize, false),
-            kPixelSize,
-            false);
-        dstIndex += kPixelSize;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
-    }
-
-    return BLResultCode.kSuccess;
-  };
 }
 
 // Indexed converters by `[dstBytesPerPixel - 1]`.
-final List<BLPixelConverterFunc> _anyFromIndexed1 =
-    List<BLPixelConverterFunc>.generate(
-        4, (int i) => _makeAnyFromIndexed1(i + 1));
-final List<BLPixelConverterFunc> _anyFromIndexed2 =
-    List<BLPixelConverterFunc>.generate(
-        4, (int i) => _makeAnyFromIndexed2(i + 1));
-final List<BLPixelConverterFunc> _anyFromIndexed4 =
-    List<BLPixelConverterFunc>.generate(
-        4, (int i) => _makeAnyFromIndexed4(i + 1));
-final List<BLPixelConverterFunc> _anyFromIndexed8 =
-    List<BLPixelConverterFunc>.generate(
-        4, (int i) => _makeAnyFromIndexed8(i + 1));
+final List<BLPixelConverterFunc> _anyFromIndexed1 = <BLPixelConverterFunc>[
+  _makeAnyFromIndexed(1, 1, (_, int n) => _anyFromIndexed1Impl(n, 1)),
+  _makeAnyFromIndexed(1, 2, (_, int n) => _anyFromIndexed1Impl(n, 2)),
+  _makeAnyFromIndexed(1, 3, (_, int n) => _anyFromIndexed1Impl(n, 3)),
+  _makeAnyFromIndexed(1, 4, (_, int n) => _anyFromIndexed1Impl(n, 4)),
+];
+final List<BLPixelConverterFunc> _anyFromIndexed2 = <BLPixelConverterFunc>[
+  _makeAnyFromIndexed(2, 1, (_, int n) => _anyFromIndexed2Impl(n, 1)),
+  _makeAnyFromIndexed(2, 2, (_, int n) => _anyFromIndexed2Impl(n, 2)),
+  _makeAnyFromIndexed(2, 3, (_, int n) => _anyFromIndexed2Impl(n, 3)),
+  _makeAnyFromIndexed(2, 4, (_, int n) => _anyFromIndexed2Impl(n, 4)),
+];
+final List<BLPixelConverterFunc> _anyFromIndexed4 = <BLPixelConverterFunc>[
+  _makeAnyFromIndexed(4, 1, (_, int n) => _anyFromIndexed4Impl(n, 1)),
+  _makeAnyFromIndexed(4, 2, (_, int n) => _anyFromIndexed4Impl(n, 2)),
+  _makeAnyFromIndexed(4, 3, (_, int n) => _anyFromIndexed4Impl(n, 3)),
+  _makeAnyFromIndexed(4, 4, (_, int n) => _anyFromIndexed4Impl(n, 4)),
+];
+final List<BLPixelConverterFunc> _anyFromIndexed8 = <BLPixelConverterFunc>[
+  _makeAnyFromIndexed(8, 1, (_, int n) => _anyFromIndexed8Impl(n, 1)),
+  _makeAnyFromIndexed(8, 2, (_, int n) => _anyFromIndexed8Impl(n, 2)),
+  _makeAnyFromIndexed(8, 3, (_, int n) => _anyFromIndexed8Impl(n, 3)),
+  _makeAnyFromIndexed(8, 4, (_, int n) => _anyFromIndexed8Impl(n, 4)),
+];
 
 // bl::PixelConverter - Native32 <- XRGB|ARGB|PRGB
 // ===============================================
 
+// The kernels read 24-bit pixels four at a time (three aligned 32-bit words
+// of the chunk buffer) and convert each pixel with the same arithmetic as
+// upstream's per-pixel loop.
+
+/// The 24-bit pixel at bit [shift] of [v] (bytes in memory order) in the
+/// byte order given by [be].
+@pragma('vm:prefer-inline')
+int _px24(int v, int shift, bool be) {
+  final int p = (v >> shift) & 0xFFFFFF;
+  return be ? ((p & 0xFF) << 16) | (p & 0xFF00) | (p >> 16) : p;
+}
+
+/// The memory bytes of a 24-bit pixel [p] in the byte order given by [be].
+@pragma('vm:prefer-inline')
+int _px24Bytes(int p, bool be) {
+  p &= 0xFFFFFF;
+  return be ? ((p & 0xFF) << 16) | (p & 0xFF00) | (p >> 16) : p;
+}
+
 /// `bl_convert_xrgb32_from_xrgb_any<PixelAccess>` (`size`/`be` select the
 /// pixel access).
-BLPixelConverterFunc _makeXrgb32FromXrgbAny(int size, bool be) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+@pragma('vm:prefer-inline')
+void _xrgb32FromXrgbAnyImpl(
+    BLPixelConverterCore self, int n, int size, bool be) {
+  final Uint8List src = _chunkSrc;
+  final Uint16List src16 = _chunkSrc16;
+  final Uint32List src32 = _chunkSrc32;
+  final Uint32List dst = _chunkDst32;
 
-    final int gap = options.gap;
-    dstStride -= w * 4 + gap;
-    srcStride -= w * size;
+  final int rMask = self.masks[0];
+  final int gMask = self.masks[1];
+  final int bMask = self.masks[2];
 
-    final int rMask = self.masks[0];
-    final int gMask = self.masks[1];
-    final int bMask = self.masks[2];
+  final int rShift = self.shifts[0];
+  final int gShift = self.shifts[1];
+  final int bShift = self.shifts[2];
 
-    final int rShift = self.shifts[0];
-    final int gShift = self.shifts[1];
-    final int bShift = self.shifts[2];
+  final int rScale = self.scale[0];
+  final int gScale = self.scale[1];
+  final int bScale = self.scale[2];
 
-    final int rScale = self.scale[0];
-    final int gScale = self.scale[1];
-    final int bScale = self.scale[2];
+  final int fillMask = self.fillMask;
 
-    final int fillMask = self.fillMask;
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
+  @pragma('vm:prefer-inline')
+  int cvt(int pix) {
+    final int r = (((pix >> rShift) & rMask) * rScale) & 0x00FF0000;
+    final int g = (((pix >> gShift) & gMask) * gScale) & 0x0000FF00;
+    final int b = ((((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF) >> 8;
+    return (r | g | b | fillMask) & 0xFFFFFFFF;
+  }
 
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = _fetch(srcData, sbd, srcIndex, size, be);
-        final int r = (((pix >> rShift) & rMask) * rScale) & 0x00FF0000;
-        final int g = (((pix >> gShift) & gMask) * gScale) & 0x0000FF00;
-        final int b = ((((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF) >> 8;
-
-        dbd.setUint32(
-            dstIndex, (r | g | b | fillMask) & 0xFFFFFFFF, Endian.little);
-
-        dstIndex += 4;
-        srcIndex += size;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
+  int i = 0;
+  if (size == 3) {
+    for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+      final int w0 = src32[j];
+      final int w1 = src32[j + 1];
+      final int w2 = src32[j + 2];
+      dst[i] = cvt(_px24(w0, 0, be));
+      dst[i + 1] = cvt(_px24((w0 >> 24) | (w1 << 8), 0, be));
+      dst[i + 2] = cvt(_px24((w1 >> 16) | (w2 << 16), 0, be));
+      dst[i + 3] = cvt(_px24(w2, 8, be));
     }
-
-    return BLResultCode.kSuccess;
-  };
+  }
+  for (; i < n; i++) {
+    dst[i] = cvt(_fetchPx(src, src16, src32, i, size, be));
+  }
 }
 
 /// `bl_convert_prgb32_from_argb_any<PixelAccess>`.
-BLPixelConverterFunc _makePrgb32FromArgbAny(int size, bool be) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+@pragma('vm:prefer-inline')
+void _prgb32FromArgbAnyImpl(
+    BLPixelConverterCore self, int n, int size, bool be) {
+  final Uint8List src = _chunkSrc;
+  final Uint16List src16 = _chunkSrc16;
+  final Uint32List src32 = _chunkSrc32;
+  final Uint32List dst = _chunkDst32;
 
-    final int gap = options.gap;
-    dstStride -= w * 4 + gap;
-    srcStride -= w * size;
+  final int rMask = self.masks[0];
+  final int gMask = self.masks[1];
+  final int bMask = self.masks[2];
+  final int aMask = self.masks[3];
 
-    final int rMask = self.masks[0];
-    final int gMask = self.masks[1];
-    final int bMask = self.masks[2];
-    final int aMask = self.masks[3];
+  final int rShift = self.shifts[0];
+  final int gShift = self.shifts[1];
+  final int bShift = self.shifts[2];
+  final int aShift = self.shifts[3];
 
-    final int rShift = self.shifts[0];
-    final int gShift = self.shifts[1];
-    final int bShift = self.shifts[2];
-    final int aShift = self.shifts[3];
+  final int rScale = self.scale[0];
+  final int gScale = self.scale[1];
+  final int bScale = self.scale[2];
+  final int aScale = self.scale[3];
 
-    final int rScale = self.scale[0];
-    final int gScale = self.scale[1];
-    final int bScale = self.scale[2];
-    final int aScale = self.scale[3];
+  @pragma('vm:prefer-inline')
+  int cvt(int pix) {
+    final int a = ((((pix >> aShift) & aMask) * aScale) & 0xFFFFFFFF) >> 24;
+    int ag = ((((pix >> gShift) & gMask) * gScale) & 0xFFFFFFFF) >> 8;
+    int rb = ((((pix >> rShift) & rMask) * rScale) & 0x00FF0000) |
+        ((((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF) >> 8;
 
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
+    ag |= 0x00FF0000;
+    rb = (rb * a) & 0xFFFFFFFF;
+    ag = (ag * a) & 0xFFFFFFFF;
 
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = _fetch(srcData, sbd, srcIndex, size, be);
-        final int a = ((((pix >> aShift) & aMask) * aScale) & 0xFFFFFFFF) >> 24;
-        int ag = ((((pix >> gShift) & gMask) * gScale) & 0xFFFFFFFF) >> 8;
-        int rb = ((((pix >> rShift) & rMask) * rScale) & 0x00FF0000) |
-            ((((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF) >> 8;
+    rb = (rb + 0x00800080) & 0xFFFFFFFF;
+    ag = (ag + 0x00800080) & 0xFFFFFFFF;
 
-        ag |= 0x00FF0000;
-        rb = (rb * a) & 0xFFFFFFFF;
-        ag = (ag * a) & 0xFFFFFFFF;
+    rb = (rb + ((rb >> 8) & 0x00FF00FF)) & 0xFF00FF00;
+    ag = (ag + ((ag >> 8) & 0x00FF00FF)) & 0xFF00FF00;
 
-        rb = (rb + 0x00800080) & 0xFFFFFFFF;
-        ag = (ag + 0x00800080) & 0xFFFFFFFF;
+    rb >>= 8;
+    return ag | rb;
+  }
 
-        rb = (rb + ((rb >> 8) & 0x00FF00FF)) & 0xFF00FF00;
-        ag = (ag + ((ag >> 8) & 0x00FF00FF)) & 0xFF00FF00;
-
-        rb >>= 8;
-        dbd.setUint32(dstIndex, ag | rb, Endian.little);
-
-        dstIndex += 4;
-        srcIndex += size;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
+  int i = 0;
+  if (size == 3) {
+    for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+      final int w0 = src32[j];
+      final int w1 = src32[j + 1];
+      final int w2 = src32[j + 2];
+      dst[i] = cvt(_px24(w0, 0, be));
+      dst[i + 1] = cvt(_px24((w0 >> 24) | (w1 << 8), 0, be));
+      dst[i + 2] = cvt(_px24((w1 >> 16) | (w2 << 16), 0, be));
+      dst[i + 3] = cvt(_px24(w2, 8, be));
     }
-
-    return BLResultCode.kSuccess;
-  };
+  }
+  for (; i < n; i++) {
+    dst[i] = cvt(_fetchPx(src, src16, src32, i, size, be));
+  }
 }
 
 /// `bl_convert_prgb32_from_prgb_any<PixelAccess>`.
-BLPixelConverterFunc _makePrgb32FromPrgbAny(int size, bool be) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+@pragma('vm:prefer-inline')
+void _prgb32FromPrgbAnyImpl(
+    BLPixelConverterCore self, int n, int size, bool be) {
+  final Uint8List src = _chunkSrc;
+  final Uint16List src16 = _chunkSrc16;
+  final Uint32List src32 = _chunkSrc32;
+  final Uint32List dst = _chunkDst32;
 
-    final int gap = options.gap;
-    dstStride -= w * 4 + gap;
-    srcStride -= w * size;
+  final int rMask = self.masks[0];
+  final int gMask = self.masks[1];
+  final int bMask = self.masks[2];
+  final int aMask = self.masks[3];
 
-    final int rMask = self.masks[0];
-    final int gMask = self.masks[1];
-    final int bMask = self.masks[2];
-    final int aMask = self.masks[3];
+  final int rShift = self.shifts[0];
+  final int gShift = self.shifts[1];
+  final int bShift = self.shifts[2];
+  final int aShift = self.shifts[3];
 
-    final int rShift = self.shifts[0];
-    final int gShift = self.shifts[1];
-    final int bShift = self.shifts[2];
-    final int aShift = self.shifts[3];
+  final int rScale = self.scale[0];
+  final int gScale = self.scale[1];
+  final int bScale = self.scale[2];
+  final int aScale = self.scale[3];
 
-    final int rScale = self.scale[0];
-    final int gScale = self.scale[1];
-    final int bScale = self.scale[2];
-    final int aScale = self.scale[3];
+  @pragma('vm:prefer-inline')
+  int cvt(int pix) {
+    final int r = (((pix >> rShift) & rMask) * rScale) & 0xFFFFFFFF;
+    final int g = (((pix >> gShift) & gMask) * gScale) & 0xFFFFFFFF;
+    final int b = (((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF;
+    final int a = (((pix >> aShift) & aMask) * aScale) & 0xFFFFFFFF;
 
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
+    final int ag = (a + g) & 0xFF00FF00;
+    final int rb = (r + (b >> 8)) & 0x00FF00FF;
+    return ag | rb;
+  }
 
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = _fetch(srcData, sbd, srcIndex, size, be);
-        final int r = (((pix >> rShift) & rMask) * rScale) & 0xFFFFFFFF;
-        final int g = (((pix >> gShift) & gMask) * gScale) & 0xFFFFFFFF;
-        final int b = (((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF;
-        final int a = (((pix >> aShift) & aMask) * aScale) & 0xFFFFFFFF;
-
-        final int ag = (a + g) & 0xFF00FF00;
-        final int rb = (r + (b >> 8)) & 0x00FF00FF;
-
-        dbd.setUint32(dstIndex, ag | rb, Endian.little);
-
-        dstIndex += 4;
-        srcIndex += size;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
+  int i = 0;
+  if (size == 3) {
+    for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+      final int w0 = src32[j];
+      final int w1 = src32[j + 1];
+      final int w2 = src32[j + 2];
+      dst[i] = cvt(_px24(w0, 0, be));
+      dst[i + 1] = cvt(_px24((w0 >> 24) | (w1 << 8), 0, be));
+      dst[i + 2] = cvt(_px24((w1 >> 16) | (w2 << 16), 0, be));
+      dst[i + 3] = cvt(_px24(w2, 8, be));
     }
-
-    return BLResultCode.kSuccess;
-  };
+  }
+  for (; i < n; i++) {
+    dst[i] = cvt(_fetchPx(src, src16, src32, i, size, be));
+  }
 }
 
 /// `bl_convert_argb32_from_prgb_any<PixelAccess>` (not selected by any
 /// upstream initializer, ported for completeness).
-BLPixelConverterFunc makeArgb32FromPrgbAny(int size, bool be) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
-
-    final int gap = options.gap;
-    dstStride -= w * 4 + gap;
-    srcStride -= w * size;
-
-    final int rMask = self.masks[0];
-    final int gMask = self.masks[1];
-    final int bMask = self.masks[2];
-    final int aMask = self.masks[3];
-
-    final int rShift = self.shifts[0];
-    final int gShift = self.shifts[1];
-    final int bShift = self.shifts[2];
-    final int aShift = self.shifts[3];
-
-    final int rScale = self.scale[0];
-    final int gScale = self.scale[1];
-    final int bScale = self.scale[2];
-    final int aScale = self.scale[3];
-
-    final Uint32List rcpTable = commonTable.unpremultiplyRcp;
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
-
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = _fetch(srcData, sbd, srcIndex, size, be);
-        int r = ((((pix >> rShift) & rMask) * rScale) & 0xFFFFFFFF) >> 16;
-        int g = ((((pix >> gShift) & gMask) * gScale) & 0xFFFFFFFF) >> 8;
-        int b = ((((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF) >> 8;
-        final int a = ((((pix >> aShift) & aMask) * aScale) & 0xFFFFFFFF) >> 24;
-
-        final int recip = rcpTable[a];
-        r = _unpremultiply(r, recip);
-        g = _unpremultiply(g, recip);
-        b = _unpremultiply(b, recip);
-        dbd.setUint32(dstIndex,
-            ((a << 24) | (r << 16) | (g << 8) | b) & 0xFFFFFFFF, Endian.little);
-
-        dstIndex += 4;
-        srcIndex += size;
+BLPixelConverterFunc makeArgb32FromPrgbAny(int size, bool be) =>
+    _makeFromAny(size, (BLPixelConverterCore self, int n) {
+      switch ((size, be)) {
+        case (1, false):
+          _argb32FromPrgbAnyImpl(self, n, 1, false);
+        case (1, true):
+          _argb32FromPrgbAnyImpl(self, n, 1, true);
+        case (2, false):
+          _argb32FromPrgbAnyImpl(self, n, 2, false);
+        case (2, true):
+          _argb32FromPrgbAnyImpl(self, n, 2, true);
+        case (3, false):
+          _argb32FromPrgbAnyImpl(self, n, 3, false);
+        case (3, true):
+          _argb32FromPrgbAnyImpl(self, n, 3, true);
+        case (_, false):
+          _argb32FromPrgbAnyImpl(self, n, 4, false);
+        case (_, true):
+          _argb32FromPrgbAnyImpl(self, n, 4, true);
       }
+    });
 
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
-    }
+@pragma('vm:prefer-inline')
+void _argb32FromPrgbAnyImpl(
+    BLPixelConverterCore self, int n, int size, bool be) {
+  final Uint8List src = _chunkSrc;
+  final Uint16List src16 = _chunkSrc16;
+  final Uint32List src32 = _chunkSrc32;
+  final Uint32List dst = _chunkDst32;
 
-    return BLResultCode.kSuccess;
-  };
+  final int rMask = self.masks[0];
+  final int gMask = self.masks[1];
+  final int bMask = self.masks[2];
+  final int aMask = self.masks[3];
+
+  final int rShift = self.shifts[0];
+  final int gShift = self.shifts[1];
+  final int bShift = self.shifts[2];
+  final int aShift = self.shifts[3];
+
+  final int rScale = self.scale[0];
+  final int gScale = self.scale[1];
+  final int bScale = self.scale[2];
+  final int aScale = self.scale[3];
+
+  final Uint32List rcpTable = commonTable.unpremultiplyRcp;
+
+  for (int i = 0; i < n; i++) {
+    final int pix = _fetchPx(src, src16, src32, i, size, be);
+    int r = ((((pix >> rShift) & rMask) * rScale) & 0xFFFFFFFF) >> 16;
+    int g = ((((pix >> gShift) & gMask) * gScale) & 0xFFFFFFFF) >> 8;
+    int b = ((((pix >> bShift) & bMask) * bScale) & 0xFFFFFFFF) >> 8;
+    final int a = ((((pix >> aShift) & aMask) * aScale) & 0xFFFFFFFF) >> 24;
+
+    final int recip = rcpTable[a];
+    r = _unpremultiply(r, recip);
+    g = _unpremultiply(g, recip);
+    b = _unpremultiply(b, recip);
+    dst[i] = ((a << 24) | (r << 16) | (g << 8) | b) & 0xFFFFFFFF;
+  }
 }
 
 // bl::PixelConverter - XRGB|ARGB|PRGB <- Native32
 // ===============================================
 
+// The kernels write 24-bit pixels four at a time (three aligned 32-bit words
+// of the chunk buffer).
+
 /// `bl_convert_xrgb_any_from_xrgb32<PixelAccess>`.
-BLPixelConverterFunc _makeXrgbAnyFromXrgb32(int size, bool be) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+@pragma('vm:prefer-inline')
+void _xrgbAnyFromXrgb32Impl(
+    BLPixelConverterCore self, int n, int size, bool be) {
+  final Uint32List src = _chunkSrc32;
+  final Uint8List dst = _chunkDst;
+  final Uint16List dst16 = _chunkDst16;
+  final Uint32List dst32 = _chunkDst32;
 
-    final int gap = options.gap;
-    dstStride -= w * size + gap;
-    srcStride -= w * 4;
+  final int rMask = self.masks[0];
+  final int gMask = self.masks[1];
+  final int bMask = self.masks[2];
 
-    final int rMask = self.masks[0];
-    final int gMask = self.masks[1];
-    final int bMask = self.masks[2];
+  final int rShift = self.shifts[0];
+  final int gShift = self.shifts[1];
+  final int bShift = self.shifts[2];
 
-    final int rShift = self.shifts[0];
-    final int gShift = self.shifts[1];
-    final int bShift = self.shifts[2];
+  final int fillMask = self.fillMask;
 
-    final int fillMask = self.fillMask;
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
+  @pragma('vm:prefer-inline')
+  int cvt(int pix) {
+    final int r = ((pix >> 16) & 0xFF) * 0x01010101;
+    final int g = ((pix >> 8) & 0xFF) * 0x01010101;
+    final int b = ((pix) & 0xFF) * 0x01010101;
 
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = sbd.getUint32(srcIndex, Endian.little);
+    return ((r >> rShift) & rMask) |
+        ((g >> gShift) & gMask) |
+        ((b >> bShift) & bMask) |
+        fillMask;
+  }
 
-        final int r = ((pix >> 16) & 0xFF) * 0x01010101;
-        final int g = ((pix >> 8) & 0xFF) * 0x01010101;
-        final int b = ((pix) & 0xFF) * 0x01010101;
-
-        _store(
-            dstData,
-            dbd,
-            dstIndex,
-            ((r >> rShift) & rMask) |
-                ((g >> gShift) & gMask) |
-                ((b >> bShift) & bMask) |
-                fillMask,
-            size,
-            be);
-        dstIndex += size;
-        srcIndex += 4;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
+  int i = 0;
+  if (size == 3) {
+    for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+      final int p0 = _px24Bytes(cvt(src[i]), be);
+      final int p1 = _px24Bytes(cvt(src[i + 1]), be);
+      final int p2 = _px24Bytes(cvt(src[i + 2]), be);
+      final int p3 = _px24Bytes(cvt(src[i + 3]), be);
+      dst32[j] = (p0 | (p1 << 24)) & 0xFFFFFFFF;
+      dst32[j + 1] = ((p1 >> 8) | (p2 << 16)) & 0xFFFFFFFF;
+      dst32[j + 2] = ((p2 >> 16) | (p3 << 8)) & 0xFFFFFFFF;
     }
-
-    return BLResultCode.kSuccess;
-  };
+  }
+  for (; i < n; i++) {
+    _storePx(dst, dst16, dst32, i, cvt(src[i]), size, be);
+  }
 }
 
 /// `bl_convert_argb_any_from_prgb32<PixelAccess>`.
-BLPixelConverterFunc _makeArgbAnyFromPrgb32(int size, bool be) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+@pragma('vm:prefer-inline')
+void _argbAnyFromPrgb32Impl(
+    BLPixelConverterCore self, int n, int size, bool be) {
+  final Uint32List src = _chunkSrc32;
+  final Uint8List dst = _chunkDst;
+  final Uint16List dst16 = _chunkDst16;
+  final Uint32List dst32 = _chunkDst32;
 
-    final int gap = options.gap;
-    dstStride -= w * size + gap;
-    srcStride -= w * 4;
+  final int rMask = self.masks[0];
+  final int gMask = self.masks[1];
+  final int bMask = self.masks[2];
+  final int aMask = self.masks[3];
 
-    final int rMask = self.masks[0];
-    final int gMask = self.masks[1];
-    final int bMask = self.masks[2];
-    final int aMask = self.masks[3];
+  final int rShift = self.shifts[0];
+  final int gShift = self.shifts[1];
+  final int bShift = self.shifts[2];
+  final int aShift = self.shifts[3];
 
-    final int rShift = self.shifts[0];
-    final int gShift = self.shifts[1];
-    final int bShift = self.shifts[2];
-    final int aShift = self.shifts[3];
+  final Uint32List unpremultiplyRcp = commonTable.unpremultiplyRcp;
 
-    final Uint32List unpremultiplyRcp = commonTable.unpremultiplyRcp;
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
+  @pragma('vm:prefer-inline')
+  int cvt(int pix) {
+    int a = pix >> 24;
+    final int rcp = unpremultiplyRcp[a];
 
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = sbd.getUint32(srcIndex, Endian.little);
+    final int r =
+        ((((pix >> 16) & 0xFF) * rcp + 0x8000) >> 16) * 0x01010101 & 0xFFFFFFFF;
+    final int g =
+        ((((pix >> 8) & 0xFF) * rcp + 0x8000) >> 16) * 0x01010101 & 0xFFFFFFFF;
+    final int b =
+        ((((pix) & 0xFF) * rcp + 0x8000) >> 16) * 0x01010101 & 0xFFFFFFFF;
 
-        int a = pix >> 24;
-        final int rcp = unpremultiplyRcp[a];
+    a *= 0x01010101;
+    return ((r >> rShift) & rMask) |
+        ((g >> gShift) & gMask) |
+        ((b >> bShift) & bMask) |
+        ((a >> aShift) & aMask);
+  }
 
-        final int r =
-            ((((pix >> 16) & 0xFF) * rcp + 0x8000) >> 16) * 0x01010101 &
-                0xFFFFFFFF;
-        final int g =
-            ((((pix >> 8) & 0xFF) * rcp + 0x8000) >> 16) * 0x01010101 &
-                0xFFFFFFFF;
-        final int b =
-            ((((pix) & 0xFF) * rcp + 0x8000) >> 16) * 0x01010101 & 0xFFFFFFFF;
-
-        a *= 0x01010101;
-        _store(
-            dstData,
-            dbd,
-            dstIndex,
-            ((r >> rShift) & rMask) |
-                ((g >> gShift) & gMask) |
-                ((b >> bShift) & bMask) |
-                ((a >> aShift) & aMask),
-            size,
-            be);
-        dstIndex += size;
-        srcIndex += 4;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
+  int i = 0;
+  if (size == 3) {
+    for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+      final int p0 = _px24Bytes(cvt(src[i]), be);
+      final int p1 = _px24Bytes(cvt(src[i + 1]), be);
+      final int p2 = _px24Bytes(cvt(src[i + 2]), be);
+      final int p3 = _px24Bytes(cvt(src[i + 3]), be);
+      dst32[j] = (p0 | (p1 << 24)) & 0xFFFFFFFF;
+      dst32[j + 1] = ((p1 >> 8) | (p2 << 16)) & 0xFFFFFFFF;
+      dst32[j + 2] = ((p2 >> 16) | (p3 << 8)) & 0xFFFFFFFF;
     }
-
-    return BLResultCode.kSuccess;
-  };
+  }
+  for (; i < n; i++) {
+    _storePx(dst, dst16, dst32, i, cvt(src[i]), size, be);
+  }
 }
 
 /// `bl_convert_prgb_any_from_prgb32<PixelAccess>`.
-BLPixelConverterFunc _makePrgbAnyFromPrgb32(int size, bool be) {
-  return (BLPixelConverterCore self,
-      Uint8List dstData,
-      int dstIndex,
-      int dstStride,
-      Uint8List srcData,
-      int srcIndex,
-      int srcStride,
-      int w,
-      int h,
-      BLPixelConverterOptions? options) {
-    options ??= blPixelConverterDefaultOptions;
+@pragma('vm:prefer-inline')
+void _prgbAnyFromPrgb32Impl(
+    BLPixelConverterCore self, int n, int size, bool be) {
+  final Uint32List src = _chunkSrc32;
+  final Uint8List dst = _chunkDst;
+  final Uint16List dst16 = _chunkDst16;
+  final Uint32List dst32 = _chunkDst32;
 
-    final int gap = options.gap;
-    dstStride -= w * size + gap;
-    srcStride -= w * 4;
+  final int rMask = self.masks[0];
+  final int gMask = self.masks[1];
+  final int bMask = self.masks[2];
+  final int aMask = self.masks[3];
 
-    final int rMask = self.masks[0];
-    final int gMask = self.masks[1];
-    final int bMask = self.masks[2];
-    final int aMask = self.masks[3];
+  final int rShift = self.shifts[0];
+  final int gShift = self.shifts[1];
+  final int bShift = self.shifts[2];
+  final int aShift = self.shifts[3];
 
-    final int rShift = self.shifts[0];
-    final int gShift = self.shifts[1];
-    final int bShift = self.shifts[2];
-    final int aShift = self.shifts[3];
+  @pragma('vm:prefer-inline')
+  int cvt(int pix) {
+    final int r = ((pix >> 16) & 0xFF) * 0x01010101;
+    final int g = ((pix >> 8) & 0xFF) * 0x01010101;
+    final int b = ((pix) & 0xFF) * 0x01010101;
+    final int a = ((pix >> 24)) * 0x01010101;
 
-    final ByteData dbd = _bd(dstData);
-    final ByteData sbd = _bd(srcData);
+    return ((r >> rShift) & rMask) |
+        ((g >> gShift) & gMask) |
+        ((b >> bShift) & bMask) |
+        ((a >> aShift) & aMask);
+  }
 
-    for (int y = h; y != 0; y--) {
-      for (int i = w; i != 0; i--) {
-        final int pix = sbd.getUint32(srcIndex, Endian.little);
-
-        final int r = ((pix >> 16) & 0xFF) * 0x01010101;
-        final int g = ((pix >> 8) & 0xFF) * 0x01010101;
-        final int b = ((pix) & 0xFF) * 0x01010101;
-        final int a = ((pix >> 24)) * 0x01010101;
-
-        _store(
-            dstData,
-            dbd,
-            dstIndex,
-            ((r >> rShift) & rMask) |
-                ((g >> gShift) & gMask) |
-                ((b >> bShift) & bMask) |
-                ((a >> aShift) & aMask),
-            size,
-            be);
-        dstIndex += size;
-        srcIndex += 4;
-      }
-
-      dstIndex = _fillGap(dstData, dstIndex, gap);
-      dstIndex += dstStride;
-      srcIndex += srcStride;
+  int i = 0;
+  if (size == 3) {
+    for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+      final int p0 = _px24Bytes(cvt(src[i]), be);
+      final int p1 = _px24Bytes(cvt(src[i + 1]), be);
+      final int p2 = _px24Bytes(cvt(src[i + 2]), be);
+      final int p3 = _px24Bytes(cvt(src[i + 3]), be);
+      dst32[j] = (p0 | (p1 << 24)) & 0xFFFFFFFF;
+      dst32[j + 1] = ((p1 >> 8) | (p2 << 16)) & 0xFFFFFFFF;
+      dst32[j + 2] = ((p2 >> 16) | (p3 << 8)) & 0xFFFFFFFF;
     }
-
-    return BLResultCode.kSuccess;
-  };
+  }
+  for (; i < n; i++) {
+    _storePx(dst, dst16, dst32, i, cvt(src[i]), size, be);
+  }
 }
 
-// Generic converters by `[size - 1][byteSwapped]`.
-List<List<BLPixelConverterFunc>> _gen(
-        BLPixelConverterFunc Function(int, bool) f) =>
-    List<List<BLPixelConverterFunc>>.generate(
-        4, (int i) => <BLPixelConverterFunc>[f(i + 1, false), f(i + 1, true)],
-        growable: false);
+/// A converter from a source of `size` bytes per pixel to a 32-bit
+/// destination.
+BLPixelConverterFunc _makeFromAny(int size, _ChunkKernel kernel) =>
+    (BLPixelConverterCore self,
+            Uint8List dstData,
+            int dstIndex,
+            int dstStride,
+            Uint8List srcData,
+            int srcIndex,
+            int srcStride,
+            int w,
+            int h,
+            BLPixelConverterOptions? options) =>
+        _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+            srcStride, w, h, options, 4, size * 8, kernel);
 
+/// A converter from a 32-bit source to a destination of `size` bytes per
+/// pixel.
+BLPixelConverterFunc _makeToAny(int size, _ChunkKernel kernel) =>
+    (BLPixelConverterCore self,
+            Uint8List dstData,
+            int dstIndex,
+            int dstStride,
+            Uint8List srcData,
+            int srcIndex,
+            int srcStride,
+            int w,
+            int h,
+            BLPixelConverterOptions? options) =>
+        _convertChunked(self, dstData, dstIndex, dstStride, srcData, srcIndex,
+            srcStride, w, h, options, size, 32, kernel);
+
+// Generic converters by `[size - 1][byteSwapped]` - one kernel per template
+// instantiation of upstream.
 final List<List<BLPixelConverterFunc>> _xrgb32FromXrgbAny =
-    _gen(_makeXrgb32FromXrgbAny);
+    <List<BLPixelConverterFunc>>[
+  <BLPixelConverterFunc>[
+    _makeFromAny(1, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 1, false)),
+    _makeFromAny(1, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 1, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(2, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 2, false)),
+    _makeFromAny(2, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 2, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(3, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 3, false)),
+    _makeFromAny(3, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 3, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(4, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 4, false)),
+    _makeFromAny(4, (s, n) => _xrgb32FromXrgbAnyImpl(s, n, 4, true)),
+  ],
+];
 final List<List<BLPixelConverterFunc>> _prgb32FromArgbAny =
-    _gen(_makePrgb32FromArgbAny);
+    <List<BLPixelConverterFunc>>[
+  <BLPixelConverterFunc>[
+    _makeFromAny(1, (s, n) => _prgb32FromArgbAnyImpl(s, n, 1, false)),
+    _makeFromAny(1, (s, n) => _prgb32FromArgbAnyImpl(s, n, 1, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(2, (s, n) => _prgb32FromArgbAnyImpl(s, n, 2, false)),
+    _makeFromAny(2, (s, n) => _prgb32FromArgbAnyImpl(s, n, 2, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(3, (s, n) => _prgb32FromArgbAnyImpl(s, n, 3, false)),
+    _makeFromAny(3, (s, n) => _prgb32FromArgbAnyImpl(s, n, 3, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(4, (s, n) => _prgb32FromArgbAnyImpl(s, n, 4, false)),
+    _makeFromAny(4, (s, n) => _prgb32FromArgbAnyImpl(s, n, 4, true)),
+  ],
+];
 final List<List<BLPixelConverterFunc>> _prgb32FromPrgbAny =
-    _gen(_makePrgb32FromPrgbAny);
+    <List<BLPixelConverterFunc>>[
+  <BLPixelConverterFunc>[
+    _makeFromAny(1, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 1, false)),
+    _makeFromAny(1, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 1, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(2, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 2, false)),
+    _makeFromAny(2, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 2, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(3, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 3, false)),
+    _makeFromAny(3, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 3, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeFromAny(4, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 4, false)),
+    _makeFromAny(4, (s, n) => _prgb32FromPrgbAnyImpl(s, n, 4, true)),
+  ],
+];
 final List<List<BLPixelConverterFunc>> _xrgbAnyFromXrgb32 =
-    _gen(_makeXrgbAnyFromXrgb32);
+    <List<BLPixelConverterFunc>>[
+  <BLPixelConverterFunc>[
+    _makeToAny(1, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 1, false)),
+    _makeToAny(1, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 1, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(2, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 2, false)),
+    _makeToAny(2, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 2, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(3, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 3, false)),
+    _makeToAny(3, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 3, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(4, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 4, false)),
+    _makeToAny(4, (s, n) => _xrgbAnyFromXrgb32Impl(s, n, 4, true)),
+  ],
+];
 final List<List<BLPixelConverterFunc>> _argbAnyFromPrgb32 =
-    _gen(_makeArgbAnyFromPrgb32);
+    <List<BLPixelConverterFunc>>[
+  <BLPixelConverterFunc>[
+    _makeToAny(1, (s, n) => _argbAnyFromPrgb32Impl(s, n, 1, false)),
+    _makeToAny(1, (s, n) => _argbAnyFromPrgb32Impl(s, n, 1, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(2, (s, n) => _argbAnyFromPrgb32Impl(s, n, 2, false)),
+    _makeToAny(2, (s, n) => _argbAnyFromPrgb32Impl(s, n, 2, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(3, (s, n) => _argbAnyFromPrgb32Impl(s, n, 3, false)),
+    _makeToAny(3, (s, n) => _argbAnyFromPrgb32Impl(s, n, 3, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(4, (s, n) => _argbAnyFromPrgb32Impl(s, n, 4, false)),
+    _makeToAny(4, (s, n) => _argbAnyFromPrgb32Impl(s, n, 4, true)),
+  ],
+];
 final List<List<BLPixelConverterFunc>> _prgbAnyFromPrgb32 =
-    _gen(_makePrgbAnyFromPrgb32);
+    <List<BLPixelConverterFunc>>[
+  <BLPixelConverterFunc>[
+    _makeToAny(1, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 1, false)),
+    _makeToAny(1, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 1, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(2, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 2, false)),
+    _makeToAny(2, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 2, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(3, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 3, false)),
+    _makeToAny(3, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 3, true)),
+  ],
+  <BLPixelConverterFunc>[
+    _makeToAny(4, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 4, false)),
+    _makeToAny(4, (s, n) => _prgbAnyFromPrgb32Impl(s, n, 4, true)),
+  ],
+];
 
 // bl::PixelConverter - Init - Utilities
 // =====================================
