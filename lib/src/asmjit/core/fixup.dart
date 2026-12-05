@@ -1,8 +1,6 @@
 /// AsmJit offset formats.
 ///
-/// Ported from asmjit/core/fixup.h (`OffsetType`, `OffsetFormat`). The
-/// AArch32/Thumb offset types are not ported: the port has no 32-bit ARM
-/// backend.
+/// Ported from asmjit/core/fixup.h (`OffsetType`, `OffsetFormat`).
 library;
 
 /// Offset format type, used by [OffsetFormat] (`OffsetType`).
@@ -19,6 +17,39 @@ abstract final class OffsetType {
 
   /// AArch64 ADRP format of `[.|immlo:2|.....|immhi:19|.....]` (4kB pages).
   static const int kAArch64_ADRP = 3;
+
+  /// AArch32 THUMBv2 immediate encoding of 'ADR' instruction (12-bit payload
+  /// and sign bit): `|.....|imm:1|..N.N|......|imm:3|....|imm:8|`.
+  static const int kThumb32_ADR = 4;
+
+  /// AArch32 THUMBv2 immediate encoding of 'BLX' instruction (23-bit
+  /// immediate payload, multiplied by 4).
+  static const int kThumb32_BLX = 5;
+
+  /// AArch32 THUMBv2 immediate encoding of 'B' instruction without `<cond>`
+  /// (24-bit immediate payload, multiplied by 2).
+  static const int kThumb32_B = 6;
+
+  /// AArch32 THUMBv2 immediate encoding of 'B' instruction with `<cond>`
+  /// (20-bit immediate payload, multiplied by 2).
+  static const int kThumb32_BCond = 7;
+
+  /// AArch32 ADR instruction, which uses a standard 12-bit immediate
+  /// encoding that is used by other ARM instructions.
+  static const int kAArch32_ADR = 8;
+
+  /// AArch32 signed offset that is similar to [kSignedOffset], however it
+  /// uses absolute value of the offset and its sign is encoded in 23rd bit
+  /// of the opcode: `|........|U.......|........|........|`.
+  static const int kAArch32_U23_SignedOffset = 9;
+
+  /// AArch32 offset format that encodes 8-bit offset as
+  /// `|........|U.......|....|imm[7:4]|....|imm[3:0]|` in a 32-bit word.
+  static const int kAArch32_U23_0To3At0_4To7At8 = 10;
+
+  /// AArch32 offset format that encodes a signed 25-bit offset as
+  /// `|.......|imm[0]|imm[24:1]|` in a 32-bit word.
+  static const int kAArch32_1To24At0_0At24 = 11;
 
   // RISC-V offset formats (port additions: upstream has no RISC-V backend).
   // The bit positions are those of the RISC-V ISA manual; the immediate is
@@ -67,6 +98,14 @@ final class OffsetFormat {
 
   /// Type of the offset ([OffsetType]).
   int type() => _type;
+
+  /// Whether the offset is encoded as its absolute value with separate
+  /// field(s) for its sign (AArch32 U/N fields) (`has_sign_bit()`).
+  bool hasSignBit() =>
+      _type == OffsetType.kThumb32_ADR ||
+      _type == OffsetType.kAArch32_ADR ||
+      _type == OffsetType.kAArch32_U23_SignedOffset ||
+      _type == OffsetType.kAArch32_U23_0To3At0_4To7At8;
 
   /// Encoding flags.
   int flags() => _flags;

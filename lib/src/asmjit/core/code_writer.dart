@@ -49,7 +49,7 @@ class CodeWriter {
 }
 
 /// `CodeWriterUtils` (asmjit/core/codewriter.cpp): encodes offsets by an
-/// [OffsetFormat]. The AArch32/Thumb formats are not ported.
+/// [OffsetFormat].
 abstract final class CodeWriterUtils {
   static int _lsbMask(int n) => n >= 64 ? -1 : (1 << n) - 1;
 
@@ -76,7 +76,18 @@ abstract final class CodeWriterUtils {
     if (bitCount == 0 || bitCount > format.valueSize() * 8) return null;
 
     int value;
-    if (format.type() == OffsetType.kUnsignedOffset) {
+    var u = 0;
+    var unsignedLogic = format.type() == OffsetType.kUnsignedOffset;
+
+    // First handle all offsets that use additional field for their sign and
+    // the offset is encoded as its absolute value.
+    if (format.hasSignBit()) {
+      u = offset64 >= 0 ? 1 : 0;
+      if (u == 0) offset64 = -offset64;
+      unsignedLogic = true;
+    }
+
+    if (unsignedLogic) {
       if (discardLsb != 0) {
         assert(discardLsb <= 32);
         if ((offset64 & _lsbMask(discardLsb)) != 0) return null;
@@ -101,6 +112,63 @@ abstract final class CodeWriterUtils {
       case OffsetType.kSignedOffset:
       case OffsetType.kUnsignedOffset:
         return ((value & _lsbMask(bitCount)) << bitShift) & 0xFFFFFFFF;
+      // Opcode: {.....|imm:1|..N.N|......|imm:3|....|imm:8}
+      case OffsetType.kThumb32_ADR:
+        if (format.valueSize() != 4 || bitCount != 12 || bitShift != 0) {
+          return null;
+        }
+        final imm8 = value & 0x00FF;
+        final imm3 = (value & 0x0700) << (12 - 8);
+        final imm1 = (value & 0x0800) << (26 - 11);
+        final n = u ^ 1;
+        return imm8 | imm3 | imm1 | (n << 21) | (n << 23);
+      // Opcode: {....|.|imm[22]|imm[19:10]|..|ja|.|jb|imm[9:0]|.}
+      case OffsetType.kThumb32_BLX:
+      // Opcode: {....|.|imm[23]|imm[20:11]|..|ja|.|jb|imm[10:0]}
+      case OffsetType.kThumb32_B:
+        if (format.valueSize() != 4) return null;
+        // The calculation of BLX is the same as `B`, but the first LSB bit
+        // must be zero, so account for that.
+        if (format.type() == OffsetType.kThumb32_BLX) {
+          value = (value << 1) & 0xFFFFFFFF;
+        }
+        final ia = value & 0x0007FF;
+        final ib = (value & 0x1FF800) << (16 - 11);
+        final ic = (value & 0x800000) << (26 - 23);
+        final ja = ((~value >> 23) ^ (value >> 22)) & 1;
+        final jb = ((~value >> 23) ^ (value >> 21)) & 1;
+        return ia | ib | ic | (ja << 14) | (jb << 11);
+      // Opcode: {....|.|imm[19]|....|imm[16:11]|..|ja|.|jb|imm[10:0]}
+      case OffsetType.kThumb32_BCond:
+        if (format.valueSize() != 4 || bitCount != 20 || bitShift != 0) {
+          return null;
+        }
+        final ia = value & 0x0007FF;
+        final ib = (value & 0x01F800) << (16 - 11);
+        final ic = (value & 0x080000) << (26 - 19);
+        final ja = ((~value >> 19) ^ (value >> 22)) & 1;
+        final jb = ((~value >> 19) ^ (value >> 21)) & 1;
+        return ia | ib | ic | (ja << 14) | (jb << 11);
+      case OffsetType.kAArch32_ADR:
+        final encodedImm = _encodeAArch32Imm(value);
+        if (encodedImm == null) return null;
+        return ((1 << 22) << u) | (encodedImm << bitShift);
+      case OffsetType.kAArch32_U23_SignedOffset:
+        return ((value << bitShift) | (u << 23)) & 0xFFFFFFFF;
+      case OffsetType.kAArch32_U23_0To3At0_4To7At8:
+        if (format.valueSize() != 4 || bitCount != 8 || bitShift != 0) {
+          return null;
+        }
+        final immLo = value & 0x0F;
+        final immHi = (value & 0xF0) << (8 - 4);
+        return immLo | immHi | (u << 23);
+      case OffsetType.kAArch32_1To24At0_0At24:
+        if (format.valueSize() != 4 || bitCount != 25 || bitShift != 0) {
+          return null;
+        }
+        final immLo = (value & 0x0000001) << 24;
+        final immHi = (value & 0x1FFFFFE) >> 1;
+        return immLo | immHi;
       case OffsetType.kAArch64_ADR:
       case OffsetType.kAArch64_ADRP:
         // Sanity checks.
@@ -162,6 +230,32 @@ abstract final class CodeWriterUtils {
     if (hi != hi.toSigned(20)) return null;
     final lo = offset64 - (hi << 12);
     return (hi & 0xFFFFF) << 12 | (lo & 0xFFF) << 52;
+  }
+
+  /// `arm::Utils::encode_aarch32_imm()` (asmjit/arm/armutils.h): the 12-bit
+  /// ARM modified immediate (`rot:4|imm8`) of [imm], or null.
+  static int? _encodeAArch32Imm(int imm) {
+    if (imm < 0 || imm > 0xFFFFFFFF) return null;
+    var v = imm;
+    var r = 0;
+    if (v <= 0xFF) return v;
+    int ror(int x, int n) =>
+        n == 0 ? x : ((x >>> n) | (x << (32 - n))) & 0xFFFFFFFF;
+    // Rotate if there are bits on both ends (LSB and MSB) (otherwise we would
+    // not be able to calculate the rotation with ctz).
+    if ((v & 0xFF0000FF) != 0) {
+      v = ror(v, 16);
+      r = 16;
+    }
+    var tz = 0;
+    while (tz < 32 && (v >> tz) & 1 == 0) {
+      tz++;
+    }
+    final n = tz & ~1;
+    r = (r - n) & 0x1E;
+    v = ror(v, n);
+    if (v > 0xFF) return null;
+    return v | (r << 7);
   }
 
   /// Encodes [offset64] by [format] into a 64-bit mask, or null when it is
