@@ -602,10 +602,13 @@ final class BLIsolateThreadBackend implements BLThreadBackend {
     thread.initNative();
 
     // Messages: 0 = ready, null = the isolate exited (onExit).
+    // The port keeps this isolate alive until the worker runs (so that
+    // `ready` can be awaited), but not afterwards: idle workers must not
+    // prevent the process from exiting.
     final RawReceivePort port = RawReceivePort();
-    port.keepIsolateAlive = false;
     void onMessage(Object? message) {
       if (message == 0) {
+        port.keepIsolateAlive = false;
         if (!thread._ready.isCompleted) thread._ready.complete();
         return;
       }

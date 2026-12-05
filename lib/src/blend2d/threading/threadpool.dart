@@ -24,6 +24,7 @@
 //     [blThreadPoolSetGlobalFunctions]).
 
 import 'dart:async';
+import 'dart:isolate';
 
 import '../core/api.dart' show blMakeError;
 import '../core/result.dart';
@@ -114,7 +115,11 @@ final class BLInternalThreadPool extends BLThreadPool {
   /// addition, see the file comment).
   Future<void> whenThreadsExited() {
     if (createdThreadCount == 0) return Future<void>.value();
-    return (_allExited ??= Completer<void>()).future;
+    final Completer<void> c = _allExited ??= Completer<void>();
+    // The exit notifications don't keep the isolate alive (idle workers
+    // must not prevent the process from exiting); waiting for them does.
+    final RawReceivePort keeper = RawReceivePort();
+    return c.future.whenComplete(keeper.close);
   }
 
   /// Creates [n] threads, pools them and waits until they run (the port's
