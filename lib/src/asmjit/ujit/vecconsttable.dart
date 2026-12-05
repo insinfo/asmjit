@@ -230,6 +230,13 @@ class VecConstTable {
   late final int size;
   int _address = 0;
 
+  /// An address reported by [address] instead of the table's native memory,
+  /// for code-generation tests that never execute the code: the listings of
+  /// upstream are recorded on 64-bit hosts, where the table lies above 4 GiB
+  /// and is loaded with a 64-bit immediate; on a 32-bit host the real
+  /// address fits a 32-bit immediate and the code size differs.
+  int? addressOverride;
+
   VecConstTable._(List<VecConst> entries, this.nativeWidth,
       {VecConstTable? base, int minStructAlignment = 16})
       : entries = List.unmodifiable(entries) {
@@ -306,6 +313,8 @@ class VecConstTable {
   /// is allocated and filled on first use and never freed, like upstream's
   /// static `vec_const_table`.
   int get address {
+    final override = addressOverride;
+    if (override != null) return override;
     if (_address == 0) {
       final mem = calloc.allocate<Uint8>(size + 64);
       final aligned = (mem.address + 63) & ~63;

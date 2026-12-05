@@ -155,6 +155,7 @@ List<int> jitListingSignatures() {
 /// [profile] (the final assembly as the StringLogger of the CodeHolder logs
 /// it), `!null` if the compiler returns no function.
 String jitPipelineListing(int signature, JitProfile profile) {
+  _useFixedTableAddresses();
   final code = CodeHolder(env: profile.environment);
   final logger = StringLogger();
   code.setLogger(logger);
@@ -162,6 +163,23 @@ String jitPipelineListing(int signature, JitProfile profile) {
       features: profile.cpuFeatures, cpuHints: profile.hints);
   if (!ok) return '!null\n';
   return '${logger.data()}[size ${code.codeSize}]\n';
+}
+
+/// Listings are compared with upstream logs recorded on 64-bit macOS hosts,
+/// where the constant tables lie above 4 GiB (heap addresses like
+/// 0x00000001xxxxxxxx): a 64-bit immediate on x86-64 and a MOVZ + 2 MOVK
+/// sequence on AArch64. On a 32-bit host the real address fits 32 bits and
+/// the code is shorter, so the listings (generated, never executed) use a
+/// fixed address of the same shape there.
+void _useFixedTableAddresses() {
+  for (final (t, fake) in [
+    (JitCommonTable.x86, 0x0000000104A3C580),
+    (JitCommonTable.a64, 0x0000000104B3D5C0),
+  ]) {
+    if (t.addressOverride == null && t.address < 0x100000000) {
+      t.addressOverride = fake;
+    }
+  }
 }
 
 /// The values the code loads as the constant table pointer in this process
