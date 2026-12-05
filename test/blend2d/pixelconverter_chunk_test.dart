@@ -160,4 +160,47 @@ void main() {
       }
     }
   });
+
+  test('RGB24 fast path (8-bit components) equals the generic formula', () {
+    // The port converts 24-bit sources with 8-bit components at bit 8 (G)
+    // and 0/16 (R/B) with a shortcut; every component permutation and byte
+    // order is compared with the definition of the conversion.
+    const List<List<int>> shifts = <List<int>>[
+      <int>[16, 8, 0], <int>[0, 8, 16], <int>[8, 16, 0], //
+      <int>[8, 0, 16], <int>[16, 0, 8], <int>[0, 16, 8],
+    ];
+    const int w = 1100;
+    final up.Lcg r = up.Lcg(77);
+    final Uint8List src = Uint8List(w * 3);
+    for (int i = 0; i < src.length; i++) {
+      src[i] = r.byte();
+    }
+    for (final List<int> sh in shifts) {
+      for (final bool bs in <bool>[false, true]) {
+        final BLFormatInfo si = BLFormatInfo.of(
+            24,
+            BLFormatFlags.kRGB | (bs ? BLFormatFlags.kByteSwap : 0),
+            <int>[8, 8, 8, 0],
+            <int>[sh[0], sh[1], sh[2], 0]);
+        for (final int df in <int>[BLFormat.kXRGB32, BLFormat.kPRGB32]) {
+          final BLPixelConverter cvt = BLPixelConverter();
+          expect(cvt.create(blFormatInfo[df], si), BLResultCode.kSuccess);
+          final Uint8List dst = Uint8List(w * 4);
+          cvt.convertRect(dst, 0, 0, src, 0, 0, w, 1);
+          final ByteData dbd = ByteData.sublistView(dst);
+          for (int x = 0; x < w; x++) {
+            final int b0 = src[x * 3], b1 = src[x * 3 + 1], b2 = src[x * 3 + 2];
+            final int pix =
+                bs ? (b0 << 16) | (b1 << 8) | b2 : b0 | (b1 << 8) | (b2 << 16);
+            final int expected = 0xFF000000 |
+                (((pix >> sh[0]) & 0xFF) << 16) |
+                (((pix >> sh[1]) & 0xFF) << 8) |
+                ((pix >> sh[2]) & 0xFF);
+            expect(dbd.getUint32(x * 4, Endian.little), expected,
+                reason: 'shifts $sh byte swap $bs format $df pixel $x');
+          }
+        }
+      }
+    }
+  });
 }

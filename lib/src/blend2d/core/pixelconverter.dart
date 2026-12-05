@@ -1215,7 +1215,21 @@ void _xrgb32FromXrgbAnyImpl(
 
   int i = 0;
   if (size == 3) {
-    for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+    if (gShift == 8 &&
+        ((rShift == 16 && bShift == 0) || (rShift == 0 && bShift == 16)) &&
+        rMask == 0xFF &&
+        gMask == 0xFF &&
+        bMask == 0xFF &&
+        rScale == 0x10000 &&
+        gScale == 0x100 &&
+        bScale == 0x100) {
+      // Port fast path (RGB24/BGR24): with 8-bit components `cvt(pix)` is
+      // `pix | fillMask`, or the pixel with R and B swapped.
+      i = rShift == 16
+          ? _xrgb32FromRgb24(src32, dst, n, fillMask, be)
+          : _xrgb32FromRgb24(src32, dst, n, fillMask, !be);
+    }
+    for (int j = i ~/ 4 * 3; i + 4 <= n; i += 4, j += 3) {
       final int w0 = src32[j];
       final int w1 = src32[j + 1];
       final int w2 = src32[j + 2];
@@ -1228,6 +1242,24 @@ void _xrgb32FromXrgbAnyImpl(
   for (; i < n; i++) {
     dst[i] = cvt(_fetchPx(src, src16, src32, i, size, be));
   }
+}
+
+/// Converts the 24-bit pixels of [src32] (four per three words) to
+/// `pixel | fillMask`, returns the number of converted pixels.
+@pragma('vm:prefer-inline')
+int _xrgb32FromRgb24(
+    Uint32List src32, Uint32List dst, int n, int fillMask, bool be) {
+  int i = 0;
+  for (int j = 0; i + 4 <= n; i += 4, j += 3) {
+    final int w0 = src32[j];
+    final int w1 = src32[j + 1];
+    final int w2 = src32[j + 2];
+    dst[i] = _px24(w0, 0, be) | fillMask;
+    dst[i + 1] = _px24((w0 >> 24) | (w1 << 8), 0, be) | fillMask;
+    dst[i + 2] = _px24((w1 >> 16) | (w2 << 16), 0, be) | fillMask;
+    dst[i + 3] = _px24(w2, 8, be) | fillMask;
+  }
+  return i;
 }
 
 /// `bl_convert_prgb32_from_argb_any<PixelAccess>`.
