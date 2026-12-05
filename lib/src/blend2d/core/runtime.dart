@@ -41,6 +41,7 @@ import '../pipeline/reference/fixedpiperuntime.dart'
     show blStaticPipelineRtInit;
 import '../pixelops/funcs.dart' show blPixelOpsRtInit;
 import '../opentype/otface.dart' show blOpenTypeRtInit;
+import '../threading/futex.dart' show blFutexRtInit;
 
 /// `BLRuntimeLimits`.
 abstract final class BLRuntimeLimits {
@@ -420,7 +421,9 @@ void blRuntimeEnsureInitialized() {
 /// Calls the `*_rt_init()` functions of the ported modules in the order of
 /// upstream's `bl_runtime_init()`.
 void _blRuntimeInitModules(BLRuntimeContext rt) {
-  // bl_fuxex_rt_init, bl_thread_rt_init, bl_thread_pool_rt_init,
+  blFutexRtInit(rt);
+  // bl_thread_rt_init (no virtual tables in the port), bl_thread_pool_rt_init
+  // (the global pool is created on first use, see threadpool.dart),
   // bl_zero_allocator_rt_init, bl_compression_rt_init.
   blPixelOpsRtInit(rt);
   blBitArrayRtInit(rt);

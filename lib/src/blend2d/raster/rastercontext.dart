@@ -53,6 +53,7 @@ import 'rendertargetinfo.dart';
 import 'statedata.dart';
 import 'styledata.dart';
 import 'workdata.dart';
+import '../threading/uniqueidgenerator.dart';
 
 // bl::RasterEngine - ContextImpl - Tables
 // =======================================
@@ -88,9 +89,6 @@ int _formatFromRgba32(int rgba32) => rgba32 == 0x00000000
     : rgba32 >= 0xFF000000
         ? FormatExt.kFRGB32
         : FormatExt.kPRGB32;
-
-/// `BLUniqueIdGenerator::generate_id(Domain::kContext)`.
-int _contextIdCounter = 0;
 
 /// Unsigned 64-bit comparison `a <= b`.
 bool _u64LessEqual(int a, int b) =>
@@ -168,7 +166,8 @@ final class BLRasterContextImpl extends BLContextImpl {
   final PipeProvider pipeProvider = PipeProvider();
 
   /// Context origin ID used in `data0` member of `BLContextCookie`.
-  final int contextOriginId = ++_contextIdCounter;
+  final int contextOriginId =
+      BLUniqueIdGenerator.generateId(BLUniqueIdDomain.kContext);
 
   /// Used to generate unique IDs of this context.
   int stateIdCounter = 0;

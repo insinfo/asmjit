@@ -29,6 +29,7 @@ import 'object.dart';
 import 'path.dart';
 import 'result.dart';
 import 'string.dart';
+import '../threading/uniqueidgenerator.dart';
 
 /// `BLFontFaceFlags`.
 abstract final class BLFontFaceFlags {
@@ -286,9 +287,8 @@ class BLFontFacePrivateImpl extends BLObjectVirtImpl {
 final OTFaceImpl _defaultImpl = OTFaceImpl(_defaultVirt, blNullFontFaceFuncs);
 
 /// `BLUniqueIdGenerator::generate_id(kAny)`.
-int _uniqueIdCounter = 0;
-
-int blGenerateUniqueId() => ++_uniqueIdCounter;
+int blGenerateUniqueId() =>
+    BLUniqueIdGenerator.generateId(BLUniqueIdDomain.kAny);
 
 /// `bl::FontFaceInternal::get_impl()`.
 BLFontFacePrivateImpl blFontFaceGetImpl(BLObjectCore self) =>
