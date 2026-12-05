@@ -7,6 +7,12 @@
 // pixels, the zeroed cells and bits of analytic fills, the repeat counts and
 // mask pointers of mask commands).
 //
+// Pixels of images created by the port are native memory already
+// (support/nativememory.dart): when the destination or the pattern source
+// is native, the pipeline gets its address directly and nothing is copied.
+// Other pixel data (external Dart buffers, the A8 scratch mask of the
+// reference analytic fill) goes through the copying path.
+//
 // Only 64-bit targets are supported (pointers are written as 64-bit values);
 // on other hosts [JitPipelineCall.isSupported] is false and the runtime is
 // not used (upstream falls back to the static runtime when JIT is
@@ -92,21 +98,15 @@ abstract final class JitPipelineCall {
     final stride = dst.stride;
     final rowBytes = stride.abs();
     final rows = math.max(y1 - y0, 0);
-    // The rows keep the alignment they have relative to row 0 (which is
-    // 64-byte aligned, as image data): the code paths of a pipeline depend
-    // on the alignment of the destination pointer.
-    final skew = (y0 * stride) & 63;
-    final dstBase = _dst.ensure(rows * rowBytes + 128);
-    final dstNative = _at(dstBase, ((-dstBase.address) & 63) + skew);
-    for (var y = y0; y < y1; y++) {
-      final from = dst.pixelOffset + y * stride;
-      final n = math.min(rowBytes, dstData.length - from);
-      if (n > 0) {
-        _at(dstNative, (y - y0) * rowBytes)
-            .asTypedList(n)
-            .setRange(0, n, dstData, from);
-      }
-    }
+    final dstAddress = NativeMemory.addressOf(dstData);
+    // Native destination: the pipeline writes the pixels in place.
+    // Otherwise the rows are copied to native memory and back; they keep
+    // the alignment they have relative to row 0 (which is 64-byte aligned,
+    // as image data): the code paths of a pipeline depend on the alignment
+    // of the destination pointer.
+    final dstNative = dstAddress != 0
+        ? Pointer<Uint8>.fromAddress(dstAddress + dst.pixelOffset + y0 * stride)
+        : _copyDstIn(dstData, dst.pixelOffset, stride, y0, y1, rows);
 
     // ContextData: `pixel_data` points to row 0 (rows y0..y1 are valid).
     final ctxBd = _bd(_ctx, layout.contextDataSize);
@@ -173,6 +173,7 @@ abstract final class JitPipelineCall {
 
     // Analytic fills: bit and cell buffers of the rows of the box.
     var bitWords = 0, cellCount = 0;
+    var bitsInPlace = false, cellsInPlace = false;
     if (sig.fillType == FillType.kAnalytic) {
       fill.setUint32(layout.fill('analytic.fill_rule_mask'),
           fillData.fillRuleMask, Endian.host);
@@ -180,31 +181,55 @@ abstract final class JitPipelineCall {
           fillData.bits.length - fillData.bitTopPtr);
       cellCount = math.min(rows * (fillData.cellStride >> 2),
           fillData.cells.length - fillData.cellTopPtr);
+      // Native bit and cell buffers (the zero buffer of the rendering
+      // context) are used in place; the bit words are reversed in place
+      // when the pipeline reads them MSB-first.
+      final bitsAddress = NativeMemory.addressOf(fillData.bits);
+      final cellsAddress = NativeMemory.addressOf(fillData.cells);
+      final Pointer<Uint64> bits;
+      final Pointer<Uint32> cells;
       // Upstream's bit and cell buffers are band-sized; the pipeline may
       // clear a few vectors past the last row it processes, so one more
-      // zeroed row (and some bytes) follows the copied rows.
-      final bitSlack = fillData.bitStride + 256;
-      final cellSlack = fillData.cellStride + 1024;
-      final bits = _bits.ensure(bitWords * 8 + bitSlack).cast<Uint64>();
-      bits
-          .cast<Uint8>()
-          .asTypedList(bitWords * 8 + bitSlack)
-          .fillRange(bitWords * 8, bitWords * 8 + bitSlack, 0);
-      final bitsView =
-          ByteData.sublistView(bits.cast<Uint8>().asTypedList(bitWords * 8));
-      for (var i = 0; i < bitWords; i++) {
-        final w = fillData.bits[fillData.bitTopPtr + i];
-        bitsView.setUint64(
-            i * 8, _bitsMsb ? _reverseBits64(w) : w, Endian.host);
+      // zeroed row (and some bytes) follows the copied rows (native zero
+      // buffers are allocated with the same slack).
+      if (bitsAddress != 0) {
+        bitsInPlace = true;
+        bits =
+            Pointer<Uint64>.fromAddress(bitsAddress + fillData.bitTopPtr * 8);
+        if (_bitsMsb) {
+          _reverseBitWords(
+              fillData.bits, fillData.bitTopPtr, fillData.bitTopPtr + bitWords);
+        }
+      } else {
+        final bitSlack = fillData.bitStride + 256;
+        bits = _bits.ensure(bitWords * 8 + bitSlack).cast<Uint64>();
+        bits
+            .cast<Uint8>()
+            .asTypedList(bitWords * 8 + bitSlack)
+            .fillRange(bitWords * 8, bitWords * 8 + bitSlack, 0);
+        final bitsView =
+            ByteData.sublistView(bits.cast<Uint8>().asTypedList(bitWords * 8));
+        for (var i = 0; i < bitWords; i++) {
+          final w = fillData.bits[fillData.bitTopPtr + i];
+          bitsView.setUint64(
+              i * 8, _bitsMsb ? _reverseBits64(w) : w, Endian.host);
+        }
       }
-      final cells = _cells.ensure(cellCount * 4 + cellSlack).cast<Uint32>();
-      cells
-          .cast<Uint8>()
-          .asTypedList(cellCount * 4 + cellSlack)
-          .fillRange(cellCount * 4, cellCount * 4 + cellSlack, 0);
-      cells
-          .asTypedList(cellCount)
-          .setRange(0, cellCount, fillData.cells, fillData.cellTopPtr);
+      if (cellsAddress != 0) {
+        cellsInPlace = true;
+        cells =
+            Pointer<Uint32>.fromAddress(cellsAddress + fillData.cellTopPtr * 4);
+      } else {
+        final cellSlack = fillData.cellStride + 1024;
+        cells = _cells.ensure(cellCount * 4 + cellSlack).cast<Uint32>();
+        cells
+            .cast<Uint8>()
+            .asTypedList(cellCount * 4 + cellSlack)
+            .fillRange(cellCount * 4, cellCount * 4 + cellSlack, 0);
+        cells
+            .asTypedList(cellCount)
+            .setRange(0, cellCount, fillData.cells, fillData.cellTopPtr);
+      }
       fill.setUint64(
           layout.fill('analytic.bit_top_ptr'), bits.address, Endian.host);
       fill.setUint64(
@@ -222,12 +247,14 @@ abstract final class JitPipelineCall {
     }
 
     // Copy back what the pipeline wrote.
-    for (var y = y0; y < y1; y++) {
-      final to = dst.pixelOffset + y * stride;
-      final n = math.min(rowBytes, dstData.length - to);
-      if (n > 0) {
-        dstData.setRange(
-            to, to + n, _at(dstNative, (y - y0) * rowBytes).asTypedList(n));
+    if (dstAddress == 0) {
+      for (var y = y0; y < y1; y++) {
+        final to = dst.pixelOffset + y * stride;
+        final n = math.min(rowBytes, dstData.length - to);
+        if (n > 0) {
+          dstData.setRange(
+              to, to + n, _at(dstNative, (y - y0) * rowBytes).asTypedList(n));
+        }
       }
     }
 
@@ -247,21 +274,51 @@ abstract final class JitPipelineCall {
       }
     }
 
-    if (bitWords > 0 || cellCount > 0) {
-      // NOTE: The bit words go through ByteData: storing to an external
-      // Uint64List view crashed the Dart VM (3.6, arm64) with SIGBUS.
-      final bitsView =
-          ByteData.sublistView(_bits.ptr.asTypedList(bitWords * 8));
-      for (var i = 0; i < bitWords; i++) {
-        final w = bitsView.getUint64(i * 8, Endian.host);
-        fillData.bits[fillData.bitTopPtr + i] =
-            _bitsMsb ? _reverseBits64(w) : w;
+    if (bitWords > 0) {
+      if (bitsInPlace) {
+        if (_bitsMsb) {
+          _reverseBitWords(
+              fillData.bits, fillData.bitTopPtr, fillData.bitTopPtr + bitWords);
+        }
+      } else {
+        // NOTE: The bit words go through ByteData: storing to an external
+        // Uint64List view crashed the Dart VM (3.6, arm64) with SIGBUS.
+        final bitsView =
+            ByteData.sublistView(_bits.ptr.asTypedList(bitWords * 8));
+        for (var i = 0; i < bitWords; i++) {
+          final w = bitsView.getUint64(i * 8, Endian.host);
+          fillData.bits[fillData.bitTopPtr + i] =
+              _bitsMsb ? _reverseBits64(w) : w;
+        }
       }
+    }
+    if (cellCount > 0 && !cellsInPlace) {
       fillData.cells.setRange(
           fillData.cellTopPtr,
           fillData.cellTopPtr + cellCount,
           _cells.ptr.cast<Uint32>().asTypedList(cellCount));
     }
+  }
+
+  /// Copies the destination rows [y0]..[y1] to native memory (keeping
+  /// their alignment relative to a 64-byte aligned row 0) and returns the
+  /// address of row [y0].
+  static Pointer<Uint8> _copyDstIn(Uint8List dstData, int pixelOffset,
+      int stride, int y0, int y1, int rows) {
+    final rowBytes = stride.abs();
+    final skew = (y0 * stride) & 63;
+    final dstBase = _dst.ensure(rows * rowBytes + 128);
+    final dstNative = _at(dstBase, ((-dstBase.address) & 63) + skew);
+    for (var y = y0; y < y1; y++) {
+      final from = pixelOffset + y * stride;
+      final n = math.min(rowBytes, dstData.length - from);
+      if (n > 0) {
+        _at(dstNative, (y - y0) * rowBytes)
+            .asTypedList(n)
+            .setRange(0, n, dstData, from);
+      }
+    }
+    return dstNative;
   }
 
   static Pointer<Uint8> _at(Pointer<Uint8> p, int offset) =>
@@ -286,21 +343,28 @@ abstract final class JitPipelineCall {
       final src = p.src;
       final h = src.size.h;
       final stride = src.stride;
-      // Rows 0..h of the source (with the pixel offset of row 0).
-      final first = h > 0
-          ? math.min(src.pixelOffset, src.pixelOffset + (h - 1) * stride)
-          : 0;
-      final last = h > 0
-          ? math.max(src.pixelOffset, src.pixelOffset + (h - 1) * stride) +
-              stride.abs()
-          : 0;
-      final from = math.max(first, 0);
-      final to = math.min(last, src.pixelData.length);
-      final n = math.max(to - from, 0);
-      final native = _src.ensure(n + 1);
-      if (n > 0) native.asTypedList(n).setRange(0, n, src.pixelData, from);
-      d.setUint64(layout.pattern('src.pixel_data'),
-          native.address + (src.pixelOffset - from), Endian.host);
+      final srcAddress = NativeMemory.addressOf(src.pixelData);
+      if (srcAddress != 0) {
+        // Native source: the pipeline reads the pixels in place.
+        d.setUint64(layout.pattern('src.pixel_data'),
+            srcAddress + src.pixelOffset, Endian.host);
+      } else {
+        // Rows 0..h of the source (with the pixel offset of row 0).
+        final first = h > 0
+            ? math.min(src.pixelOffset, src.pixelOffset + (h - 1) * stride)
+            : 0;
+        final last = h > 0
+            ? math.max(src.pixelOffset, src.pixelOffset + (h - 1) * stride) +
+                stride.abs()
+            : 0;
+        final from = math.max(first, 0);
+        final to = math.min(last, src.pixelData.length);
+        final n = math.max(to - from, 0);
+        final native = _src.ensure(n + 1);
+        if (n > 0) native.asTypedList(n).setRange(0, n, src.pixelData, from);
+        d.setUint64(layout.pattern('src.pixel_data'),
+            native.address + (src.pixelOffset - from), Endian.host);
+      }
       d.setInt64(layout.pattern('src.stride'), stride, Endian.host);
       d.setInt32(layout.pattern('src.size.w'), src.size.w, Endian.host);
       d.setInt32(layout.pattern('src.size.h'), src.size.h, Endian.host);
@@ -428,11 +492,20 @@ abstract final class JitPipelineCall {
     }
   }
 
-  static int _reverseBits64(int x) {
-    var r = 0;
-    for (var i = 0; i < 64; i++) {
-      r = (r << 1) | ((x >>> i) & 1);
+  static void _reverseBitWords(Uint64List words, int from, int to) {
+    for (var i = from; i < to; i++) {
+      final w = words[i];
+      if (w != 0) words[i] = _reverseBits64(w);
     }
-    return r;
+  }
+
+  static int _reverseBits64(int x) {
+    if (x == 0) return 0;
+    x = ((x >>> 1) & 0x5555555555555555) | ((x & 0x5555555555555555) << 1);
+    x = ((x >>> 2) & 0x3333333333333333) | ((x & 0x3333333333333333) << 2);
+    x = ((x >>> 4) & 0x0F0F0F0F0F0F0F0F) | ((x & 0x0F0F0F0F0F0F0F0F) << 4);
+    x = ((x >>> 8) & 0x00FF00FF00FF00FF) | ((x & 0x00FF00FF00FF00FF) << 8);
+    x = ((x >>> 16) & 0x0000FFFF0000FFFF) | ((x & 0x0000FFFF0000FFFF) << 16);
+    return (x >>> 32) | (x << 32);
   }
 }

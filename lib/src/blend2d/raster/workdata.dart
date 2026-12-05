@@ -3,7 +3,11 @@
 // The zero buffer (`ZeroBuffer`, memory filled by rasterizers and zeroed
 // back by pipelines) is kept as two typed lists: the bit-buffer
 // ([WorkData.zeroBits]) and the cell buffer ([WorkData.zeroCells]); upstream
-// keeps both in one buffer.
+// keeps both in one buffer. Both are native memory (support/nativememory.dart)
+// so JIT pipelines clear them in place; each is followed by one zeroed row
+// and some bytes, as upstream's pipelines may clear a few vectors past the
+// last row they process (upstream's bits are followed by the cells and the
+// cells by 16 words).
 
 import 'dart:typed_data';
 
@@ -14,6 +18,7 @@ import '../core/image.dart' show BLImageData;
 import '../core/path.dart';
 import '../core/result.dart';
 import '../pipeline/pipedefs.dart' show ContextData, kBLPipePixelsPerOneBit;
+import '../support/nativememory.dart';
 import 'analyticrasterizer.dart' show AnalyticActiveEdge;
 import 'edgebuilder.dart';
 import 'edgestorage.dart';
@@ -230,8 +235,14 @@ final class WorkData {
     final int bitStrideW = (requiredWidth ~/ kBLPipePixelsPerOneBit + 63) >> 6;
     final int bitsSize = _bandHeight * bitStrideW;
     final int cellsSize = _bandHeight * requiredWidth;
-    if (zeroBits.length < bitsSize) zeroBits = Uint64List(bitsSize);
-    if (zeroCells.length < cellsSize) zeroCells = Uint32List(cellsSize);
+    if (zeroBits.length < bitsSize) {
+      zeroBits =
+          NativeMemory.allocUint64(bitsSize, slack: bitStrideW * 8 + 256);
+    }
+    if (zeroCells.length < cellsSize) {
+      zeroCells =
+          NativeMemory.allocUint32(cellsSize, slack: requiredWidth * 4 + 1024);
+    }
   }
 
   // Active Edges

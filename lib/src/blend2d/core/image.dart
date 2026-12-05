@@ -4,14 +4,23 @@
 // (upstream's `void* pixel_data`); strides are in bytes and may be negative
 // for external data (then the index points to the top scanline, as
 // upstream's pointer does). Images created by Blend2D own a `Uint8List` of
-// `h * stride` bytes (upstream allocates it after the impl).
+// `h * stride` bytes (upstream allocates it after the impl) that is a view
+// of native memory (support/nativememory.dart: 64-byte aligned, zeroed,
+// released by a finalizer when the list becomes unreachable), so native
+// code - JIT pipelines, worker threads - can use the pixels through a
+// pointer ([BLImageData.pixelAddress]). External data is either a Dart
+// `Uint8List` ([BLImage.createFromData]; native code works on a copy) or
+// native memory ([BLImage.createFromNativeData], the port's equivalent of
+// upstream's `void* pixel_data`).
 //
 // `bl_image_read_from_file()`, `bl_image_read_from_data()`,
 // `bl_image_write_to_file()` and `bl_image_write_to_data()` use the image
 // codecs (imagecodec.dart) and `BLFileSystem` (filesystem.dart).
 
+import 'dart:ffi';
 import 'dart:typed_data';
 
+import '../support/nativememory.dart';
 import 'api.dart';
 import 'array.dart';
 import 'filesystem.dart';
@@ -60,6 +69,16 @@ final class BLImageData {
 
   int format = 0;
   int flags = 0;
+
+  /// The native address of the first scanline (upstream's `pixel_data`
+  /// pointer), or 0 when [pixelData] is not native memory (the port's
+  /// addition, see support/nativememory.dart).
+  int get pixelAddress {
+    final Uint8List? data = pixelData;
+    if (data == null) return 0;
+    final int address = NativeMemory.addressOf(data);
+    return address != 0 ? address + pixelOffset : 0;
+  }
 
   void reset() {
     pixelData = null;
@@ -117,6 +136,13 @@ class BLImagePrivateImpl extends BLObjectImpl {
 
   /// `writer_count` (rendering contexts attached to the image).
   int writerCount = 0;
+
+  /// The native address of the first scanline, or 0 when the pixel data is
+  /// not native memory (the port's addition).
+  int get pixelAddress {
+    final int address = NativeMemory.addressOf(pixelData);
+    return address != 0 ? address + pixelOffset : 0;
+  }
 
   /// `bl::ImageInternal::free_impl()`.
   @override
@@ -193,6 +219,19 @@ final class BLImage extends BLObjectCore {
           Object? userData]) =>
       blImageCreateFromData(this, w, h, format, pixelData, pixelOffset, stride,
           accessFlags, destroyFunc, userData);
+
+  /// `create_from_data()` with native pixel data (the port's equivalent of
+  /// upstream's `void* pixel_data`): [pixelAddress] points to the first
+  /// (top) scanline and [stride] may be negative. The memory is not owned
+  /// by the image; [destroyFunc] is called (with the `Uint8List` view of
+  /// the data) when the image impl is destroyed.
+  BLResult createFromNativeData(
+          int w, int h, int format, Pointer<Void> pixelAddress, int stride,
+          [int accessFlags = BLDataAccessFlags.kRW,
+          BLDestroyExternalDataFunc? destroyFunc,
+          Object? userData]) =>
+      blImageCreateFromNativeData(this, w, h, format, pixelAddress.address,
+          stride, accessFlags, destroyFunc, userData);
 
   int get width => _impl.size.w;
   int get height => _impl.size.h;
@@ -389,13 +428,23 @@ BLResult _allocImpl(BLObjectCore self, int w, int h, int format, int stride) {
     implSize += _kLargeDataAlignment - blObjectImplAlignment;
   }
 
+  // Pixel data in native memory, aligned to `kLargeDataAlignment` (upstream
+  // aligns small data to `BL_OBJECT_IMPL_ALIGNMENT` only) and zeroed.
+  final Uint8List pixelData;
+  try {
+    pixelData = NativeMemory.allocBytes(pixelDataSize);
+  } on ArgumentError {
+    // package:ffi reports a failed allocation as an ArgumentError.
+    return blMakeError(BLResultCode.kErrorOutOfMemory);
+  }
+
   final BLImagePrivateImpl impl = BLImagePrivateImpl();
   final BLObjectInfo info =
       BLObjectInfo.fromTypeWithMarker(BLObjectType.kImage);
   final BLResult r = blObjectAllocImpl(self, info.bits, impl, implSize);
   if (r != BLResultCode.kSuccess) return r;
 
-  _initImplData(impl, w, h, format, Uint8List(pixelDataSize), 0, stride);
+  _initImplData(impl, w, h, format, pixelData, 0, stride);
   impl.writerCount = 0;
   return BLResultCode.kSuccess;
 }
@@ -626,6 +675,35 @@ BLResult blImageCreateFromData(
 
     return ImageInternal.replaceInstance(self, newO);
   }
+}
+
+/// `bl_image_create_from_data()` with native pixel data (the port's
+/// addition): [pixelAddress] is the address of the first (top) scanline.
+/// The data is exposed as a non-owning `Uint8List` view
+/// ([NativeMemory.view]) that covers all scanlines.
+BLResult blImageCreateFromNativeData(
+    BLObjectCore self,
+    int w,
+    int h,
+    int format,
+    int pixelAddress,
+    int stride,
+    int accessFlags,
+    BLDestroyExternalDataFunc? destroyFunc,
+    Object? userData) {
+  assert(self.d.isImage);
+
+  final BLResult result = _checkCreateFromDataParams(w, h, format, stride);
+  if (result != BLResultCode.kSuccess) return blMakeError(result);
+  if (pixelAddress == 0) return blMakeError(BLResultCode.kErrorInvalidValue);
+
+  final int bytesPerLine = _strideForWidth(w, blFormatInfo[format].depth);
+  final int first =
+      stride >= 0 ? pixelAddress : pixelAddress + (h - 1) * stride;
+  final Uint8List view =
+      NativeMemory.view(first, (h - 1) * stride.abs() + bytesPerLine);
+  return blImageCreateFromData(self, w, h, format, view, pixelAddress - first,
+      stride, accessFlags, destroyFunc, userData);
 }
 
 // bl::Image - API - Accessors
