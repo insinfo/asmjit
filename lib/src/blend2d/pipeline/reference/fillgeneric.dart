@@ -176,6 +176,9 @@ const int _kNumBits = 64;
 
 /// Masks of the `VLoop` composited per `compositeVSpanWithGA()` call.
 const int _kVMaskBatch = 256;
+
+/// VLoops of at most this many pixels are composited pixel by pixel.
+const int _kVMaskPerPixel = 4;
 final Uint8List _vMask = Uint8List(_kVMaskBatch);
 
 /// `FillAnalytic_Base<CompOp>::fill_func()`.
@@ -364,7 +367,19 @@ void fillAnalytic(CompOpBase compOp, ContextData ctxData, FillData fillData,
         // right after computing its mask; the port collects up to
         // `_kVMaskBatch` masks and composites them with
         // `compositeVSpanWithGA()`, which applies the same per-pixel
-        // operation (the compositor doesn't read the cells).
+        // operation (the compositor doesn't read the cells). Short loops
+        // composite pixel by pixel like upstream (less overhead).
+        if (i <= _kVMaskPerPixel) {
+          while (i != 0) {
+            i--;
+            cellPtr++;
+            dstPtr = compOp.compositePixelMasked(dstPtr, msk);
+
+            cov = (cov + cells[cellPtr]).toSigned(32);
+            cells[cellPtr] = 0;
+            msk = _calcMask(cov, fillRuleMask, globalAlpha);
+          }
+        }
         while (i != 0) {
           final int n = i < _kVMaskBatch ? i : _kVMaskBatch;
           final Uint8List vMask = _vMask;
