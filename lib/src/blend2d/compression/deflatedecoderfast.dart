@@ -104,15 +104,30 @@ const int kMinimumFastSrcBuffer =
 /// masked to 15 bits, like the litlen subtable index of the same loop, which
 /// makes the lookup return the invalid entry itself (reported as invalid
 /// data, as by the tail loops).
+///
+/// Unaligned stores of 8-byte words ([_store64]) are made through an aligned
+/// [Uint64List] view of [dst] (`ByteData` setters are dispatched calls in AOT
+/// code, while the getters are inlined); they also write the rest of the
+/// next aligned word, which stays inside the scratch area that the safe
+/// iteration count reserves (at most 23 bytes past the end of a match, the
+/// scratch is 32). A [dst] not aligned to 8 bytes in its buffer (not made by
+/// `ByteArray`) is left to the tail loops of the caller.
 int decodeFast(Decoder ctx, Uint8List dst, int dstPtr, int dstEnd, ByteData src,
     int srcPtr, int srcEnd) {
   var bitWord = ctx.bitWord;
   var bitLength = ctx.bitLength;
 
+  if ((dst.offsetInBytes & 7) != 0) {
+    ctx.fastDstPtr = dstPtr;
+    ctx.fastSrcPtr = srcPtr;
+    return DecoderFastStatus.kOk;
+  }
+
   final tables = ctx.tables;
   final litlenTable = tables.litlenDecodeTable;
   final offsetTable = tables.offsetDecodeTable;
   final dstView = ByteData.sublistView(dst);
+  final dstWords = dst.buffer.asUint64List(dst.offsetInBytes, dst.length >> 3);
 
   final litlenTableMask = mask32(ctx.litlenFastTableBits);
   final offsetTableMask = mask32(ctx.offsetTableInfo.tableBits);
@@ -176,13 +191,13 @@ int decodeFast(Decoder ctx, Uint8List dst, int dstPtr, int dstEnd, ByteData src,
           litCount += (entry & 0xFF) >> 6;
           entry = litlenTable[entryIndex];
 
-          dstView.setUint32(dstPtr, payload, Endian.little);
+          _store64(dstWords, dstPtr, payload);
           dstPtr += litCount;
 
           safeIters--;
           continue;
         } else {
-          dstView.setUint16(dstPtr, payload & 0xFFFF, Endian.little);
+          _store64(dstWords, dstPtr, payload & 0xFFFF);
           dstPtr += litCount;
           payload = rawPayload(entry);
         }
@@ -257,23 +272,23 @@ int decodeFast(Decoder ctx, Uint8List dst, int dstPtr, int dstEnd, ByteData src,
 
       // `ScalarCopyContext` (8-byte registers).
       if (offset >= kCopyRegSize) {
-        dstView.setInt64(copyPtr, r0, Endian.little);
+        _store64(dstWords, copyPtr, r0);
 
         r0 = dstView.getInt64(matchPtr + kCopyRegSize, Endian.little);
         entry = litlenTable[bitWord & litlenTableMask];
         matchPtr += kCopyRegSize * 2;
 
-        dstView.setInt64(copyPtr + kCopyRegSize, r0, Endian.little);
+        _store64(dstWords, copyPtr + kCopyRegSize, r0);
         copyPtr += kCopyRegSize * 2;
 
         while (copyPtr < dstPtr) {
           r0 = dstView.getInt64(matchPtr, Endian.little);
-          dstView.setInt64(copyPtr, r0, Endian.little);
+          _store64(dstWords, copyPtr, r0);
 
           r0 = dstView.getInt64(matchPtr + kCopyRegSize, Endian.little);
           matchPtr += kCopyRegSize * 2;
 
-          dstView.setInt64(copyPtr + kCopyRegSize, r0, Endian.little);
+          _store64(dstWords, copyPtr + kCopyRegSize, r0);
           copyPtr += kCopyRegSize * 2;
         }
       } else {
@@ -286,13 +301,13 @@ int decodeFast(Decoder ctx, Uint8List dst, int dstPtr, int dstEnd, ByteData src,
         final rotateRight = kScalarRotatePredicateR[offset];
         entry = litlenTable[bitWord & litlenTableMask];
 
-        dstView.setInt64(copyPtr, r0, Endian.little);
+        _store64(dstWords, copyPtr, r0);
         copyPtr += kCopyRegSize;
 
         while (copyPtr < dstPtr) {
           // `rotate()`.
           r0 = (r0 >>> rotateRight) | (r0 << rotateLeft);
-          dstView.setInt64(copyPtr, r0, Endian.little);
+          _store64(dstWords, copyPtr, r0);
           copyPtr += kCopyRegSize;
         }
       }
@@ -305,4 +320,16 @@ int decodeFast(Decoder ctx, Uint8List dst, int dstPtr, int dstEnd, ByteData src,
   ctx.fastDstPtr = dstPtr;
   ctx.fastSrcPtr = srcPtr;
   return status;
+}
+
+/// Stores the 8 bytes of [v] at the byte index [a] of the buffer viewed by
+/// [words] and zeroes the bytes after them up to the end of the next aligned
+/// word (see [decodeFast]).
+@pragma('vm:prefer-inline')
+void _store64(Uint64List words, int a, int v) {
+  final int i = a >> 3;
+  final int sh = (a & 7) << 3;
+  words[i] = (words[i] & ((1 << sh) - 1)) | (v << sh);
+  // `v >>> (64 - sh)`, 0 when `sh == 0`.
+  words[i + 1] = (v >>> 1) >>> (63 - sh);
 }
