@@ -47,7 +47,16 @@ final class _NativeBuffer {
 /// Calls of native pipelines with the Dart pipeline data.
 abstract final class JitPipelineCall {
   /// Whether native pipelines can be called on this host (64-bit only).
-  static bool get isSupported => sizeOf<IntPtr>() == 8;
+  ///
+  /// Upstream generates pipelines only for x86 and AArch64
+  /// (`BL_JIT_ARCH_X86`/`BL_JIT_ARCH_A64`); the port additionally needs a
+  /// 64-bit host (the native data layout is the 64-bit one). Other hosts
+  /// (riscv64, arm32, ia32) use the static (reference) runtime.
+  static bool get isSupported {
+    if (sizeOf<IntPtr>() != 8) return false;
+    final arch = Environment.host().arch;
+    return arch == Arch.x64 || arch == Arch.aarch64;
+  }
 
   static final Expando<_DartFillFunc> _funcs = Expando('fill_func');
 
