@@ -7,8 +7,8 @@
 //     (`bl_futex_worker_thread_entry_point()` or, without futex,
 //     `bl_portable_worker_thread_entry_point()`) on a thread object in
 //     native memory, so any isolate - and native code - can enqueue work;
-//   - native OS threads running native (JIT) code (mode B): only the
-//     interface ([BLNativeThreadBackend]), to be implemented.
+//   - native OS threads running native (JIT) code (mode B):
+//     [BLNativeThreadBackend] in nativethread.dart.
 //
 // The thread object keeps upstream's fields in native memory
 // (`BLInternalWorkerThread`, [BLThreadLayout]): the status flags (the futex
@@ -49,6 +49,8 @@ import 'atomic.dart';
 import 'conditionvariable.dart';
 import 'futex.dart';
 import 'mutex.dart';
+
+export 'nativethread.dart' show BLNativeThread, BLNativeThreadBackend;
 
 /// `BLThreadFunc` for Dart work: [data] is an address (upstream's `void*`)
 /// or any integer the caller agrees on.
@@ -138,26 +140,6 @@ abstract interface class BLThreadBackend {
       BLThreadAttributes attributes,
       BLThreadExitFunc exitFunc,
       Object? exitData);
-}
-
-/// Native threads running native (JIT) code (mode B of
-/// doc/design_multithread.md) - not implemented yet.
-final class BLNativeThreadBackend implements BLThreadBackend {
-  const BLNativeThreadBackend();
-
-  @override
-  bool get isAvailable => false;
-
-  @override
-  BLResult createThread(
-      List<BLThread?> threadOut,
-      int index,
-      BLThreadAttributes attributes,
-      BLThreadExitFunc exitFunc,
-      Object? exitData) {
-    threadOut[index] = null;
-    return blMakeError(BLResultCode.kErrorNotImplemented);
-  }
 }
 
 // bl::Thread - Native layout
