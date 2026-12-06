@@ -192,8 +192,36 @@ void main() {
     },
         skip: jitA64
             ? null
-            : 'upstream JIT data recorded on AArch64 (other hosts: chaos test)');
+            : 'upstream JIT data recorded on AArch64 (other hosts: the next '
+                'test)');
   }
+
+  // Hosts with JIT pipelines other than AArch64 (no upstream data): the
+  // pixels of the JIT pipelines with 4 threads must equal the synchronous
+  // ones, except where upstream's MT differs from its synchronous context
+  // and A8 destinations (upstream's JIT pipelines of analytic SrcCopy fills
+  // of A8 depend on the alignment of the band, see _kJitAlignmentDependent).
+  test('JIT pipelines, thread_count = 4 equals synchronous (pixels)', () {
+    final List<String> failures = <String>[];
+    for (final _Scene s in scenes) {
+      if (_kUpstreamUndefinedBehavior.contains(s.key) ||
+          _kMtDiffersFromSync.contains(s.key) ||
+          s.key.endsWith(' 3')) {
+        continue;
+      }
+      final String st = render(s, 0, 0);
+      final String mt = render(s, 4, 0);
+      if (st.split(' ').first != mt.split(' ').first) {
+        failures.add('${s.key}: sync $st, 4 threads $mt');
+      }
+    }
+    expect(failures, isEmpty,
+        reason: '${failures.length} scenes differ:\n'
+            '${failures.take(6).join('\n')}');
+  },
+      skip: PipeDynamicRuntime.isAvailable && !jitA64
+          ? null
+          : 'covered by the upstream data on AArch64 / no JIT');
 
   // Chaos test (doc/design_multithread.md, "Teste de caos"): workers spin a
   // random time before each job, band and barrier; the result must not
