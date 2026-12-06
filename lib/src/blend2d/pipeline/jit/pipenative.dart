@@ -377,7 +377,8 @@ abstract final class JitPipelineCall {
   /// Data the pipeline reads through pointers and that isn't native memory
   /// (gradient LUTs, pattern pixels of Dart buffers) is copied to native
   /// memory obtained from [alloc] (`size` bytes; `lut` tells which one), which
-  /// must stay valid while the fetch data is used.
+  /// must stay valid while the fetch data is used. [alloc] may return the
+  /// negated address of a LUT copy it already holds (nothing is copied).
   static void writeFetchData(int fetchType, FetchData f, PipeLayout layout,
       ByteData d, int Function(int size, bool lut) alloc) {
     if (fetchType == FetchType.kSolid) {
@@ -481,9 +482,12 @@ abstract final class JitPipelineCall {
         fetchType <= FetchType.kGradientAnyLast) {
       final g = f.gradient;
       final lutBytes = g.lut.data.lengthInBytes;
-      final lut = Pointer<Uint8>.fromAddress(alloc(lutBytes + 4, true));
-      lut.asTypedList(lutBytes).setAll(
-          0, g.lut.data.buffer.asUint8List(g.lut.data.offsetInBytes, lutBytes));
+      final lutAddress = alloc(lutBytes + 4, true);
+      final lut = Pointer<Uint8>.fromAddress(lutAddress.abs());
+      if (lutAddress > 0) {
+        lut.asTypedList(lutBytes).setAll(0,
+            g.lut.data.buffer.asUint8List(g.lut.data.offsetInBytes, lutBytes));
+      }
       d.setUint64(layout.gradient('lut.data'), lut.address, Endian.host);
       d.setUint32(layout.gradient('lut.size'), g.lut.size, Endian.host);
 

@@ -322,28 +322,26 @@ final class NativeBandBatch {
   int _lastFetchData = 0;
   TypedData? _lutSource;
 
+  /// Whether the [size] bytes (a multiple of 8) of [a] equal the native
+  /// bytes at [address].
   static bool _sameBytes(Uint8List a, int address, int size) {
-    final Uint8List b = Pointer<Uint8>.fromAddress(address).asTypedList(size);
-    for (int i = 0; i < size; i++) {
-      if (a[i] != b[i]) return false;
+    final Uint64List x = a.buffer.asUint64List(a.offsetInBytes, size >> 3);
+    final Uint64List y =
+        Pointer<Uint64>.fromAddress(address).asTypedList(size >> 3);
+    for (int i = 0; i < x.length; i++) {
+      if (x[i] != y[i]) return false;
     }
     return true;
   }
 
   int _alloc(int size, bool lut) {
+    // A gradient LUT is filled once when it is created (BLGradientLUT) and
+    // never changes: one copy per LUT and batch.
     final TypedData? src = _lutSource;
     if (lut && src != null) {
       final int? cached = _luts[src];
-      if (cached != null &&
-          _sameBytes(
-              src.buffer.asUint8List(src.offsetInBytes, src.lengthInBytes),
-              cached,
-              src.lengthInBytes)) {
-        return cached;
-      }
-      final int a = arena.alloc(size, 64);
-      _luts[src] = a;
-      return a;
+      if (cached != null) return -cached;
+      return _luts[src] = arena.alloc(size, 64);
     }
     return arena.alloc(size, 64);
   }
