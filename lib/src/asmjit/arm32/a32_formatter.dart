@@ -15,12 +15,15 @@ library;
 
 import 'dart:typed_data';
 
+import '../core/compiler.dart' show BaseCompiler;
 import '../core/formatter.dart';
+import '../core/globals.dart';
 import '../core/labels.dart';
 import '../core/operand.dart';
 import '../core/reg_type.dart';
 import 'a32.dart';
 import 'a32_emit.dart';
+import 'a32_inst_api.dart' show a32WithPhysRegs;
 import 'a32_inst_db.g.dart';
 import 'a32_instdb.dart';
 
@@ -116,7 +119,7 @@ abstract final class A32Formatter {
     }
     A32Form? form;
     try {
-      form = a32Match(instId, ops).form;
+      form = a32Match(instId, a32WithPhysRegs(ops)).form;
     } on A32EmitError {
       form = null;
     }
@@ -337,12 +340,12 @@ abstract final class A32Formatter {
           sb.write('fpscr, $op');
         } else if (kind == A32OpKind.kGp &&
             (spec!.flags & A32OpFlags.kSingleList) != 0) {
-          sb.write('{$op}');
+          sb.write('{${_regText(emitter, op)}}');
         } else {
-          sb.write(op);
+          sb.write(_regText(emitter, op));
         }
       case A32Vec():
-        sb.write(op);
+        sb.write(_regText(emitter, op));
       case A32RegList():
         sb.write(op);
       case A32VecList():
@@ -433,6 +436,20 @@ abstract final class A32Formatter {
     return '${mantissa}e$sign${exp.padLeft(2, '0')}';
   }
 
+  /// The name of the register [reg]: the name of a virtual register of a
+  /// compiler (`format_virt_reg_name()`, as the other formatters).
+  static String _regText(Object? emitter, BaseReg reg) {
+    if (reg.id >= Globals.kMinVirtId && emitter is BaseCompiler) {
+      final virtReg = emitter.virtRegById(reg.id);
+      if (virtReg != null) {
+        final sb = StringBuffer();
+        Formatter.formatVirtRegName(sb, virtReg);
+        return sb.toString();
+      }
+    }
+    return reg.toString();
+  }
+
   /// Load/store multiple instructions (a base register without brackets).
   static bool _isMultiple(String name) =>
       name.startsWith('ldm') ||
@@ -451,7 +468,7 @@ abstract final class A32Formatter {
       }
       return;
     }
-    final base = mem.base!;
+    final base = _regText(emitter, mem.base!);
     // `ldm r0!, {...}`, `vldmia r0!, {...}`, `rfeda r0!`: a base register
     // with an optional writeback, without brackets.
     if (spec != null &&
@@ -467,7 +484,7 @@ abstract final class A32Formatter {
     String indexText() {
       final sb2 = StringBuffer();
       if (mem.indexSubtract) sb2.write('-');
-      sb2.write(mem.index);
+      sb2.write(_regText(emitter, mem.index!));
       if (mem.shift == A32Shift.rrx) {
         sb2.write(', rrx');
       } else if (mem.shiftAmount != 0) {

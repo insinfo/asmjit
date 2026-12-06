@@ -253,7 +253,7 @@ abstract final class InstAPI {
       return rvValidate(instId, operands, validationFlags: validationFlags);
     }
     if (arch == Arch.arm) {
-      return a32Validate(instId, operands);
+      return a32Validate(instId, operands, validationFlags: validationFlags);
     }
     return AsmJitError.invalidArch;
   }
@@ -274,6 +274,9 @@ abstract final class InstAPI {
     }
     if (arch == Arch.riscv64) {
       return rvQueryRWInfo(instId, operands, out);
+    }
+    if (arch == Arch.arm) {
+      return a32QueryRWInfo(instId, operands, out);
     }
     return AsmJitError.invalidArch;
   }
