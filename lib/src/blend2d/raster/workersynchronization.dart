@@ -16,6 +16,7 @@
 //   - The TSAN barrier of the header is not needed (no TSAN for Dart).
 
 import 'dart:ffi';
+import 'dart:io' show sleep;
 
 import '../core/runtime.dart';
 import '../threading/atomic.dart';
@@ -180,6 +181,51 @@ final class WorkerSynchronization {
         if (_waitingForCompletion.value != 0) _doneCondition.signal();
       } finally {
         _mutex.unlock();
+      }
+    }
+  }
+
+  /// What a worker that couldn't be started (`BLThread.run()` failed, which
+  /// is a bug) would have contributed to the barriers: leaves the job phase
+  /// without waiting ([leaveJobsUnstarted]) and calls [threadDone] (the
+  /// port's addition: a barrier never misses a worker).
+  void leaveUnstarted(bool hasJobs) {
+    leaveJobsUnstarted(hasJobs);
+    threadDone();
+  }
+
+  /// Leaves the job phase (when [hasJobs]) without processing jobs and
+  /// without waiting for the other workers (a worker that failed before it
+  /// reached the job phase; the others take its jobs).
+  void leaveJobsUnstarted(bool hasJobs) {
+    if (!hasJobs) return;
+    if (_useFutex) {
+      if (blAtomicFetchSubStrong32(_jobsRunningCount) == 1) {
+        blAtomicFetchAddStrong32(_futexJobsFinished);
+        Futex.wakeAll(_futexJobsFinished);
+      }
+    } else {
+      _mutex.lock();
+      final int n = _jobsRunningCount.value - 1;
+      _jobsRunningCount.value = n;
+      _mutex.unlock();
+      if (n == 0) _jobsCondition.broadcast();
+    }
+  }
+
+  /// Waits until `threads_running_count` is zero, at most [timeoutMs]
+  /// milliseconds, and returns whether it is (the port's addition: the
+  /// context only releases the memory of workers that are idle, see
+  /// `WorkerManager.reset()`). Doesn't consume `futex_bands_finished`.
+  bool waitIdle(int timeoutMs) {
+    final Stopwatch sw = Stopwatch()..start();
+    for (;;) {
+      final int running = blAtomicFetchStrong32(_threadsRunningCount);
+      if (running == 0) return true;
+      if (sw.elapsedMilliseconds >= timeoutMs) return false;
+      // Nobody wakes this address: the wait is a 1 ms sleep.
+      if (Futex.wait(_threadsRunningCount, running, 1000) < 0) {
+        sleep(const Duration(milliseconds: 1));
       }
     }
   }

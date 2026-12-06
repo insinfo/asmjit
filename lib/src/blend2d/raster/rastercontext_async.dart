@@ -18,9 +18,12 @@ part of 'rastercontext.dart';
 // bl::RasterEngine - ContextImpl - Internals - Async - Render Batch
 // =================================================================
 
-/// `release_batch_fetch_data()`.
-void _releaseBatchFetchData(BLRasterContextImpl ctxImpl, int queue) {
-  final WorkerManager mgr = ctxImpl.workerMgr!;
+/// `release_batch_fetch_data()` - [storage] holds the batch's handle
+/// tables.
+void _releaseBatchFetchData(
+    BLRasterContextImpl ctxImpl, int queue, BatchStorage storage) {
+  final List<RenderFetchData> fetchDataHandles = storage.fetchDataHandles;
+  final List<BLImagePrivateImpl> maskHandles = storage.maskHandles;
   while (queue != 0) {
     final int commandData = queue + RenderCommandQueueLayout.kData;
     for (int i = 0; i < kRenderQueueCapacity ~/ 64; i++) {
@@ -38,8 +41,7 @@ void _releaseBatchFetchData(BLRasterContextImpl ctxImpl, int queue) {
         if ((flags & RenderCommandFlags.kRetainsStyleFetchData) != 0) {
           final int rec = NativeMem.u64(command + RenderCommandLayout.kSource) -
               RenderFetchDataLayout.kPipelineData;
-          mgr.fetchDataHandles[
-                  NativeMem.u32(rec + RenderFetchDataLayout.kHandle)]
+          fetchDataHandles[NativeMem.u32(rec + RenderFetchDataLayout.kHandle)]
               .release(ctxImpl);
         }
 
@@ -47,57 +49,98 @@ void _releaseBatchFetchData(BLRasterContextImpl ctxImpl, int queue) {
           final int info =
               NativeMem.u64(command + RenderCommandLayout.kBoxMaskAMaskImage);
           ImageInternal.releaseImplMaybe(
-              mgr.maskHandles[NativeMem.u32(info + MaskInfoLayout.kHandle)]);
+              maskHandles[NativeMem.u32(info + MaskInfoLayout.kHandle)]);
         }
       }
     }
     queue = NativeMem.u64(queue + RenderCommandQueueLayout.kNext);
   }
+  fetchDataHandles.clear();
+  maskHandles.clear();
 }
 
-/// `flush_render_batch()`.
-BLResult _flushRenderBatch(BLRasterContextImpl ctxImpl) {
+/// Writes the batch and the destination to the slots of worker isolates
+/// 0..[count - 1] (`init_batch()` + `init_context_data()`).
+void _initWorkerSlots(BLRasterContextImpl ctxImpl, int batch, int count) {
   final WorkerManager mgr = ctxImpl.workerMgr!;
+  final BLImageData dst = ctxImpl.dstData;
+  final Uint8List data = dst.pixelData!;
+  final BLPointI origin = ctxImpl.syncWorkData.ctxData.pixelOrigin;
+  final int dstBase = NativeMemory.addressOf(data);
+  for (int i = 0; i < count; i++) {
+    mgr.initSlotBatch(i, batch);
+    mgr.initSlotContextData(
+        i,
+        dstBase,
+        data.length,
+        dst.pixelOffset,
+        dst.stride,
+        dst.size.w,
+        dst.size.h,
+        dst.format,
+        dst.flags,
+        origin.x,
+        origin.y);
+  }
+}
+
+/// Starts worker isolates 0..[count - 1] with [entry]; a thread that
+/// can't take the work (busy: a bug) leaves the barriers at once, so that
+/// they never miss a worker (its jobs are taken by the others).
+void _runWorkerIsolates(
+    BLRasterContextImpl ctxImpl, int count, BLThreadFunc entry, bool hasJobs) {
+  final WorkerManager mgr = ctxImpl.workerMgr!;
+  for (int i = 0; i < count; i++) {
+    if (mgr.workerThreads[i]!.run(entry, mgr.slot(i)) !=
+        BLResultCode.kSuccess) {
+      ctxImpl.syncWorkData
+          .accumulateErrorFlag(BLContextErrorFlags.kUnknownError);
+      mgr.synchronization.leaveUnstarted(hasJobs);
+    }
+  }
+}
+
+/// `flush_render_batch()`. [sync]: also wait for a batch that renders in
+/// the background (pipelined batches, mode B variant B3) - `flush()` with
+/// `BL_CONTEXT_FLUSH_SYNC`; a flush because a batch is full doesn't wait.
+///
+/// The port's addition (doc/design_multithread.md §15): an exception on the
+/// user thread while workers run (a bug, a watchdog, the debug hook
+/// [BLRasterMtDebug.throwInFlush]) never leaves a barrier without the user
+/// thread's contribution; the workers are waited for and the manager is
+/// marked broken (later flushes render nothing, `end()` releases it).
+BLResult _flushRenderBatch(BLRasterContextImpl ctxImpl, {bool sync = true}) {
+  final WorkerManager mgr = ctxImpl.workerMgr!;
+  if (mgr.broken) return blMakeError(BLResultCode.kErrorInvalidState);
   if (mgr.hasPendingCommands) {
     mgr.finalizeBatch();
-    if (mgr.nativeBands != null) return _flushRenderBatchNative(ctxImpl);
+    if (mgr.nativeBands != null) {
+      try {
+        return _flushRenderBatchNative(ctxImpl, sync);
+      } catch (_) {
+        mgr.broken = true;
+        rethrow;
+      }
+    }
 
     final WorkerSynchronization synchronization = mgr.synchronization;
     final int batch = mgr.currentBatch;
     final int threadCount = mgr.threadCount;
+    final bool hasJobs = NativeMem.u32(batch + RenderBatchLayout.kJobCount) > 0;
 
-    if (threadCount != 0) {
-      final BLImageData dst = ctxImpl.dstData;
-      final Uint8List data = dst.pixelData!;
-      final BLPointI origin = ctxImpl.syncWorkData.ctxData.pixelOrigin;
-      final int dstBase = NativeMemory.addressOf(data);
-      for (int i = 0; i < threadCount; i++) {
-        mgr.initSlotBatch(i, batch);
-        mgr.initSlotContextData(
-            i,
-            dstBase,
-            data.length,
-            dst.pixelOffset,
-            dst.stride,
-            dst.size.w,
-            dst.size.h,
-            dst.format,
-            dst.flags,
-            origin.x,
-            origin.y);
-      }
-    }
+    if (threadCount != 0) _initWorkerSlots(ctxImpl, batch, threadCount);
 
     // Just to make sure that all the changes are visible to the threads.
-    synchronization.beforeStart(
-        threadCount, NativeMem.u32(batch + RenderBatchLayout.kJobCount) > 0);
+    synchronization.beforeStart(threadCount, hasJobs);
 
-    for (int i = 0; i < threadCount; i++) {
-      mgr.workerThreads[i]!.run(rasterWorkerThreadEntry, mgr.slot(i));
-    }
+    bool joined = false;
+    bool failed = true;
+    try {
+      _runWorkerIsolates(
+          ctxImpl, threadCount, rasterWorkerThreadEntry, hasJobs);
+      _debugThrowInFlush();
 
-    // User thread acts as a worker too.
-    {
+      // User thread acts as a worker too.
       synchronization.threadStarted();
 
       final WorkData workData = ctxImpl.syncWorkData;
@@ -105,20 +148,29 @@ BLResult _flushRenderBatch(BLRasterContextImpl ctxImpl) {
 
       final WorkerContext worker0 = ctxImpl._worker0!;
       worker0.chaos = BLRasterMtDebug.chaosSeed;
+      joined = true;
       processWorkData(worker0, batch);
       workData.edgeBuilder.setClipBox(clipBoxD);
+      failed = false;
+    } finally {
+      if (failed) {
+        mgr.broken = true;
+        if (!joined) synchronization.leaveJobsUnstarted(hasJobs);
+      }
+      // The workers are waited for even if the user thread failed (they use
+      // the batch until they are done).
+      if (threadCount != 0) synchronization.waitForThreadsToFinish();
     }
 
     if (threadCount != 0) {
-      synchronization.waitForThreadsToFinish();
       ctxImpl.syncWorkData.accumulateErrorFlag(BLAtomic.load32Acquire(
           batch + RenderBatchLayout.kAccumulatedErrorFlags));
     }
 
     _releaseBatchFetchData(
-        ctxImpl, NativeMem.u64(batch + RenderBatchLayout.kCommandListFirst));
-    mgr.fetchDataHandles.clear();
-    mgr.maskHandles.clear();
+        ctxImpl,
+        NativeMem.u64(batch + RenderBatchLayout.kCommandListFirst),
+        mgr.storage);
 
     mgr.allocator.clear();
     mgr.initFirstBatch();
@@ -129,52 +181,221 @@ BLResult _flushRenderBatch(BLRasterContextImpl ctxImpl) {
     ctxImpl.sharedStrokeState = 0;
   }
 
+  if (sync) {
+    try {
+      _retireInFlightBatch(ctxImpl);
+    } catch (_) {
+      mgr.broken = true;
+      rethrow;
+    }
+  }
   return BLResultCode.kSuccess;
 }
 
-/// `flush_render_batch()` of mode B (doc/design_multithread.md, variant
-/// B1): the user thread processes all jobs (the job phase with one worker),
-/// then the generated band phase runs on the user thread and on the native
-/// threads (raster/native/nativebands.dart). The batch must be finalized.
-BLResult _flushRenderBatchNative(BLRasterContextImpl ctxImpl) {
-  final WorkerManager mgr = ctxImpl.workerMgr!;
-  final int batch = mgr.currentBatch;
-  final WorkData workData = ctxImpl.syncWorkData;
+/// Throws when [BLRasterMtDebug.throwInFlush] is set (once).
+void _debugThrowInFlush() {
+  if (!BLRasterMtDebug.throwInFlush) return;
+  BLRasterMtDebug.throwInFlush = false;
+  throw StateError('BLRasterMtDebug.throwInFlush');
+}
 
-  // Phase 1 - jobs, by the user thread.
-  mgr.synchronization
-      .beforeStart(0, NativeMem.u32(batch + RenderBatchLayout.kJobCount) > 0);
+/// The job phase of mode B (doc/design_multithread.md, §7.4): variant B1
+/// processes every job on the user thread; variant B2 (hybrid) runs it on
+/// the user thread and on worker isolates with upstream's barrier
+/// (`before_start()`, the job index taken with `fetch_add`,
+/// `wait_for_jobs_to_finish()`), the isolates not taking part in the band
+/// phase. Isolates are only woken when there is more than one job (they
+/// would find no work otherwise; doesn't change what is rendered, D3).
+void _processJobsNative(BLRasterContextImpl ctxImpl, int batch) {
+  final WorkerManager mgr = ctxImpl.workerMgr!;
+  final WorkData workData = ctxImpl.syncWorkData;
+  final WorkerSynchronization synchronization = mgr.synchronization;
+  final int jobCount = NativeMem.u32(batch + RenderBatchLayout.kJobCount);
+  final int k = jobCount > 1 ? _minI(mgr.jobThreadCount, jobCount - 1) : 0;
+
   final BLBox clipBoxD = workData.edgeBuilder.clipBoxD.copy();
   final WorkerContext worker0 = ctxImpl._worker0!;
   worker0.chaos = BLRasterMtDebug.chaosSeed;
-  processJobsOnly(worker0, batch);
+
+  if (k == 0) {
+    synchronization.beforeStart(0, jobCount > 0);
+    processJobsOnly(worker0, batch);
+  } else {
+    _initWorkerSlots(ctxImpl, batch, k);
+    synchronization.beforeStart(k, true);
+    bool joined = false;
+    try {
+      _runWorkerIsolates(ctxImpl, k, rasterJobWorkerThreadEntry, true);
+      _debugThrowInFlush();
+      synchronization.threadStarted();
+      joined = true;
+      processJobsOnly(worker0, batch);
+    } finally {
+      if (!joined) synchronization.leaveJobsUnstarted(true);
+      synchronization.waitForThreadsToFinish();
+    }
+    workData.accumulateErrorFlag(BLAtomic.load32Acquire(
+        batch + RenderBatchLayout.kAccumulatedErrorFlags));
+  }
   workData.edgeBuilder.setClipBox(clipBoxD);
+}
+
+/// `flush_render_batch()` of mode B (doc/design_multithread.md, §7.4 and
+/// §15): the job phase ([_processJobsNative]), then the generated band
+/// phase (raster/native/nativebands.dart) - on the user thread and the
+/// native threads (variants B1/B2), or, with pipelined batches (variant
+/// B3), on the native threads only while the user thread returns to record
+/// the next batch into the other batch storage and edge slice. The batch
+/// must be finalized.
+BLResult _flushRenderBatchNative(BLRasterContextImpl ctxImpl, bool sync) {
+  final WorkerManager mgr = ctxImpl.workerMgr!;
+  final NativeBandPhase phase = mgr.nativeBands!;
+  final int batch = mgr.currentBatch;
+  final WorkData workData = ctxImpl.syncWorkData;
+
+  // A batch in flight renders into the same pixels with the same workers:
+  // it must be done before the next one starts (the order of batches).
+  _retireInFlightBatch(ctxImpl);
+
+  // Phase 1 - jobs.
+  _processJobsNative(ctxImpl, batch);
 
   // Phase 2 - bands.
-  final int errorFlags = mgr.nativeBands!.run(
-      batch: batch,
-      bandHeight: workData.bandHeight,
-      quantizationShiftAA: workData.commandQuantizationShiftAA,
-      ctxData: workData.ctxData,
-      edgeBase: mgr.region!.address,
-      vectorCount: _countEdgeVectors(batch, workData.workZone.mem),
-      bits0: workData.zeroBits,
-      cells0: workData.zeroCells);
-  workData.accumulateErrorFlag(errorFlags);
+  final int vectorCount = _countEdgeVectors(batch, workData.workZone.mem);
+  if (!mgr.pipelined) {
+    final int errorFlags = phase.run(
+        batch: batch,
+        bandHeight: workData.bandHeight,
+        quantizationShiftAA: workData.commandQuantizationShiftAA,
+        ctxData: workData.ctxData,
+        edgeBase: mgr.region!.address,
+        vectorCount: vectorCount,
+        bits0: workData.zeroBits,
+        cells0: workData.zeroCells);
+    workData.accumulateErrorFlag(errorFlags);
 
-  _releaseBatchFetchData(
-      ctxImpl, NativeMem.u64(batch + RenderBatchLayout.kCommandListFirst));
-  mgr.fetchDataHandles.clear();
-  mgr.maskHandles.clear();
+    _releaseBatchFetchData(
+        ctxImpl,
+        NativeMem.u64(batch + RenderBatchLayout.kCommandListFirst),
+        mgr.storage);
+    mgr.allocator.clear();
+    mgr.initFirstBatch();
+    workData.startOver();
+  } else {
+    final int seq = ++mgr.batchSeq;
+    phase.start(
+        batch: batch,
+        bandHeight: workData.bandHeight,
+        quantizationShiftAA: workData.commandQuantizationShiftAA,
+        ctxData: workData.ctxData,
+        edgeBase: mgr.region!.address,
+        vectorCount: vectorCount,
+        seq: seq);
+    _debugThrowInFlush();
+    final BatchStorage recorded = mgr.swapStorage();
+    recorded.batch = batch;
+    recorded.seq = seq;
+    mgr.inFlight = recorded;
 
-  mgr.allocator.clear();
-  mgr.initFirstBatch();
+    // The next batch is recorded into the other storage and the other
+    // slice of the user thread (the one of the batch before the batch in
+    // flight, which is done).
+    final EdgeArena zone = workData.workZone;
+    final int start = zone.sliceStart == 0 ? mgr.userAltSliceStart : 0;
+    zone.useRegion(mgr.regionView!, start, start + mgr.sliceWords, mgr.region);
+    mgr.allocator.clear();
+    mgr.initFirstBatch();
+    workData.startOver();
+  }
 
-  workData.startOver();
   ctxImpl.contextFlags &= ~ContextFlags.kSharedStateAllFlags;
   ctxImpl.sharedFillState = 0;
   ctxImpl.sharedStrokeState = 0;
+
+  if (sync) _retireInFlightBatch(ctxImpl);
   return BLResultCode.kSuccess;
+}
+
+/// Waits for the batch that renders in the background (pipelined batches,
+/// if any), accumulates its errors and releases what it retained.
+void _retireInFlightBatch(BLRasterContextImpl ctxImpl) {
+  final WorkerManager mgr = ctxImpl.workerMgr!;
+  final BatchStorage? s = mgr.inFlight;
+  if (s == null) return;
+  // Chaos test: the producer waits at random times (before or after the
+  // batch is done).
+  if (BLRasterMtDebug.chaosSeed != 0) ctxImpl._worker0!.chaosDelay();
+  final int errorFlags = mgr.nativeBands!.wait();
+  mgr.inFlight = null;
+  ctxImpl.syncWorkData.accumulateErrorFlag(errorFlags);
+  _releaseBatchFetchData(
+      ctxImpl, NativeMem.u64(s.batch + RenderBatchLayout.kCommandListFirst), s);
+  s.allocator.clear();
+  s.batch = 0;
+  mgr.completedSeq = s.seq;
+  _completeFlushAsync(mgr);
+}
+
+/// Completes the futures of `flushAsync()` whose batch is done.
+void _completeFlushAsync(WorkerManager mgr) {
+  final List<(int, Completer<BLResult>)> pending = mgr.pendingFlushes;
+  if (pending.isEmpty) return;
+  final int done = mgr.completedSeq;
+  int kept = 0;
+  for (int i = 0; i < pending.length; i++) {
+    final (int, Completer<BLResult>) p = pending[i];
+    if (p.$1 <= done) {
+      p.$2.complete(BLResultCode.kSuccess);
+    } else {
+      pending[kept++] = p;
+    }
+  }
+  pending.length = kept;
+  if (kept == 0) mgr.batchDoneCallable?.keepIsolateAlive = false;
+}
+
+/// The batch-done callback of pipelined batches (runs in the producer's
+/// event loop, posted by the last native worker of batch [seq]).
+void _onPipelinedBatchDone(BLRasterContextImpl ctxImpl, int seq) {
+  final WorkerManager? mgr = ctxImpl.workerMgr;
+  if (mgr == null || !mgr.isActive) return;
+  final BatchStorage? s = mgr.inFlight;
+  // The batch may have been retired already (a synchronous flush).
+  if (s != null && s.seq == seq) _retireInFlightBatch(ctxImpl);
+  _completeFlushAsync(mgr);
+}
+
+/// `BLContext.flushAsync()` (the port's addition, see
+/// doc/design_multithread.md §15).
+Future<BLResult> blRasterContextFlushAsync(BLContextImpl impl) {
+  if (impl is! BLRasterContextImpl) {
+    return Future<BLResult>.value(
+        impl.contextVirt.flush(impl, BLContextFlushFlags.kSync));
+  }
+  final BLRasterContextImpl ctxImpl = impl;
+  final WorkerManager? mgr = ctxImpl.workerMgr;
+  if (ctxImpl.isSync || mgr == null || !mgr.pipelined) {
+    return Future<BLResult>.value(
+        _flushImpl(ctxImpl, BLContextFlushFlags.kSync));
+  }
+
+  mgr.ensureBatchDoneCallable((int seq) => _onPipelinedBatchDone(ctxImpl, seq));
+  final BLResult r = _flushRenderBatch(ctxImpl, sync: false);
+  final BatchStorage? s = mgr.inFlight;
+  if (r != BLResultCode.kSuccess || s == null) {
+    return Future<BLResult>.value(r);
+  }
+
+  // A batch started before the callback existed doesn't post its end.
+  if (mgr.nativeBands!.runningBatchCallback == 0) {
+    _retireInFlightBatch(ctxImpl);
+    return Future<BLResult>.value(BLResultCode.kSuccess);
+  }
+
+  final Completer<BLResult> c = Completer<BLResult>();
+  mgr.pendingFlushes.add((s.seq, c));
+  mgr.batchDoneCallable!.keepIsolateAlive = true;
+  return c.future;
 }
 
 /// The number of edge vectors of the analytic commands of [batch] (it
@@ -242,7 +463,7 @@ BLResult _handleQueuesFullOrPoolsExhausted(BLRasterContextImpl ctxImpl) {
   if (mgr.isCommandQueueFull) {
     mgr.beforeGrowCommandQueue();
     if (mgr.isBatchFull) {
-      final BLResult r = _flushRenderBatch(ctxImpl);
+      final BLResult r = _flushRenderBatch(ctxImpl, sync: false);
       if (r != BLResultCode.kSuccess) return r;
       // NOTE: After a successful flush the queues and pools should already
       // be allocated.
@@ -257,7 +478,7 @@ BLResult _handleQueuesFullOrPoolsExhausted(BLRasterContextImpl ctxImpl) {
   // The port's addition: flush when the edge slice of the user thread fills
   // up (doesn't change what is rendered, only when it's rendered).
   if (_isEdgeSliceFull(ctxImpl)) {
-    final BLResult r = _flushRenderBatch(ctxImpl);
+    final BLResult r = _flushRenderBatch(ctxImpl, sync: false);
     if (r != BLResultCode.kSuccess) return r;
     ctxImpl.contextFlags &= ~ContextFlags.kMTFullOrExhausted;
     return BLResultCode.kSuccess;

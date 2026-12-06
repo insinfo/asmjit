@@ -30,7 +30,8 @@ import 'dart:isolate';
 import '../core/api.dart' show blMakeError;
 import '../core/result.dart';
 import '../core/runtime.dart';
-import '../raster/workerproc.dart' show rasterWorkerThreadEntry;
+import '../raster/workerproc.dart'
+    show rasterJobWorkerThreadEntry, rasterWorkerThreadEntry;
 import 'thread.dart';
 
 /// `BLThreadPoolAcquireFlags`.
@@ -423,6 +424,7 @@ BLInternalThreadPool blThreadPoolGlobal() =>
 /// addition): the worker entry of the asynchronous rendering context.
 const List<BLThreadFunc> _builtinGlobalFunctions = <BLThreadFunc>[
   rasterWorkerThreadEntry,
+  rasterJobWorkerThreadEntry,
 ];
 
 BLInternalThreadPool _createGlobal() {

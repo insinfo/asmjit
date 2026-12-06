@@ -276,6 +276,9 @@ final class EdgeArena {
   /// Whether the arena uses a slice of a shared region.
   bool get isRegion => _sliceEnd != 0;
 
+  /// The first word of the slice (region mode).
+  int get sliceStart => _sliceStart;
+
   /// Words of the slice used by blocks (region mode).
   int get sliceUsedWords => _memUsed - _sliceStart;
 

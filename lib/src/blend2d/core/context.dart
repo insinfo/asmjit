@@ -21,7 +21,10 @@ import 'dart:convert' show utf8;
 import 'dart:typed_data';
 
 import '../raster/rastercontext.dart'
-    show blRasterContextInitImpl, blRasterContextOnInit;
+    show
+        blRasterContextFlushAsync,
+        blRasterContextInitImpl,
+        blRasterContextOnInit;
 import 'api.dart';
 import 'font.dart';
 import 'geometry.dart';
@@ -205,7 +208,14 @@ abstract final class BLContextThreadingBackend {
   /// native threads. Needs JIT pipelines; otherwise isolates are used.
   static const int kNativeThreads = 2;
 
-  static const int kMaxValue = 2;
+  /// Mode B (variant B2, "hybrid"): worker isolates of the global thread
+  /// pool process the jobs with the user thread (warm them up with
+  /// [BLContext.warmUpThreads]), the band phase runs generated code on the
+  /// user thread and on native threads. Needs JIT pipelines; otherwise
+  /// isolates are used.
+  static const int kHybrid = 3;
+
+  static const int kMaxValue = 3;
 }
 
 /// `BLContextCreateInfo` - information that can be used to customize the
@@ -229,6 +239,15 @@ final class BLContextCreateInfo {
   /// (the port's addition; doesn't change what is rendered).
   int threadingBackend;
 
+  /// Pipelined batches (the port's addition, doc/design_multithread.md
+  /// variant B3; doesn't change what is rendered): with the native band
+  /// phase ([BLContextThreadingBackend.kNativeThreads] or
+  /// [BLContextThreadingBackend.kHybrid]) a flushed batch renders on
+  /// `threadCount` native threads while the user thread records the next
+  /// one; `flush(BL_CONTEXT_FLUSH_SYNC)`, `end()` and
+  /// [BLContext.flushAsync] wait for it. Ignored by the other backends.
+  bool pipelinedBatches;
+
   /// CPU features to use in isolated JIT runtime (if supported).
   int cpuFeatures;
 
@@ -245,6 +264,7 @@ final class BLContextCreateInfo {
       {this.flags = 0,
       this.threadCount = 0,
       this.threadingBackend = BLContextThreadingBackend.kAuto,
+      this.pipelinedBatches = false,
       this.cpuFeatures = 0,
       this.commandQueueLimit = 0,
       this.savedStateLimit = 0,
@@ -256,6 +276,7 @@ final class BLContextCreateInfo {
     flags = 0;
     threadCount = 0;
     threadingBackend = BLContextThreadingBackend.kAuto;
+    pipelinedBatches = false;
     cpuFeatures = 0;
     commandQueueLimit = 0;
     savedStateLimit = 0;
@@ -1195,6 +1216,16 @@ final class BLContext extends BLObjectCore {
 
   /// Flushes the context, see [BLContextFlushFlags].
   BLResult flush(int flags) => _virt.flush(_impl, flags);
+
+  /// Flushes the context and completes when everything recorded so far is
+  /// rendered (the port's addition, doc/design_multithread.md §15). With
+  /// pipelined batches ([BLContextCreateInfo.pipelinedBatches]) the batch
+  /// renders on native threads while the returned future is pending and
+  /// the event loop of this isolate keeps running (completion is posted by
+  /// the last worker through a `NativeCallable.listener`); otherwise it is
+  /// `flush(BL_CONTEXT_FLUSH_SYNC)`. Rendering calls made before the future
+  /// completes are recorded into the next batch.
+  Future<BLResult> flushAsync() => blRasterContextFlushAsync(_impl);
 
   // Properties
   // ----------

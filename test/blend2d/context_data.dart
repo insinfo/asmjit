@@ -154,6 +154,9 @@ final class SceneRunner {
   /// `BLContextCreateInfo.threadingBackend` (the port's addition).
   final int threadingBackend;
 
+  /// `BLContextCreateInfo.pipelinedBatches` (the port's addition).
+  final bool pipelinedBatches;
+
   /// Called after `begin()` and before `end()` (tests of the native band
   /// phase attach and flush a renderer).
   final void Function(BLContext ctx)? afterBegin;
@@ -163,6 +166,7 @@ final class SceneRunner {
       {this.createFlags = BLContextCreateFlags.kDisableJit,
       this.threadCount = 0,
       this.threadingBackend = BLContextThreadingBackend.kAuto,
+      this.pipelinedBatches = false,
       this.afterBegin,
       this.beforeEnd})
       : t = Tokens(line);
@@ -717,7 +721,8 @@ final class SceneRunner {
         BLContextCreateInfo(
             flags: createFlags,
             threadCount: threadCount,
-            threadingBackend: threadingBackend));
+            threadingBackend: threadingBackend,
+            pipelinedBatches: pipelinedBatches));
     if (r != BLResultCode.kSuccess) throw StateError('begin failed: $r');
     afterBegin?.call(ctx);
 

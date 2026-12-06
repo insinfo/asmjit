@@ -42,7 +42,9 @@ import '../../threading/threadpool.dart';
 import '../edgestorage.dart';
 import '../rastercontext.dart' show BLRasterContextImpl;
 import '../rendercommand.dart' show RenderCommandFillBoxMaskA;
+import '../mtlayout.dart' show NativeMem;
 import '../workdata.dart';
+import '../workersynchronization.dart';
 import 'bandprocemitter.dart';
 import 'nativebatchlayout.dart';
 import 'nativecodegen.dart';
@@ -149,9 +151,15 @@ final class NativeBandCode {
 }
 
 /// `WorkerSynchronization` subset of the band phase (native, 2 cache
-/// lines): `threads_running_count` and `futex_bands_finished`.
+/// lines): `threads_running_count` and `futex_bands_finished`, plus the
+/// port's batch-done callback (pipelined batches: `void f(int64_t seq)`,
+/// a `NativeCallable.listener` of `BLContext.flushAsync()`, called by the
+/// last worker of a batch with [kBatchSeq] before it signals
+/// `futex_bands_finished`).
 abstract final class NativeBandSyncLayout {
   static const int kThreadsRunningCount = 0;
+  static const int kOnBatchDone = 8;
+  static const int kBatchSeq = 16;
   static const int kFutexBandsFinished = 64;
   static const int kSize = 128;
 }
@@ -185,6 +193,16 @@ void _emitBandWorkerEntry(UniCompiler uc, int processBands) {
   g.callPtrArgs(fn, <BaseReg>[addr, v], ret32: prev);
   final Label lDone = g.newLabel();
   g.jIf(lDone, UniCondition.cmp_ne(prev, const Imm(1)));
+
+  // The batch-done callback (before the batch is signaled as finished: the
+  // producer may release the callback once it sees the batch finished).
+  final Label lNoCallback = g.newLabel();
+  g.load64(fn, sync, NativeBandSyncLayout.kOnBatchDone);
+  g.jIf(lNoCallback, UniCondition.cmp_eq(fn, const Imm(0)));
+  g.load64(v, sync, NativeBandSyncLayout.kBatchSeq);
+  g.callPtrArgs(fn, <BaseReg>[v]);
+  g.bind(lNoCallback);
+
   g.add(addr, sync, const Imm(NativeBandSyncLayout.kFutexBandsFinished));
   g.mov(v, const Imm(1));
   g.mov(fn, Imm(code.atomicAdd32));
@@ -502,6 +520,7 @@ final class _Worker {
   late final int address;
 
   Uint64List bits = Uint64List(0);
+  bool ownsZeroBuffer = false;
   Uint32List cells = Uint32List(0);
   Pointer<Uint8> scratch = nullptr;
   int scratchSize = 0;
@@ -588,7 +607,157 @@ final class NativeBandPhase {
       required int vectorCount,
       required Uint64List bits0,
       required Uint32List cells0}) {
+    assert(!pipelined && !_running);
     final int workerCount = _threadsAcquired + 1;
+    _prepare(workerCount, batch, bandHeight, quantizationShiftAA, ctxData,
+        edgeBase, vectorCount, bits0, cells0);
+    _running = true;
+    _startThreads(1, workerCount);
+
+    // The user thread is worker 0.
+    code.processBands(Pointer<Void>.fromAddress(_workers[0].address));
+    return _wait(workerCount, 1);
+  }
+
+  /// Pipelined batches (variant B3): starts the band phase of [batch] on
+  /// the native threads only (worker `i` is thread `i`) and returns at
+  /// once; [wait] waits for it. The arguments are [run]'s (the zero buffer
+  /// of worker 0 is the first thread's own). [seq] is passed to the
+  /// batch-done callback ([onBatchDone]).
+  void start(
+      {required int batch,
+      required int bandHeight,
+      required int quantizationShiftAA,
+      required ContextData ctxData,
+      required int edgeBase,
+      required int vectorCount,
+      required int seq}) {
+    assert(pipelined && !_running && _threadsAcquired > 0);
+    final int workerCount = _threadsAcquired;
+    _prepare(workerCount, batch, bandHeight, quantizationShiftAA, ctxData,
+        edgeBase, vectorCount, null, null);
+    NativeMem.setU64(_sync + NativeBandSyncLayout.kBatchSeq, seq);
+    NativeMem.setU64(_sync + NativeBandSyncLayout.kOnBatchDone, onBatchDone);
+    runningBatchCallback = onBatchDone;
+    _runningWorkers = workerCount;
+    _running = true;
+    _startThreads(0, workerCount);
+  }
+
+  /// Waits for the batch started by [start] and returns the accumulated
+  /// error flags of its workers (0 when no batch is in flight).
+  int wait() {
+    if (!_running) return 0;
+    return _wait(_runningWorkers, 0);
+  }
+
+  /// Whether a batch started by [start] is in flight (not waited for).
+  bool get isRunning => _running;
+
+  /// Whether the batch started by [start] is done (doesn't wait).
+  bool get isDone =>
+      !_running ||
+      blAtomicFetchStrong32(Pointer<Uint32>.fromAddress(
+              _sync + NativeBandSyncLayout.kThreadsRunningCount)) ==
+          0;
+
+  /// Native function `void f(int64_t seq)` called by the last worker of a
+  /// pipelined batch (0: none), see [NativeBandSyncLayout].
+  int onBatchDone = 0;
+
+  /// The batch-done callback of the batch started by [start].
+  int runningBatchCallback = 0;
+
+  /// Whether the band phase runs pipelined (see [start]).
+  bool pipelined = false;
+
+  bool _running = false;
+  int _runningWorkers = 0;
+
+  /// Waits until no worker runs (at most [timeoutMs] milliseconds) and
+  /// returns whether they are idle (`WorkerManager.reset()`).
+  bool waitIdle(int timeoutMs) {
+    if (!_running) return true;
+    final Pointer<Uint32> running = Pointer<Uint32>.fromAddress(
+        _sync + NativeBandSyncLayout.kThreadsRunningCount);
+    final Stopwatch sw = Stopwatch()..start();
+    for (;;) {
+      final int n = blAtomicFetchStrong32(running);
+      if (n == 0) {
+        _running = false;
+        return true;
+      }
+      if (sw.elapsedMilliseconds >= timeoutMs) return false;
+      Futex.wait(running, n, 1000);
+    }
+  }
+
+  /// Starts workers [first]..[end - 1] on threads `i - 1 + first`... (one
+  /// per thread). A thread that can't take the work (busy: a bug) has its
+  /// bands processed by the calling thread, so that the output and the
+  /// barrier stay complete.
+  void _startThreads(int first, int end) {
+    final int threadBase = first == 0 ? 0 : -1;
+    for (int i = first; i < end; i++) {
+      final BLResult r = _threads[i + threadBase]!
+          .runNative(code.workerEntryAddress, _workers[i].address);
+      if (r != BLResultCode.kSuccess) {
+        code.processBands(Pointer<Void>.fromAddress(_workers[i].address));
+        _threadDone();
+      }
+    }
+  }
+
+  /// `WorkerSynchronization::thread_done()` from Dart.
+  void _threadDone() {
+    final Pointer<Uint32> running = Pointer<Uint32>.fromAddress(
+        _sync + NativeBandSyncLayout.kThreadsRunningCount);
+    if (blAtomicFetchSubStrong32(running) != 1) return;
+    final Pointer<Uint32> finished = Pointer<Uint32>.fromAddress(
+        _sync + NativeBandSyncLayout.kFutexBandsFinished);
+    blAtomicFetchAddStrong32(finished);
+    Futex.wakeOne(finished);
+  }
+
+  /// `wait_for_threads_to_finish()` of workers [first]..[workerCount - 1]
+  /// and the error flags of all workers.
+  int _wait(int workerCount, int first) {
+    final Pointer<Uint32> finished = Pointer<Uint32>.fromAddress(
+        _sync + NativeBandSyncLayout.kFutexBandsFinished);
+    if (workerCount > first) {
+      final Stopwatch? sw =
+          WorkerSynchronization.watchdogMs > 0 ? (Stopwatch()..start()) : null;
+      for (;;) {
+        if (blAtomicFetchStrong32(finished) != 0) break;
+        Futex.wait(finished, 0, WorkerSynchronization.kWaitSliceMs * 1000);
+        if (sw != null &&
+            sw.elapsedMilliseconds > WorkerSynchronization.watchdogMs) {
+          throw WorkerWatchdogError('native band phase: threads_running_count='
+              '${blAtomicFetchRelaxed32(Pointer<Uint32>.fromAddress(_sync + NativeBandSyncLayout.kThreadsRunningCount))}');
+        }
+      }
+      blAtomicStoreRelaxed32(finished, 0);
+    }
+    _running = false;
+    int errorFlags = 0;
+    for (int i = 0; i < workerCount; i++) {
+      errorFlags |= Pointer<Uint32>.fromAddress(
+              _workers[i].address + NativeWorkDataLayout.kAccumulatedErrorFlags)
+          .value;
+    }
+    return errorFlags;
+  }
+
+  void _prepare(
+      int workerCount,
+      int batch,
+      int bandHeight,
+      int quantizationShiftAA,
+      ContextData ctxData,
+      int edgeBase,
+      int vectorCount,
+      Uint64List? bits0,
+      Uint32List? cells0) {
     final int dstWidth = ctxData.dst.size.w;
     final int commandCount =
         Pointer<Uint32>.fromAddress(batch + NativeBatchLayout.kCommandCount)
@@ -619,15 +788,18 @@ final class NativeBandPhase {
 
     for (int i = 0; i < workerCount; i++) {
       final _Worker w = _worker(i);
-      if (i == 0) {
+      if (i == 0 && bits0 != null && cells0 != null) {
         w.bits = bits0;
         w.cells = cells0;
-      } else if (w.bits.length < bh * (bitStride >> 3) ||
+        w.ownsZeroBuffer = false;
+      } else if (!w.ownsZeroBuffer ||
+          w.bits.length < bh * (bitStride >> 3) ||
           w.cells.length < bh * (cellStride >> 2)) {
         w.bits = NativeMemory.allocUint64(bh * (bitStride >> 3),
             slack: bitStride + 256);
         w.cells = NativeMemory.allocUint32(bh * (cellStride >> 2),
             slack: cellStride + 1024);
+        w.ownsZeroBuffer = true;
       }
       w.ensureScratch(scratchSize);
       final ByteData d = ByteData.sublistView(
@@ -660,39 +832,23 @@ final class NativeBandPhase {
         _sync + NativeBandSyncLayout.kThreadsRunningCount);
     final Pointer<Uint32> finished = Pointer<Uint32>.fromAddress(
         _sync + NativeBandSyncLayout.kFutexBandsFinished);
-    blAtomicStoreRelaxed32(running, workerCount - 1);
+    blAtomicStoreRelaxed32(
+        running, bits0 == null ? workerCount : workerCount - 1);
     blAtomicStoreStrong32(finished, 0);
+    NativeMem.setU64(_sync + NativeBandSyncLayout.kOnBatchDone, 0);
+  }
 
-    for (int i = 1; i < workerCount; i++) {
-      final BLResult r = _threads[i - 1]!
-          .runNative(code.workerEntryAddress, _workers[i].address);
-      if (r != BLResultCode.kSuccess) {
-        throw StateError('a native worker thread is busy ($r)');
-      }
-    }
-
-    // The user thread is worker 0.
-    int errorFlags =
-        code.processBands(Pointer<Void>.fromAddress(_workers[0].address));
-
-    // wait_for_threads_to_finish().
-    if (workerCount > 1) {
-      for (;;) {
-        if (blAtomicFetchStrong32(finished) != 0) break;
-        Futex.wait(finished, 0);
-      }
-      blAtomicStoreRelaxed32(finished, 0);
-      for (int i = 1; i < workerCount; i++) {
-        errorFlags |= Pointer<Uint32>.fromAddress(_workers[i].address +
-                NativeWorkDataLayout.kAccumulatedErrorFlags)
-            .value;
-      }
-    }
-    return errorFlags;
+  /// Forgets the native memory without freeing it (workers that didn't
+  /// finish may still use it, see `WorkerManager.reset()`); the threads
+  /// are not given back to the pool.
+  void abandon() {
+    _threadsAcquired = 0;
+    _workers.clear();
   }
 
   /// Releases the threads and the native memory.
   void dispose() {
+    assert(!_running);
     releaseThreads();
     for (final _Worker w in _workers) {
       w.dispose();

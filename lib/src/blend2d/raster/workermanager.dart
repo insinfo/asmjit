@@ -21,6 +21,7 @@
 //     isolates run [rasterWorkerThreadEntry]; `ISOLATED_THREAD_POOL`
 //     creates a private pool with the same backend.
 
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:typed_data';
 
@@ -62,6 +63,34 @@ abstract final class BLRasterMtDebug {
   static int _nextContextId = 1;
 
   static int nextContextId() => _nextContextId++;
+
+  /// Makes the next flush throw on the user thread after it started the
+  /// workers (tests of the exception safety of flushes and of `end()`).
+  static bool throwInFlush = false;
+}
+
+/// What a batch keeps until it's done: the arena with its commands, jobs,
+/// states and native fetch data, the pool of explicit fetch data objects
+/// and the Dart objects it retains (handle tables). Pipelined batches
+/// (doc/design_multithread.md, variant B3) alternate between two storages:
+/// the producer records into one while the other one's batch renders.
+final class BatchStorage {
+  /// Arena allocator used to allocate commands, jobs, and related data.
+  final NativeArena allocator =
+      NativeArena(131072, WorkerManager.kAllocatorAlignment);
+
+  /// Preallocated fetch data objects (`PreallocatedStructPool`).
+  final List<RenderFetchData> fetchDataObjects = <RenderFetchData>[];
+
+  /// The Dart objects retained by the batch (handle tables).
+  final List<RenderFetchData> fetchDataHandles = <RenderFetchData>[];
+  final List<BLImagePrivateImpl> maskHandles = <BLImagePrivateImpl>[];
+
+  /// The batch recorded in [allocator] (0 when none is in flight).
+  int batch = 0;
+
+  /// The sequence number of the batch (pipelined batches).
+  int seq = 0;
 }
 
 /// `WorkerManager`.
@@ -69,8 +98,61 @@ final class WorkerManager {
   /// `kAllocatorAlignment`.
   static const int kAllocatorAlignment = 8;
 
+  BatchStorage _storage = BatchStorage();
+  BatchStorage? _altStorage;
+
+  /// The storage of the batch being recorded.
+  BatchStorage get storage => _storage;
+
   /// Arena allocator used to allocate commands, jobs, and related data.
-  final NativeArena allocator = NativeArena(131072, kAllocatorAlignment);
+  NativeArena get allocator => _storage.allocator;
+
+  /// Pipelined batches (variant B3): the batch that renders while the
+  /// producer records the next one (null when none is in flight).
+  BatchStorage? inFlight;
+
+  /// Sequence numbers of the last pipelined batch started and of the last
+  /// one done (`BLContext.flushAsync()`).
+  int batchSeq = 0;
+  int completedSeq = 0;
+
+  /// Futures of `BLContext.flushAsync()` waiting for the batch with the
+  /// given sequence number.
+  final List<(int, Completer<BLResult>)> pendingFlushes =
+      <(int, Completer<BLResult>)>[];
+
+  /// The batch-done callback of pipelined batches (`flushAsync()`; created
+  /// on first use, closed by [reset]).
+  NativeCallable<Void Function(Int64)>? batchDoneCallable;
+
+  /// Creates [batchDoneCallable] (calling [onDone] in this isolate with the
+  /// sequence number of a finished batch) and installs it in the native
+  /// band phase.
+  void ensureBatchDoneCallable(void Function(int seq) onDone) {
+    if (batchDoneCallable != null) return;
+    final NativeCallable<Void Function(Int64)> c =
+        NativeCallable<Void Function(Int64)>.listener(onDone);
+    c.keepIsolateAlive = false;
+    batchDoneCallable = c;
+    nativeBands!.onBatchDone = c.nativeFunction.address;
+  }
+
+  /// Whether batches are pipelined (variant B3).
+  bool pipelined = false;
+
+  /// Set when a flush failed with an exception (doc/design_multithread.md
+  /// §15): the batch state is inconsistent, so later flushes render
+  /// nothing until [reset].
+  bool broken = false;
+
+  /// Swaps the recording storage with the other one (variant B3) and
+  /// returns the storage of the batch that was just recorded.
+  BatchStorage swapStorage() {
+    final BatchStorage recorded = _storage;
+    _storage = _altStorage ??= BatchStorage();
+    _altStorage = recorded;
+    return recorded;
+  }
 
   /// Current batch where objects are appended to (address).
   int currentBatch = 0;
@@ -84,8 +166,8 @@ final class WorkerManager {
   int _jobIndex = 0;
 
   // Preallocated fetch data (`PreallocatedStructPool<RenderFetchData>`) -
-  // indexes into [_fetchDataObjects].
-  final List<RenderFetchData> _fetchDataObjects = <RenderFetchData>[];
+  // indexes into the fetch data objects of the storage.
+  List<RenderFetchData> get _fetchDataObjects => _storage.fetchDataObjects;
   int _fetchDataPtr = 0;
   int _fetchDataEnd = 0;
 
@@ -128,20 +210,36 @@ final class WorkerManager {
   /// Count of data slots.
   int stateSlotCount = 0;
 
-  /// The edge region of the attachment and the size of a slice (words).
+  /// The edge region of the attachment, the size of a slice (words) and
+  /// the number of slices (one per worker isolate and one for the user
+  /// thread, plus a second one for the user thread with pipelined
+  /// batches, see [userAltSliceStart]).
   VirtualRegion? region;
   Int32List? regionView;
   int sliceWords = 0;
+  int sliceCount = 0;
+
+  /// Whether the region gets the second slice of the user thread.
+  bool _pipelinedSlices = false;
+
+  /// The start of the user thread's second slice (pipelined batches: the
+  /// producer records into one slice while the other one's batch renders).
+  int get userAltSliceStart => (sliceCount - 1) * sliceWords;
 
   /// Unique id of the attachment.
   int contextId = 0;
 
   /// The Dart objects retained by the current batch (handle tables).
-  final List<RenderFetchData> fetchDataHandles = <RenderFetchData>[];
-  final List<BLImagePrivateImpl> maskHandles = <BLImagePrivateImpl>[];
+  List<RenderFetchData> get fetchDataHandles => _storage.fetchDataHandles;
+  List<BLImagePrivateImpl> get maskHandles => _storage.maskHandles;
 
   /// The native band phase (mode B), null when the workers are isolates.
   NativeBandPhase? nativeBands;
+
+  /// Number of worker isolates running the job phase with native band
+  /// threads (mode B variant B2, "hybrid"; 0 otherwise). Their threads are
+  /// [workerThreads] and their slots [slot].
+  int jobThreadCount = 0;
 
   /// The worker slot of thread [i].
   int slot(int i) => _slots[i];
@@ -160,7 +258,9 @@ final class WorkerManager {
       int commandQuantizationShift,
       bool jit,
       BLResult Function(BLResult) onError,
-      {NativeBandCode? nativeBandCode}) {
+      {NativeBandCode? nativeBandCode,
+      bool hybrid = false,
+      bool pipelined = false}) {
     final int initFlags = createInfo.flags;
     int threadCount = createInfo.threadCount;
     int commandQueueLimit =
@@ -209,60 +309,42 @@ final class WorkerManager {
 
     int n = 0;
     if (nativeBandCode != null) {
-      // Mode B: native threads run the band phase (the user thread runs the
-      // jobs), only the user thread's edge slice is needed.
+      // Mode B: native threads run the band phase. Variant B1: the user
+      // thread runs the jobs, only its edge slice is needed. Variant B2
+      // (hybrid): worker isolates run the job phase with the user thread.
+      // Variant B3 (pipelined batches): every worker of the band phase is a
+      // native thread, the user thread records the next batch meanwhile.
       final NativeBandPhase phase = NativeBandPhase(nativeBandCode);
-      phase.acquireThreads(workerCount);
-      n = phase.workerThreadCount;
-      nativeBands = phase;
-    } else if (workerCount != 0) {
-      // Get global thread-pool or create an isolated one.
-      final BLThreadPool pool = (initFlags &
-                  BLContextCreateFlags.kIsolatedThreadPool) !=
-              0
-          ? blThreadPoolCreate(
-              BLIsolateThreadBackend(<BLThreadFunc>[rasterWorkerThreadEntry]))
-          : blThreadPoolGlobal().addRef();
-
-      // Acquire threads passed to thread-pool.
-      final BLThreadPoolReason reason = BLThreadPoolReason();
-      final List<BLThread?> threads = List<BLThread?>.filled(workerCount, null);
-      n = pool.acquireThreads(threads, workerCount, 0, reason);
-
-      if (reason.value != BLResultCode.kSuccess) onError(reason.value);
-
-      // The edge region: one slice per worker, the user thread included.
-      if (n != 0 && !_reserveRegion(n + 1)) {
-        onError(blMakeError(BLResultCode.kErrorOutOfMemory));
-        pool.releaseThreads(threads, n);
-        n = 0;
-      }
-
-      if (n == 0) {
-        pool.release();
-
-        // Fallback to synchronous rendering - nothing else to clean up as we
-        // haven't initialized anything.
-        if ((initFlags & BLContextCreateFlags.kFallbackToSync) != 0) {
-          _freeSynchronization();
-          return BLResultCode.kSuccess;
-        }
+      if (pipelined) {
+        phase.acquireThreads(workerCount + 1);
+        if (phase.workerThreadCount == 0) pipelined = false;
       } else {
-        // Initialize worker contexts.
-        for (int i = 0; i < n; i++) {
-          final (int raw, int address) =
-              NativeMem.allocAligned(WorkerSlotLayout.kSizeOf);
-          _slotsRaw.add(raw);
-          _slots.add(address);
-          _initSlot(address, i + 1, bandHeight, bandCount,
-              commandQuantizationShift, jit);
-        }
-        threadPool = pool;
-        workerThreads = threads;
+        phase.acquireThreads(workerCount);
+      }
+      n = pipelined ? phase.workerThreadCount - 1 : phase.workerThreadCount;
+      phase.pipelined = pipelined;
+      this.pipelined = pipelined;
+      _pipelinedSlices = pipelined;
+      nativeBands = phase;
+      if (hybrid && workerCount != 0) {
+        jobThreadCount = _acquireIsolates(initFlags, workerCount, bandHeight,
+            bandCount, commandQuantizationShift, jit, onError);
+      }
+    } else if (workerCount != 0) {
+      n = _acquireIsolates(initFlags, workerCount, bandHeight, bandCount,
+          commandQuantizationShift, jit, onError);
+
+      // Fallback to synchronous rendering - nothing else to clean up as we
+      // haven't initialized anything.
+      if (n == 0 && (initFlags & BLContextCreateFlags.kFallbackToSync) != 0) {
+        _freeSynchronization();
+        return BLResultCode.kSuccess;
       }
     }
 
-    if (region == null && !_reserveRegion(1)) {
+    if (region == null && !_reserveRegion(_pipelinedSlices ? 2 : 1)) {
+      nativeBands?.dispose();
+      nativeBands = null;
       _freeSynchronization();
       return blMakeError(BLResultCode.kErrorOutOfMemory);
     }
@@ -276,6 +358,61 @@ final class WorkerManager {
     return BLResultCode.kSuccess;
   }
 
+  /// Acquires [workerCount] worker isolates from the global pool (or from
+  /// an isolated one), reserves the edge region (one slice per isolate and
+  /// one for the user thread) and initializes their slots. Returns the
+  /// number of isolates (0 when the pool is exhausted or the region can't
+  /// be reserved).
+  int _acquireIsolates(
+      int initFlags,
+      int workerCount,
+      int bandHeight,
+      int bandCount,
+      int commandQuantizationShift,
+      bool jit,
+      BLResult Function(BLResult) onError) {
+    // Get global thread-pool or create an isolated one.
+    final BLThreadPool pool =
+        (initFlags & BLContextCreateFlags.kIsolatedThreadPool) != 0
+            ? blThreadPoolCreate(BLIsolateThreadBackend(<BLThreadFunc>[
+                rasterWorkerThreadEntry,
+                rasterJobWorkerThreadEntry
+              ]))
+            : blThreadPoolGlobal().addRef();
+
+    // Acquire threads passed to thread-pool.
+    final BLThreadPoolReason reason = BLThreadPoolReason();
+    final List<BLThread?> threads = List<BLThread?>.filled(workerCount, null);
+    int n = pool.acquireThreads(threads, workerCount, 0, reason);
+
+    if (reason.value != BLResultCode.kSuccess) onError(reason.value);
+
+    // The edge region: one slice per worker, the user thread included.
+    if (n != 0 && !_reserveRegion(n + 1 + (_pipelinedSlices ? 1 : 0))) {
+      onError(blMakeError(BLResultCode.kErrorOutOfMemory));
+      pool.releaseThreads(threads, n);
+      n = 0;
+    }
+
+    if (n == 0) {
+      pool.release();
+      return 0;
+    }
+
+    // Initialize worker contexts.
+    for (int i = 0; i < n; i++) {
+      final (int raw, int address) =
+          NativeMem.allocAligned(WorkerSlotLayout.kSizeOf);
+      _slotsRaw.add(raw);
+      _slots.add(address);
+      _initSlot(
+          address, i + 1, bandHeight, bandCount, commandQuantizationShift, jit);
+    }
+    threadPool = pool;
+    workerThreads = threads;
+    return n;
+  }
+
   bool _reserveRegion(int slices) {
     int sliceBytes = _preferredSliceBytes;
     while (sliceBytes >= _minSliceBytes) {
@@ -283,6 +420,7 @@ final class WorkerManager {
       if (r != null) {
         region = r;
         sliceWords = sliceBytes >> 2;
+        sliceCount = slices;
         regionView = Pointer<Int32>.fromAddress(r.address)
             .asTypedList((sliceBytes * slices) >> 2);
         return true;
@@ -381,15 +519,29 @@ final class WorkerManager {
     if (!isActive) return;
     isActive = false;
 
+    // The port's addition (doc/design_multithread.md §15): workers may still
+    // run when a flush failed with an exception (a bug, a watchdog). Their
+    // memory (slots, synchronization, edge region, batch arenas) is only
+    // released once they are idle; workers that don't finish within
+    // [kResetIdleWaitMs] keep it (leaked rather than freed under them).
+    final bool idle = _waitForWorkersIdle(kResetIdleWaitMs);
+
+    int isolateCount = threadCount;
     if (nativeBands != null) {
-      nativeBands!.dispose();
+      if (idle) {
+        nativeBands!.dispose();
+      } else {
+        nativeBands!.abandon();
+      }
       nativeBands = null;
       threadCount = 0;
+      isolateCount = jobThreadCount;
+      jobThreadCount = 0;
     }
 
     final BLThreadPool? pool = threadPool;
     if (pool != null) {
-      pool.releaseThreads(workerThreads, threadCount);
+      if (idle) pool.releaseThreads(workerThreads, isolateCount);
       pool.release();
 
       threadPool = null;
@@ -397,25 +549,67 @@ final class WorkerManager {
       threadCount = 0;
     }
 
-    for (final int raw in _slotsRaw) {
-      NativeMem.free(raw);
+    if (idle) {
+      for (final int raw in _slotsRaw) {
+        NativeMem.free(raw);
+      }
+      _freeSynchronization();
+      region?.release();
     }
     _slots.clear();
     _slotsRaw.clear();
-    _freeSynchronization();
+    _synchronizationRaw = 0;
 
-    region?.release();
     region = null;
     regionView = null;
     sliceWords = 0;
+    sliceCount = 0;
+    pipelined = false;
+    broken = false;
+    _pipelinedSlices = false;
+    inFlight = null;
+    if (idle) batchDoneCallable?.close();
+    batchDoneCallable = null;
+    for (final (int, Completer<BLResult>) p in pendingFlushes) {
+      p.$2.complete(BLResultCode.kSuccess);
+    }
+    pendingFlushes.clear();
 
-    allocator.reset();
-    fetchDataHandles.clear();
-    maskHandles.clear();
+    for (final BatchStorage? s in <BatchStorage?>[_storage, _altStorage]) {
+      if (s == null) continue;
+      if (idle) {
+        s.allocator.reset();
+      } else {
+        s.allocator.abandon();
+      }
+      s.fetchDataHandles.clear();
+      s.maskHandles.clear();
+      s.batch = 0;
+    }
 
     commandQueueCount = 0;
     commandQueueLimit = 0;
     stateSlotCount = 0;
+  }
+
+  /// How long [reset] waits for workers that are still running.
+  static int kResetIdleWaitMs = 10000;
+
+  /// Waits until no worker (isolate or native thread) runs a batch of this
+  /// manager, at most [timeoutMs] milliseconds. Returns whether they are
+  /// idle.
+  bool _waitForWorkersIdle(int timeoutMs) {
+    final Stopwatch sw = Stopwatch()..start();
+    final int isolates = nativeBands != null ? jobThreadCount : threadCount;
+    if (isolates != 0 && _synchronizationRaw != 0) {
+      if (!synchronization.waitIdle(timeoutMs)) return false;
+    }
+    final NativeBandPhase? phase = nativeBands;
+    if (phase != null) {
+      final int left = timeoutMs - sw.elapsedMilliseconds;
+      if (!phase.waitIdle(left < 0 ? 0 : left)) return false;
+    }
+    return true;
   }
 
   // ArenaList

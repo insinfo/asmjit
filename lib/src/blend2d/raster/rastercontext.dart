@@ -16,6 +16,7 @@
 // in [BLRasterContextImpl] fields (synchronous rendering never re-enters a
 // render call).
 
+import 'dart:async' show Completer;
 import 'dart:typed_data';
 
 import '../core/api.dart' show blMakeError, BLTextEncoding;
@@ -61,7 +62,9 @@ import 'renderjob.dart';
 import 'workdata.dart';
 import 'workermanager.dart';
 import 'workerproc.dart';
-import 'native/nativebands.dart' show NativeBandCode;
+import 'native/nativebands.dart' show NativeBandCode, NativeBandPhase;
+import '../threading/thread.dart' show BLThreadFunc;
+import '../threading/threadpool.dart' show blThreadPoolGlobal;
 import '../threading/nativethread.dart' show BLNativeThreadBackend;
 import 'workersynchronization.dart';
 import '../threading/uniqueidgenerator.dart';
@@ -3729,6 +3732,7 @@ NativeBandCode? _nativeBandCodeFor(
     BLContextCreateInfo options, PipeRuntime? pipeRuntime) {
   final int backend = options.threadingBackend;
   if (backend != BLContextThreadingBackend.kNativeThreads &&
+      backend != BLContextThreadingBackend.kHybrid &&
       !(backend == BLContextThreadingBackend.kAuto && nativeThreadsByDefault)) {
     return null;
   }
@@ -3737,8 +3741,25 @@ NativeBandCode? _nativeBandCodeFor(
   return NativeBandCode.instance;
 }
 
+/// Whether the native band phase gets its jobs processed by worker
+/// isolates too (variant B2): [BLContextThreadingBackend.kHybrid], or
+/// [BLContextThreadingBackend.kAuto] when [hybridByDefault] and the global
+/// thread pool has running (warmed-up) isolates.
+bool _hybridFor(BLContextCreateInfo options) {
+  final int backend = options.threadingBackend;
+  if (backend == BLContextThreadingBackend.kHybrid) return true;
+  return backend == BLContextThreadingBackend.kAuto &&
+      hybridByDefault &&
+      (options.flags & BLContextCreateFlags.kIsolatedThreadPool) == 0 &&
+      blThreadPoolGlobal().pooledThreadCount() > 0;
+}
+
 /// Whether [BLContextThreadingBackend.kAuto] selects native threads.
 bool nativeThreadsByDefault = true;
+
+/// Whether [BLContextThreadingBackend.kAuto] selects variant B2 (hybrid)
+/// when worker isolates are warmed up (see [_hybridFor]).
+bool hybridByDefault = true;
 
 BLResult _attach(
     BLRasterContextImpl ctxImpl, BLImage image, BLContextCreateInfo options) {
@@ -3826,7 +3847,9 @@ BLResult _attach(
           commandQuantizationShift,
           pipeRuntime is PipeDynamicRuntime,
           ctxImpl.syncWorkData.accumulateError,
-          nativeBandCode: _nativeBandCodeFor(options, pipeRuntime));
+          nativeBandCode: _nativeBandCodeFor(options, pipeRuntime),
+          hybrid: _hybridFor(options),
+          pipelined: options.pipelinedBatches);
       if (result != BLResultCode.kSuccess) break;
 
       if (mgr.isActive) ctxImpl.renderingMode = RenderingMode.kAsync;
@@ -3978,8 +4001,31 @@ BLResult _detach(BLRasterContextImpl ctxImpl) {
   // Release the ImageImpl.
   final BLImagePrivateImpl imageImpl = ImageInternal.getImpl(ctxImpl.dstImage);
 
-  _flushImpl(ctxImpl, BLContextFlushFlags.kSync);
+  // The port's addition (doc/design_multithread.md §15): a flush that
+  // throws (a bug, a watchdog) doesn't prevent the detach - the workers are
+  // waited for (or their memory is leaked) by `WorkerManager.reset()` - and
+  // the exception is rethrown once the context is detached.
+  Object? flushError;
+  StackTrace? flushStackTrace;
+  try {
+    _flushImpl(ctxImpl, BLContextFlushFlags.kSync);
+  } catch (e, st) {
+    flushError = e;
+    flushStackTrace = st;
+    ctxImpl.syncWorkData.accumulateErrorFlag(BLContextErrorFlags.kUnknownError);
+  }
+  try {
+    _detachAfterFlush(ctxImpl, imageImpl);
+  } finally {
+    if (flushError != null) {
+      Error.throwWithStackTrace(flushError, flushStackTrace!);
+    }
+  }
+  return BLResultCode.kSuccess;
+}
 
+void _detachAfterFlush(
+    BLRasterContextImpl ctxImpl, BLImagePrivateImpl imageImpl) {
   // Release Threads/WorkerContexts used by asynchronous rendering.
   if (ctxImpl.workerMgrInitialized) ctxImpl.workerMgr!.reset();
   ctxImpl._worker0?.dispose();
@@ -4035,8 +4081,6 @@ BLResult _detach(BLRasterContextImpl ctxImpl) {
 
   ctxImpl.dstImage.d.impl = null;
   ctxImpl.dstData.reset();
-
-  return BLResultCode.kSuccess;
 }
 
 // bl::RasterEngine - ContextImpl - Destroy

@@ -98,7 +98,8 @@ void main() {
   });
 
   String render(_Scene s, int threadCount, int flags,
-      [int backend = BLContextThreadingBackend.kIsolates]) {
+      [int backend = BLContextThreadingBackend.kIsolates,
+      bool pipelined = false]) {
     mtLibmTable!.load(s.libm.split(' '));
     final LibmReplay replay = LibmReplay(s.libm.split(' '));
     try {
@@ -107,7 +108,8 @@ void main() {
           () => SceneRunner(face, s.script,
                   createFlags: flags,
                   threadCount: threadCount,
-                  threadingBackend: backend)
+                  threadingBackend: backend,
+                  pipelinedBatches: pipelined)
               .run());
     } catch (err, st) {
       return 'exception: $err\n$st';
@@ -170,17 +172,27 @@ void main() {
 
   final bool jitA64 =
       PipeDynamicRuntime.isAvailable && Environment.host().arch == Arch.aarch64;
-  for (final (int n, int backend) in <(int, int)>[
-    for (final int n in <int>[1, 2, 4, 8])
-      for (final int backend in <int>[
-        BLContextThreadingBackend.kIsolates,
-        BLContextThreadingBackend.kNativeThreads
-      ])
-        (n, backend),
+  // Mode A (isolates), mode B variants B1 (native threads), B2 (hybrid:
+  // jobs on isolates, bands on native threads) and B3 (pipelined batches,
+  // with B1 or B2 jobs).
+  for (final (int n, int backend, bool pipelined) in <(int, int, bool)>[
+    for (final int n in <int>[1, 2, 4, 8]) ...<(int, int, bool)>[
+      (n, BLContextThreadingBackend.kIsolates, false),
+      (n, BLContextThreadingBackend.kNativeThreads, false),
+    ],
+    for (final int n in <int>[2, 8])
+      (n, BLContextThreadingBackend.kHybrid, false),
+    for (final int n in <int>[1, 4])
+      (n, BLContextThreadingBackend.kNativeThreads, true),
+    for (final int n in <int>[2, 8])
+      (n, BLContextThreadingBackend.kHybrid, true),
   ]) {
-    final String mode = backend == BLContextThreadingBackend.kIsolates
-        ? 'isolates'
-        : 'native threads';
+    final String mode = switch (backend) {
+          BLContextThreadingBackend.kIsolates => 'isolates',
+          BLContextThreadingBackend.kNativeThreads => 'native threads',
+          _ => 'hybrid',
+        } +
+        (pipelined ? ', pipelined' : '');
     test('scenes, thread_count = $n (JIT pipelines, $mode)', () {
       final List<String> expected =
           _upstreamResults('blend2d_context_mt${n}_jit_a64.txt');
@@ -197,11 +209,11 @@ void main() {
         // analytic SrcCopy fills of A8 depend on the alignment of the cell
         // buffer, which differs between the zero buffers of the native
         // workers (e.g. rnd57 with 4 threads fails now and then).
-        if (backend == BLContextThreadingBackend.kNativeThreads &&
+        if (backend != BLContextThreadingBackend.kIsolates &&
             s.key.endsWith(' 3')) {
           continue;
         }
-        final String got = render(s, n, 0, backend);
+        final String got = render(s, n, 0, backend, pipelined);
         if (got != expected[i]) {
           failures.add('${s.key}:\n  got      $got\n  expected ${expected[i]}');
         }

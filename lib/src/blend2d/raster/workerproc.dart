@@ -370,6 +370,27 @@ void processJobsOnly(WorkerContext wc, int batch) {
   workData.resetBatch();
 }
 
+/// `process_work_data()` of a worker isolate of mode B variant B2: the job
+/// phase only (the band phase runs on native threads once every job is
+/// done).
+void _processJobsOnlyWorker(WorkerContext wc, int batch) {
+  final WorkData workData = wc.workData;
+  bool jobsDone = false;
+  try {
+    // The edges of the previous batch were read by its band phase, which
+    // is over (see processWorkData()).
+    workData.startOver();
+    workData.avoidCacheLineSharing();
+    jobsDone = true;
+    _processJobs(wc, batch);
+  } catch (e, st) {
+    lastWorkerError = '$e\n$st';
+    workData.accumulateErrorFlag(BLContextErrorFlags.kUnknownError);
+    if (!jobsDone) _passJobsBarrier(workData, batch);
+  }
+  _finished(wc, batch);
+}
+
 /// Takes part in the barrier of the job phase without processing jobs (a
 /// worker that failed before reaching it).
 void _passJobsBarrier(WorkData workData, int batch) {
@@ -442,13 +463,32 @@ WorkerContext _workerContextOf(int slot) {
 /// worker isolate when the slot is released).
 void forgetWorkerSlot(int slot) => _isolateWorkers.remove(slot)?.dispose();
 
+/// The synchronization of the worker slot at [slot] (the cached worker
+/// state's when it was built for the slot's current attachment, so that
+/// steady-state batches don't allocate).
+WorkerSynchronization _synchronizationOf(int slot) {
+  final WorkerContext? cached = _isolateWorkers[slot];
+  final int sync = NativeMem.u64(slot + WorkerSlotLayout.kSynchronization);
+  final WorkerSynchronization? s = cached?.workData.synchronization;
+  if (s != null && s.address == sync) return s;
+  return WorkerSynchronization.at(sync);
+}
+
 /// `worker_thread_entry()` - the work function of a worker isolate
 /// (`BLThread.run(rasterWorkerThreadEntry, slot)`, [data] is the address of
 /// the worker's native slot).
-void rasterWorkerThreadEntry(BLThread thread, int data) {
-  final int slot = data;
-  final WorkerSynchronization sync = WorkerSynchronization.at(
-      NativeMem.u64(slot + WorkerSlotLayout.kSynchronization));
+void rasterWorkerThreadEntry(BLThread thread, int data) =>
+    _workerThreadEntry(data, false);
+
+/// The work function of a worker isolate that only takes part in the job
+/// phase (mode B variant B2, doc/design_multithread.md: native threads
+/// process the bands after the job barrier). [data] is the address of the
+/// worker's native slot.
+void rasterJobWorkerThreadEntry(BLThread thread, int data) =>
+    _workerThreadEntry(data, true);
+
+void _workerThreadEntry(int slot, bool jobsOnly) {
+  final WorkerSynchronization sync = _synchronizationOf(slot);
 
   sync.threadStarted();
   WorkerContext? wc;
@@ -459,7 +499,11 @@ void rasterWorkerThreadEntry(BLThread thread, int data) {
     wc = _workerContextOf(slot);
     wc.chaos = NativeMem.u32(slot + WorkerSlotLayout.kChaosSeed);
     batch = wc.workData.acquireBatch();
-    processWorkData(wc, batch);
+    if (jobsOnly) {
+      _processJobsOnlyWorker(wc, batch);
+    } else {
+      processWorkData(wc, batch);
+    }
     NativeMem.setU64(slot + WorkerSlotLayout.kBatchCounter,
         NativeMem.u64(slot + WorkerSlotLayout.kBatchCounter) + 1);
   } catch (e, st) {

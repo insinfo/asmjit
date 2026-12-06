@@ -149,6 +149,12 @@ final class NativeArena {
     for (final int raw in _raw) {
       ffi.calloc.free(Pointer<Uint8>.fromAddress(raw));
     }
+    abandon();
+  }
+
+  /// Forgets all blocks without freeing them (the port's addition: memory
+  /// that other threads may still read is leaked instead of freed).
+  void abandon() {
     _raw.clear();
     _data.clear();
     _size.clear();
