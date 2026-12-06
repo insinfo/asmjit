@@ -23,11 +23,24 @@
 //
 // NOTE: [EdgeArena] is a private copy of `ArenaAllocator` semantics for the
 // raster engine, to be unified with blend2d/support/ once it's ported.
+//
+// Region mode (asynchronous rendering, doc/design_multithread.md "Regiões
+// de memória", phase 0.3): [EdgeArena.mem] is an `Int32List` view of a
+// region reserved once per rendering context (support/virtualmemory.dart),
+// shared by every worker, and each worker's arena carves its blocks from
+// its own slice of the region ([EdgeArena.useRegion]). Edge pointers are
+// then word indexes valid in every isolate (and `base + 4 * index` for
+// native code) and never move. Blocks are placed exactly as in list mode
+// (same sizes, same alignment relative to the slice start), so edge vectors
+// are split at the same points; a slice that is too small to hold a new
+// block throws [EdgeArenaExhausted] (upstream's `BL_ERROR_OUT_OF_MEMORY`).
+// The synchronous rendering context keeps the growable list.
 import 'dart:typed_data';
 
 import '../core/geometry.dart';
 import '../core/result.dart';
 import '../pipeline/pipedefs.dart' show A8Info;
+import '../support/virtualmemory.dart';
 
 // `A8Info` and `BL_PIPE_PIXELS_PER_ONE_BIT` are defined by the pipeline
 // (blend2d/pipeline/pipedefs_p.h); re-exported for the rasterizer users.
@@ -87,6 +100,16 @@ int packCountAndSignBit(int count, int signBit) {
 // bl::ArenaAllocator (subset)
 // ===========================
 
+/// Thrown by [EdgeArena] in region mode when its slice can't hold a new block
+/// (upstream's allocator returns `nullptr`, reported as
+/// `BL_ERROR_OUT_OF_MEMORY`).
+final class EdgeArenaExhausted implements Exception {
+  const EdgeArenaExhausted();
+
+  @override
+  String toString() => 'EdgeArenaExhausted';
+}
+
 /// Arena memory allocator (`ArenaAllocator`) holding edge vectors - see the
 /// file header for the memory model.
 ///
@@ -119,6 +142,13 @@ final class EdgeArena {
 
   // Words of `mem` used by blocks.
   int _memUsed = 4;
+
+  // Region mode: the slice of `mem` this arena owns (word indexes; `_sliceEnd`
+  // is 0 in list mode) and the committed part of it (Windows).
+  int _sliceStart = 0;
+  int _sliceEnd = 0;
+  int _committedEnd = 0;
+  VirtualRegion? _region;
 
   /// Pointer in the current block (word index).
   int _ptr = 0;
@@ -212,8 +242,45 @@ final class EdgeArena {
     _blockNext.clear();
     _blockSizeBytes.clear();
     _blockData.clear();
-    _memUsed = 4;
+    _memUsed = _sliceStart + 4;
   }
+
+  /// Switches to region mode (see the file comment): [regionMem] is a view
+  /// of the whole region and the arena uses the words [sliceStart] (a
+  /// multiple of 16, a slice starting at 0 never returns `nullptr` as its
+  /// first block starts at word 4) to [sliceEnd]. [region] commits pages on
+  /// hosts that need it. All blocks are forgotten.
+  void useRegion(Int32List regionMem, int sliceStart, int sliceEnd,
+      [VirtualRegion? region]) {
+    assert((sliceStart & 15) == 0 && sliceEnd <= regionMem.length);
+    mem = regionMem;
+    _sliceStart = sliceStart;
+    _sliceEnd = sliceEnd;
+    _committedEnd = sliceStart;
+    _region = region;
+    reset();
+  }
+
+  /// Switches back to list mode (a new growable list, all blocks are
+  /// forgotten).
+  void useList() {
+    if (_sliceEnd == 0) return;
+    mem = Int32List(1024);
+    _sliceStart = 0;
+    _sliceEnd = 0;
+    _committedEnd = 0;
+    _region = null;
+    reset();
+  }
+
+  /// Whether the arena uses a slice of a shared region.
+  bool get isRegion => _sliceEnd != 0;
+
+  /// Words of the slice used by blocks (region mode).
+  int get sliceUsedWords => _memUsed - _sliceStart;
+
+  /// Words of the slice (region mode; 0 in list mode).
+  int get sliceWords => _sliceEnd - _sliceStart;
 
   /// `clear()`: invalidates all allocations and moves the current block
   /// pointer to the first block (keeps the blocks).
@@ -244,6 +311,14 @@ final class EdgeArena {
     final p = _ptr;
     _ptr += size >> 2;
     return p;
+  }
+
+  /// `align(alignment)` - aligns the current pointer to [alignment] bytes
+  /// (relative to the start of `mem`, which stands for a 64-byte aligned
+  /// address).
+  void align(int alignment) {
+    final p = _alignUp(_ptr, alignment);
+    _ptr = p < _end ? p : _end;
   }
 
   /// `save_state()`.
@@ -377,7 +452,20 @@ final class EdgeArena {
     final base = _alignUp(_memUsed, 16);
     final data = base + (kBlockSize >> 2);
     final required = base + ((finalBlockSize + 3) >> 2);
-    if (required > mem.length) {
+    if (_sliceEnd != 0) {
+      if (required > _sliceEnd) throw const EdgeArenaExhausted();
+      if (required > _committedEnd) {
+        final region = _region;
+        if (region != null && VirtualRegion.needsCommit) {
+          if (!region.commit(
+              _committedEnd * 4, (required - _committedEnd) * 4)) {
+            throw const EdgeArenaExhausted();
+          }
+        }
+        _committedEnd = (required + VirtualRegion.kGranularity ~/ 4 - 1) &
+            ~(VirtualRegion.kGranularity ~/ 4 - 1);
+      }
+    } else if (required > mem.length) {
       var newLength = mem.length * 2;
       while (newLength < required) {
         newLength *= 2;
