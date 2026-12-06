@@ -1,6 +1,6 @@
 # Design: renderização multithread do `BLContext` (isolates e threads nativas)
 
-**Status**: proposta (2026-12-05). Nada aqui está implementado.
+**Status**: proposta (2026-12-05); implementação registrada nas §13 (modo B) e §14 (fases 0.3, 1, 2 e integração).
 **Escopo**: o modo assíncrono do contexto raster do Blend2D (`thread_count > 0` em `BLContextCreateInfo`) no port Dart, em dois modos de execução pedidos pelo dono do projeto:
 
 - **Modo A — isolates com memória nativa compartilhada.** Workers são isolates Dart do mesmo grupo. Comandos, jobs, arestas e pixels ficam em memória nativa (`malloc`/`mmap`), visível a todos os isolates do processo. A coordenação usa atomics e espera/despertar por endereço (futex), chamados via FFI.
@@ -1113,6 +1113,115 @@ Leitura: o `fill_analytic` nativo sozinho dá 1,0–2,1× sobre o rasterizador D
 
 ### 13.5 Pendências
 
-- Consumir os lotes da Fase 1 (o `RenderBatch` Dart em memória nativa) no lugar da ponte; jobs em isolates (B2) e lotes em pipeline (B3).
+- ~~Consumir os lotes da Fase 1 no lugar da ponte~~ (feito, §14.1); jobs em isolates (B2) e lotes em pipeline (B3).
 - `fetch_func != nullptr` (dois estágios) continua `TODO`, como no upstream.
 - Matcher SIMD do `process_band` e bandas por FAA global (Fase 5).
+
+## 14. Achados da implementação — Fases 0.3, 1 e 2 e integração com o modo B (2026-12-05)
+
+> Seção acrescentada pela implementação do modo assíncrono (lotes, jobs, modo A) e da sua ligação com a fase de bandas nativa da §13. As seções 1–12 continuam sendo a proposta.
+
+### 14.1 O que existe
+
+- **Fase 0.3**: `EdgeArena` com modo região (`raster/edgestorage.dart`): uma região de memória virtual reservada por anexação do contexto (`support/virtualmemory.dart`: `mmap` com `MAP_NORESERVE`; `VirtualAlloc` reserve + commit sob demanda no Windows), uma fatia por worker (fatia 0 = thread do usuário). Os blocos lógicos ficam nas mesmas posições relativas do modo lista, então os vetores de arestas são divididos nos mesmos pontos do upstream; fatia esgotada → `EdgeArenaExhausted` → `BL_ERROR_OUT_OF_MEMORY`. Fatias de 256 MiB (64 bits) / 16 MiB (32 bits), reduzidas pela metade até 1 MiB se a reserva falhar. O contexto síncrono continua com a lista Dart. `support/nativearena.dart`: arena de memória nativa (blocos de 128 KiB) para lote, filas, jobs, estados e `FetchData`.
+- **Fase 1** (port fiel de `renderbatch_p.h`, `renderqueue_p.h`, `rendercommand_p.h`, `renderjob_p.h`, `renderjobproc_p.h`, `rendercommandprocasync_p.h`, `workermanager*`, `workerproc.cpp`, `workersynchronization*`, estados compartilhados de `statedata_p.h` e os ramos `kAsync` de `rastercontext.cpp`):
+  - `raster/mtlayout.dart`: **a definição única** do layout nativo (`RenderCommand` 64 B, `RenderCommandQueue` com o `signature[256]` do port no fim, `RenderJob*`, `RenderBatch`, `Shared*State`, `RenderFetchData`, registro da máscara, `WorkerSynchronization`, slot do worker). Conferido com `offsetof()` do upstream (`tool/upstream_blend2d/mtlayout_dump.cpp` → `test/blend2d/mt/mtlayout_test.dart`, 101 membros). `raster/native/nativebatchlayout.dart` agora deriva dele (o código gerado da §13 foi regenerado).
+  - `raster/workermanager.dart`, `workersynchronization.dart` (futex e portável, espera em fatias de 1 s com *watchdog* opcional), `workerproc.dart`, `rendercommandprocasync.dart`, `renderjob.dart`, `renderjobproc.dart`, `rastercontext_async.dart` (`part` de `rastercontext.dart`: enqueue, retenção de `FetchData` por `batch_id`, `handle_queues_full_or_pools_exhausted`, `flush_render_batch`, jobs de geometria e stroke, estados compartilhados).
+  - `raster/mtfetchdata.dart`: a `RenderFetchData` Dart é escrita uma vez por lote na arena (cabeçalho + `FetchData` no layout `PipeLayout.p64`); workers de referência a decodificam de volta (views tipadas da mesma memória, cache por lote).
+  - `raster/mtpipeline.dart`: chamada de pipelines pelos workers — JIT por endereço (FFI *leaf*, `ContextData`/`FillData` escritos em scratch nativo do worker, bits invertidos in-place no AArch64 como o `JitPipelineCall`), referência resolvida pela `Signature` no `PipeStaticRuntime` do isolate.
+- **Fase 2 (modo A)**: os workers 1..n são isolates do pool global (`rasterWorkerThreadEntry` é função embutida do pool). Cada isolate monta o seu `WorkData` a partir do slot nativo (região de arestas, destino, bandas) e o guarda em cache por slot + id da anexação; o laço não aloca por comando/banda (alocações pequenas por job e por lote: views e o caminho do job). `BLContext.warmUpThreads(n)`; `BLContextCreateInfo.threadCount` com a semântica do upstream; `threadingBackend` (`kAuto`, `kIsolates`, `kNativeThreads`).
+- **Integração com o modo B**: com `kNativeThreads` (ou `kAuto` em hosts com JIT, fase de bandas nativa e threads nativas) o flush processa os jobs na thread do usuário e roda a fase de bandas gerada (`NativeBandPhase`, extraída do `NativeBandRenderer`) na thread do usuário + threads nativas, sobre o mesmo `RenderBatch` (variante B1). O `NativeBandRenderer` fica só como ponte de contextos síncronos.
+
+### 14.2 Validação
+
+- `tool/upstream_blend2d/context_dump.cpp`: `CONTEXT_DUMP_THREADS=N` e `CONTEXT_DUMP_SET=mt` (98 cenas novas: vários lotes de 10240 comandos, centenas de jobs de path/stroke/forma, texto > 256 bytes, estilos reutilizados entre lotes, máscaras com alpha global, save/restore e clip atravessando flushes, imagens altas/largas/minúsculas, aleatórias com flush) com as operações compactas `MANY`, `FL` e `LTX`. Dados: `blend2d_context_mtscenes.txt` e `blend2d_context_mt{1,2,4,8}[_jit_a64].txt` (`tool/gen_blend2d_data.dart contextmt|contextmtjit`).
+- `test/blend2d/mt/context_mt_test.dart` (≈2 min): 594 cenas (496 + 98) × N ∈ {1, 2, 4, 8}:
+  - pipelines de referência, workers isolates: **594/594 iguais ao upstream MT** com o mesmo N (exceto `mt_size_1` em PRGB32, que tem UB do upstream — divisão por zero em `init_pattern_affine` com área de altura 0);
+  - pipelines JIT (AArch64), isolates: **iguais ao upstream MT JIT** em todas as cenas (excluídas as que dependem do alinhamento do destino no próprio upstream: `rnd30`/`mt_rnd3` em A8, e as `nondeterministic` dos dados);
+  - pipelines JIT, threads nativas: iguais em todas as cenas não-A8 (A8 pulado: o SrcCopy analítico A8 do JIT do upstream depende do alinhamento do buffer de células, que muda entre os zero buffers dos workers nativos);
+  - hosts com JIT que não são AArch64 (x86-64/Rosetta): pixels do JIT com 4 threads = síncrono, exceto A8;
+  - teste de caos (atrasos aleatórios antes de cada job, banda e barreira; 9 cenas × 3 sementes × N ∈ {2, 4, 8}): sem diferenças;
+  - libm reproduzida também nos isolates (tabela nativa ordenada, instalada em cada worker do pool).
+- **Upstream MT × upstream síncrono** (medido): os pixels só diferem em `blit_7` (XRGB32, A8) e `mt_styles_4` (A8) — `FillBoxMaskA` com alpha global: o assíncrono escolhe `kVMaskA8WithoutGA` com alpha 255 e `kVMaskA8WithGA` com alpha < 255; o síncrono faz o contrário e ignora o alpha global (confirma o achado da §13.3; o port segue cada modo). Os demais casos diferem só nos códigos de resultado/flags: no MT os jobs reportam erros pelas flags e o pipeline é resolvido antes das arestas existirem (`NOT_IMPLEMENTED` de comp ops mesmo quando a geometria some). Os fills de caixa divididos por banda (inclusive radial/cônico) deram os mesmos pixels: o risco da §2.8 não apareceu.
+
+### 14.3 Bugs do upstream provados (patches em `tool/upstream_blend2d/patches/`, dados gerados com o upstream corrigido)
+
+1. **`WorkData::revert_edge_builder()` não restaura o fim do bloco da arena** (`workdata_revert_edge_builder.diff`): o edge builder aloca vetores ascendentes a partir do fim do bloco, mas `save_state()` guarda só `_ptr` e `restore_state()` repõe `_end` no fim do bloco. No síncrono a arena é limpa a cada fill; no assíncrono, depois de um revert (render call ou job que falha), os próximos vetores ascendentes sobrescrevem os de comandos gravados antes no lote. O upstream lê arestas lixo e **trava** (`CONTEXT_DUMP_SET=mt CONTEXT_DUMP_THREADS=1`, cena `mt_state_2`, SIGSEGV; com ASAN, `BUS` em `fill_analytic`). O port salva e restaura o fim do bloco.
+2. **`SyncWorkState` restaura só `_clip_box_d`** (`rastercontext_sync_work_state.diff`): os jobs que a thread do usuário processa trocam o clip do edge builder dela; depois do lote o `_clip_box_i` fica o do último job processado, e com 2+ threads isso depende do escalonamento (as cenas `mt_state_*` variavam de execução para execução com 8 threads). O port restaura com `set_clip_box()`.
+3. Não-bug, mas registrado: com threads nativas o resultado A8 do JIT pode variar com o alinhamento do zero buffer (mesma causa do bug já conhecido do SrcCopy A8).
+
+### 14.4 Desvios do port (sem efeito nos pixels)
+
+- Jobs de path carregam cópia do path na arena do lote (o upstream retém o `BLPathImpl`).
+- Texto: as arestas são construídas pela thread do usuário com a semântica do job do upstream (o pipeline é resolvido primeiro; erros de shaping/arestas não voltam como resultado).
+- `RenderCommand::_source` aponta para o `pipeline_data` da `RenderFetchData` nativa (o que a fase de bandas nativa lê); o handle da `RenderFetchData` Dart fica no campo `style`.
+- Buffers não nativos (dados externos de pattern/máscara) e LUTs de gradiente são copiados para a arena do lote; destinos que não estão em memória nativa renderizam síncrono.
+- O contexto tem uma só tabela virtual; as funções internas despacham por `is_sync()`.
+- Back-pressure extra: flush quando a fatia 0 de arestas passa de 75%.
+
+### 14.5 Desempenho
+
+`tool/bench_blend2d_context.dart` (AOT) × `tool/upstream_blend2d/context_bench.cpp` (`threads=N size=128`), M4 (10 núcleos), 512×512 PRGB32, 20 000 chamadas (2 000 de texto), melhor de 2 execuções; máquina com outros processos (oscilação de ~10–20%). Workers do port aquecidos com `BLContext.warmUpThreads`. Chamadas por segundo e, entre parênteses, o ganho sobre `thread_count = 0` do mesmo lado (no port com JIT o síncrono ainda usa o `JitPipelineCall`, que copia a `FetchData` a cada chamada; por isso `t=1` já ganha 1,2–2×).
+
+**JIT** (chamadas/s; entre parênteses o ganho sobre thread_count = 0 do mesmo lado)
+
+| carga | lado | t=0 | t=1 | t=2 | t=4 | t=8 |
+|---|---|---:|---:|---:|---:|---:|
+| FillRectA solid | upstream | 543 078 (1.0×) | 531 265 (1.0×) | 1 059 675 (2.0×) | 1 580 523 (2.9×) | 1 611 155 (3.0×) |
+| FillRectA solid | port isolates | 390 785 (1.0×) | 499 338 (1.3×) | 907 112 (2.3×) | 1 334 401 (3.4×) | 1 440 092 (3.7×) |
+| FillRectA solid | port nativo | — | 519 710 (1.3×) | 995 867 (2.5×) | 1 352 082 (3.5×) | 1 668 892 (4.3×) |
+| FillRectU linear | upstream | 118 355 (1.0×) | 116 327 (1.0×) | 236 602 (2.0×) | 398 952 (3.4×) | 473 414 (4.0×) |
+| FillRectU linear | port isolates | 93 560 (1.0×) | 108 438 (1.2×) | 214 445 (2.3×) | 357 724 (3.8×) | 451 365 (4.8×) |
+| FillRectU linear | port nativo | — | 115 148 (1.2×) | 231 857 (2.5×) | 384 246 (4.1×) | 527 802 (5.6×) |
+| FillTriangle solid | upstream | 353 970 (1.0×) | 345 110 (1.0×) | 678 337 (1.9×) | 1 013 477 (2.9×) | 1 099 276 (3.1×) |
+| FillTriangle solid | port isolates | 150 522 (1.0×) | 204 069 (1.4×) | 386 772 (2.6×) | 584 283 (3.9×) | 715 180 (4.8×) |
+| FillTriangle solid | port nativo | — | 310 578 (2.1×) | 581 818 (3.9×) | 795 071 (5.3×) | 930 189 (6.2×) |
+| FillPolygon radial | upstream | 193 399 (1.0×) | 185 896 (1.0×) | 377 448 (2.0×) | 603 799 (3.1×) | 767 587 (4.0×) |
+| FillPolygon radial | port isolates | 101 745 (1.0×) | 125 717 (1.2×) | 241 260 (2.4×) | 359 163 (3.5×) | 396 944 (3.9×) |
+| FillPolygon radial | port nativo | — | 175 144 (1.7×) | 326 947 (3.2×) | 414 448 (4.1×) | 521 934 (5.1×) |
+| FillCircle pattern | upstream | 188 201 (1.0×) | 181 352 (1.0×) | 365 891 (1.9×) | 566 345 (3.0×) | 748 238 (4.0×) |
+| FillCircle pattern | port isolates | 88 694 (1.0×) | 107 170 (1.2×) | 208 464 (2.4×) | 312 578 (3.5×) | 387 589 (4.4×) |
+| FillCircle pattern | port nativo | — | 154 300 (1.7×) | 255 856 (2.9×) | 302 572 (3.4×) | 335 627 (3.8×) |
+| StrokeCircle solid | upstream | 161 002 (1.0×) | 150 874 (0.9×) | 293 105 (1.8×) | 499 055 (3.1×) | 591 949 (3.7×) |
+| StrokeCircle solid | port isolates | 61 642 (1.0×) | 66 280 (1.1×) | 128 235 (2.1×) | 210 011 (3.4×) | 253 933 (4.1×) |
+| StrokeCircle solid | port nativo | — | 98 570 (1.6×) | 134 854 (2.2×) | 159 928 (2.6×) | 165 034 (2.7×) |
+| FillText solid | upstream | 155 276 (1.0×) | 142 788 (0.9×) | 276 882 (1.8×) | 348 248 (2.2×) | 416 291 (2.7×) |
+| FillText solid | port isolates | 47 102 (1.0×) | 47 396 (1.0×) | 59 966 (1.3×) | 60 443 (1.3×) | 64 325 (1.4×) |
+| FillText solid | port nativo | — | 55 166 (1.2×) | 59 848 (1.3×) | 55 192 (1.2×) | 45 256 (1.0×) |
+| BlitScaled solid | upstream | 7 408 (1.0×) | 7 086 (1.0×) | 14 200 (1.9×) | 25 607 (3.5×) | 33 015 (4.5×) |
+| BlitScaled solid | port isolates | 7 178 (1.0×) | 7 277 (1.0×) | 13 988 (1.9×) | 25 064 (3.5×) | 33 746 (4.7×) |
+| BlitScaled solid | port nativo | — | 7 367 (1.0×) | 14 273 (2.0×) | 24 795 (3.5×) | 33 180 (4.6×) |
+
+**Referência** (chamadas/s; entre parênteses o ganho sobre thread_count = 0 do mesmo lado)
+
+| carga | lado | t=0 | t=1 | t=2 | t=4 | t=8 |
+|---|---|---:|---:|---:|---:|---:|
+| FillRectA solid | upstream | 116 187 (1.0×) | 118 282 (1.0×) | 231 909 (2.0×) | 358 173 (3.1×) | 367 130 (3.2×) |
+| FillRectA solid | port isolates | 57 904 (1.0×) | 49 816 (0.9×) | 111 352 (1.9×) | 186 261 (3.2×) | 224 157 (3.9×) |
+| FillRectU linear | upstream | 34 174 (1.0×) | 35 121 (1.0×) | 68 026 (2.0×) | 104 981 (3.1×) | 81 520 (2.4×) |
+| FillRectU linear | port isolates | 21 328 (1.0×) | 20 251 (0.9×) | 42 048 (2.0×) | 70 944 (3.3×) | 91 702 (4.3×) |
+| FillTriangle solid | upstream | 147 611 (1.0×) | 145 842 (1.0×) | 283 999 (1.9×) | 412 999 (2.8×) | 358 939 (2.4×) |
+| FillTriangle solid | port isolates | 42 630 (1.0×) | 38 967 (0.9×) | 83 516 (2.0×) | 131 732 (3.1×) | 178 244 (4.2×) |
+| FillPolygon radial | upstream | 82 429 (1.0×) | 78 642 (1.0×) | 163 613 (2.0×) | 256 634 (3.1×) | 196 990 (2.4×) |
+| FillPolygon radial | port isolates | 21 062 (1.0×) | 14 246 (0.7×) | 41 798 (2.0×) | 66 468 (3.2×) | 91 778 (4.4×) |
+| FillCircle pattern | upstream | 38 044 (1.0×) | 37 708 (1.0×) | 62 747 (1.6×) | 112 125 (2.9×) | 124 693 (3.3×) |
+| FillCircle pattern | port isolates | 18 226 (1.0×) | 17 181 (0.9×) | 36 203 (2.0×) | 60 778 (3.3×) | 79 843 (4.4×) |
+| StrokeCircle solid | upstream | 107 752 (1.0×) | 103 882 (1.0×) | 189 565 (1.8×) | 285 092 (2.6×) | 239 106 (2.2×) |
+| StrokeCircle solid | port isolates | 35 923 (1.0×) | 33 842 (0.9×) | 69 061 (1.9×) | 109 338 (3.0×) | 137 488 (3.8×) |
+| FillText solid | upstream | 120 231 (1.0×) | 117 942 (1.0×) | 214 195 (1.8×) | 247 067 (2.1×) | 246 987 (2.1×) |
+| FillText solid | port isolates | 35 590 (1.0×) | 34 319 (1.0×) | 47 442 (1.3×) | 52 259 (1.5×) | 56 483 (1.6×) |
+| BlitScaled solid | upstream | 4 055 (1.0×) | 4 080 (1.0×) | 7 498 (1.8×) | 12 919 (3.2×) | 11 160 (2.8×) |
+| BlitScaled solid | port isolates | 2 560 (1.0×) | 2 467 (1.0×) | 4 951 (1.9×) | 8 300 (3.2×) | 11 102 (4.3×) |
+
+Leitura:
+
+- Formas de 128 px: o port escala como o upstream ou melhor (3,5–6,2× com 8 threads contra 3–4,5× do upstream; o upstream perde escala com 8 threads de referência nesta máquina). Com JIT, o modo B (bandas nativas) fica a 75–110% do upstream em paths e retângulos e o modo A a 50–90%; com pipelines de referência o modo A dá 25–60% do upstream (o rasterizador e os pipelines Dart dominam), mas escala até 4,4×.
+- Texto e strokes pequenos não escalam no modo B (≤ 2,7×): o produtor faz os jobs (variante B1) e o shaping; no modo A os jobs de stroke vão para os isolates (até 4,1×). Texto fica no produtor nos dois modos (≈1,4×).
+- Formas de 32 px (mesma ferramenta, `size=32`): o upstream ganha 2,1–4,4× com 8 threads; o port 3,7–8,9× sobre o seu síncrono com JIT (1,4–4,3× sobre `t=1`), limitado pelo produtor Dart (gravação ≈ 1–2 µs por comando).
+
+### 14.6 Pendências
+
+- Auditoria de alocação nos isolates com o VM service (contador estável por lote) e medida das pausas de GC do grupo.
+- Jobs em isolates com bandas nativas (B2), lotes em pipeline (B3), `flushAsync`.
+- Texto em workers (cache de faces por isolate).
+- Dados MT JIT de x86-64 (só AArch64 tem dados do upstream).
