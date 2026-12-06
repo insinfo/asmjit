@@ -195,8 +195,9 @@ void main() {
         await Process.run(Platform.resolvedExecutable, <String>[
       '--packages=${Platform.packageConfig ?? '.dart_tool/package_config.json'}',
       'test/blend2d/threading/threadpool_exit_main.dart'
-    ]).timeout(const Duration(seconds: 60));
+    ]).timeout(const Duration(minutes: 8));
     expect(r.stdout.toString().trim(), 'workers ready', reason: '${r.stderr}');
     expect(r.exitCode, 0);
-  }, timeout: const Timeout(Duration(minutes: 2)));
+    // A new Dart process (compiling the entry point) takes minutes under QEMU.
+  }, timeout: const Timeout(Duration(minutes: 10)));
 }
