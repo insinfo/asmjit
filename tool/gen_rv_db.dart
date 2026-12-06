@@ -692,6 +692,18 @@ void _generateEmitter(String output, List<String> names,
     ..writeln('mixin RVEmitterExplicit<This extends RVEmitterExplicit<This>> {')
     ..writeln('  /// Emits [instId] (an [RVInstId]) with [ops].')
     ..writeln('  void emit(int instId, List<Object> ops);')
+    ..writeln()
+    ..writeln('  /// The target environment (`environment()`).')
+    ..writeln('  Environment get environment;')
+    ..writeln()
+    ..writeln(
+        '  /// `emit_prolog()`, `emit_epilog()` and `emit_args_assignment()` '
+        'of')
+    ..writeln('  /// `BaseEmitter` (`RVEmitHelper`).')
+    ..writeln('  AsmJitError emitProlog(FuncFrame frame);')
+    ..writeln('  AsmJitError emitEpilog(FuncFrame frame);')
+    ..writeln('  AsmJitError emitArgsAssignment(FuncFrame frame, '
+        'FuncArgsAssignment args);')
     ..writeln();
 
   for (final n in names) {

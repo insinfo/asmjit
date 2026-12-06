@@ -30,9 +30,11 @@ import '../core/emitter_utils.dart';
 import '../core/environment.dart';
 import '../core/error.dart';
 import '../core/fixup.dart';
+import '../core/func.dart';
 import '../core/globals.dart' show AlignMode;
 import 'rv_compress.dart';
 import 'rv_emit.dart';
+import 'rv_emit_helper.dart';
 import 'rv_emitter.dart';
 import 'rv_formatter.dart';
 import 'rv_inst_api.dart';
@@ -48,7 +50,24 @@ class RV64Assembler extends BaseAssembler
   RV64Assembler(super.code);
 
   /// The target environment (`environment()`).
+  @override
   Environment get environment => code.env;
+
+  /// Emits the function prolog described by [frame] (`emit_prolog()`).
+  @override
+  AsmJitError emitProlog(FuncFrame frame) =>
+      RVEmitHelper(this).emitProlog(frame);
+
+  /// Emits the function epilog described by [frame] (`emit_epilog()`).
+  @override
+  AsmJitError emitEpilog(FuncFrame frame) =>
+      RVEmitHelper(this).emitEpilog(frame);
+
+  /// Emits the moves that assign the function arguments [args]
+  /// (`emit_args_assignment()`).
+  @override
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args) =>
+      RVEmitHelper(this).emitArgsAssignment(frame, args);
 
   late final RVEncoder _encoder = RVEncoder(code, currentSection);
 

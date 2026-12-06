@@ -20,6 +20,9 @@
 /// Every instruction goes through `emit()`, which checks and encodes it.
 library;
 
+import '../core/environment.dart';
+import '../core/error.dart';
+import '../core/func.dart';
 import 'rv_inst_db.g.dart';
 import 'rv_operand.dart';
 

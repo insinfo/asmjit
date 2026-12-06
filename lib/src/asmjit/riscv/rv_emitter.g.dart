@@ -14,6 +14,15 @@ mixin RVEmitterExplicit<This extends RVEmitterExplicit<This>> {
   /// Emits [instId] (an [RVInstId]) with [ops].
   void emit(int instId, List<Object> ops);
 
+  /// The target environment (`environment()`).
+  Environment get environment;
+
+  /// `emit_prolog()`, `emit_epilog()` and `emit_args_assignment()` of
+  /// `BaseEmitter` (`RVEmitHelper`).
+  AsmJitError emitProlog(FuncFrame frame);
+  AsmJitError emitEpilog(FuncFrame frame);
+  AsmJitError emitArgsAssignment(FuncFrame frame, FuncArgsAssignment args);
+
   /// `add rd, rs1, rs2`.
   void add(RVGp o0, RVGp o1, RVGp o2) =>
       emit(RVInstId.kAdd, [o0, o1, o2]);
