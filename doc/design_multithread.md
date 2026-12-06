@@ -1049,3 +1049,70 @@ Cada fase termina com testes verdes em todos os hosts do CI e com o `roteiro_ble
 - M. Thomsen. *Announcing Dart 2.15* (isolate groups, `Isolate.exit`), dez/2021. https://dart.dev/blog/announcing-dart-2-15.
 - API: `TransferableTypedData` (2.4), `NativeCallable.listener` (3.1), `NativeCallable.isolateLocal` (3.2), `NativeCallable.isolateGroupBound` (experimental; `--experimental-shared-data` desde 3.14) — https://api.dart.dev.
 - dart-lang/language, *Shared memory multithreading* (proposta), `working/333 - shared memory multithreading/proposal.md`.
+
+---
+
+## 13. Achados da implementação — Fase 3 e backend de threads nativas da Fase 4 (2026-12-05)
+
+> Seção acrescentada pela implementação do modo B (rasterizador de bandas nativo, threads nativas e atomics de ARM32/RISC-V). As seções 1–12 continuam sendo a proposta; o que segue registra o que foi feito, os desvios e o que foi medido.
+
+### 13.1 O que existe
+
+- **`lib/src/blend2d/raster/native/`** (código gerado com o UJIT, x86-64 e AArch64):
+  - `rasteremitter.dart`: `AnalyticRasterizer::prepare()`, `advanceToY()` e `rasterize<OPTIONS>()` emitidos inline (OPTIONS como constantes de geração, `goto` como labels, estado de 32 bits, divisões de 64 bits como o upstream, bits em `BitOrder::kPrivate`: LSB no x86, MSB no AArch64, o que os pipelines JIT leem sem inversão).
+  - `bandemitter.dart`: `CommandProcSync::fill_analytic()` inteiro em código nativo (laço de bandas, arestas ativas, `fill_func` chamado do código gerado).
+  - `bandprocemitter.dart`: `WorkerProc::process_commands()`/`process_band()` e o `CommandProcAsync` inteiro (`fill_box_a`, `fill_box_u` com `init_box_u_8bpc_24x8()` nativo, `fillBoxMaskA`, `fill_analytic` com slots, `advanceToY` e arestas ativas em pool).
+  - `nativebatchlayout.dart`: `RenderCommand` (64 B), `RenderCommandQueue` (com o `signature[256]` da §5.2), `RenderBatch` e o `WorkData` nativo do worker.
+  - `nativesync.dart`: `NativeBandConfig.syncAnalyticFill` (opt-in) faz o contexto síncrono rodar `fill_analytic` dos pipelines JIT no código gerado.
+  - `nativebands.dart`: `NativeBandRenderer`, a ponte até a Fase 1 gravar lotes em memória nativa: grava os comandos do contexto síncrono (caixas, caixas com máscara, analíticos de pipelines JIT) num lote nativo e o processa com `process_bands()` na thread do usuário (worker 0) e em `n − 1` threads nativas (banda `b` no worker `b mod n`, protocolo `thread_done`/`wait_for_threads_to_finish` do upstream). Um comando que não roda nativo faz flush e segue pelo caminho Dart (a ordem é preservada); o lote faz flush em 10240 comandos (`command_queue_limit`).
+- **`lib/src/blend2d/threading/nativethread.dart`**: `BLNativeThreadBackend`, `BLNativeThread`, `blNativeThreadPoolGlobal()`. Threads criadas por FFI (`pthread_create` + `pthread_detach`; `CreateThread` no Windows) cuja rotina de entrada é o laço futex do upstream gerado com o UJIT, sobre o mesmo objeto de thread do backend de isolates (`run()`/`runNative()`/`quit()` do Dart sem mudança). O código gerado chama os atomics do `nativeatomic.dart` por endereço e *shims* de futex gerados (syscall `futex` no Linux, `os_sync_*`/`__ulock_*` no macOS, `WaitOnAddress` no Windows), executa `isb` ao pegar trabalho, aceita timeout ocioso opcional e sinaliza uma palavra `exited` ao sair.
+- **Atomics de ARM32 e RISC-V 64** (`nativeatomic.dart`): `ldrex`/`strex` (`ldrexd`/`strexd`) entre `dmb ish`, `yield`, `isb sy`; AMOs `.aqrl`, laços `lr.aqrl`/`sc.rl`, loads/stores cercados por `fence`, `pause`, `fence.i`. Substituem os 64 mutexes globais nesses hosts. O código (e o de ia32) fica registrado com a desmontagem do LLVM como oráculo (`tool/gen_atomic_goldens.dart` → `test/data/nativeatomic_goldens.txt`); executa só nos jobs QEMU do CI.
+
+### 13.2 Validação
+
+| Camada | Dados | Resultado |
+|---|---|---|
+| `prepare`/`rasterize<OPTIONS>` (6 combinações de opções, bandas) | 3000 linhas de `blend2d_raster_lines.txt` | idênticas (arm64 e x86-64/Rosetta) |
+| `advanceToY` | estados × alvos de todas as linhas preparáveis | idêntico ao Dart |
+| `fill_analytic` síncrono nativo | 662 casos de `blend2d_raster_fill.txt` (células/bits por banda, sobras no zero buffer, máscaras) | idênticos ao upstream |
+| Contexto síncrono + `fill_analytic` nativo | 496 cenas de `blend2d_context.txt` | idênticas ao rasterizador Dart com os mesmos pipelines; no AArch64, idênticas ao upstream com JIT (`blend2d_context_jit_a64.txt`) |
+| Fase de bandas nativa (lote gravado) com 1, 2 e 4 workers | 496 cenas | 495 idênticas ao contexto síncrono; `blit_7` difere por desenho do upstream (§13.3) |
+| Código gerado | x86-64 SysV/Win64 e AArch64, gerado em qualquer host | tamanho + hash registrados (`blend2d_native_band_code.txt`) |
+
+Os fills de caixa divididos por banda (incluindo gradientes radiais e cônicos, com o JIT) deram o mesmo resultado do síncrono em todas as cenas: o risco da §2.8 não apareceu nos dados atuais. O teste de MT × upstream MT continua dependendo dos dumps da Fase 1 (`CONTEXT_DUMP_THREADS`).
+
+### 13.3 Desvios e achados
+
+- **Bug do upstream no `CommandProcAsync::fillBoxMaskA`**: o síncrono escolhe `alpha >= 255 ? kVMaskA8WithGA : kVMaskA8WithoutGA`; o assíncrono escolhe o contrário, então com alpha global < 255 a máscara é tratada como já multiplicada e o alpha global é ignorado. O port segue o assíncrono do upstream (fidelidade ao MT); a cena `blit_7` (máscara com alpha global 0,625) mostra a diferença. Falta provar rodando o upstream MT (depende do `context_dump` com threads).
+- `FillAnalytic.edges` é um índice de palavra de 64 bits na memória de arestas do lote (`edge_base + 4·i`); os elos de `EdgeVector` são os índices de 32 bits do `EdgeArena`. O `_source.fetch_data` aponta direto para a `FetchData` do pipeline; `FillBoxMaskA.mask_image_i` aponta para um registro com `pixel_data`, `stride` e `depth`.
+- A ponte (`NativeBandRenderer`) não retém estilos, máscaras nem imagens de pattern: eles não podem mudar antes do flush. Os LUTs de gradiente (imutáveis depois de preenchidos) são copiados uma vez por lote; a `FetchData` é compartilhada por comandos consecutivos com o mesmo estilo.
+- O laço de `process_band` é o escalar do upstream (sem o *matcher* SIMD); bandas consecutivas por worker continuam desligadas, como no upstream.
+- Threads nativas: sem timeout ocioso por padrão (como o upstream; §6.6 só exige timeout no modo A); a função de saída roda no isolate criador quando ele observa `exited` (assíncrona, como no backend de isolates); o processo termina com threads nativas ociosas (teste com subprocesso). O código gerado nunca é liberado.
+- Hosts sem JIT de 64 bits ou sem futex: `BLNativeThreadBackend.isAvailable == false`; a fase de bandas nativa não é usada (o contexto segue síncrono ou no modo A).
+
+### 13.4 Desempenho
+
+`tool/bench_blend2d_native_bands.dart` (AOT, M4, 512×512 PRGB32, formas de 32 px, pipelines JIT, melhor de 3; máquina com carga de outros processos, então os números oscilam ~10–20%). Chamadas por segundo:
+
+| Carga | síncrono | `fill_analytic` nativo | bandas, 1 worker | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|---:|---:|
+| FillRectA sólido | 1 334 134 | 1 348 163 | 3 540 450 | 4 290 925 | 4 755 112 | 4 814 636 |
+| FillRectU sólido | 480 538 | 478 080 | 2 327 747 | 2 953 337 | 3 163 056 | 3 627 789 |
+| FillRectRot sólido | 327 097 | 517 866 | 699 056 | 997 158 | 1 199 113 | 1 143 511 |
+| FillTriangle sólido | 441 209 | 713 470 | 1 129 944 | 1 572 327 | 1 775 253 | 1 877 229 |
+| FillPolygon sólido | 337 388 | 505 306 | 664 496 | 936 637 | 1 039 771 | 1 087 429 |
+| FillCircle sólido | 270 742 | 410 349 | 473 619 | 625 821 | 659 109 | 655 738 |
+| StrokeCircle sólido | 120 151 | 158 427 | 166 394 | 189 077 | 184 521 | 184 015 |
+| FillText sólido | 48 082 | 54 490 | 46 801 | 52 163 | 47 354 | 41 081 |
+| BlitScaled | 63 899 | 69 582 | 74 362 | 134 534 | 191 907 | 297 111 |
+| FillRectU linear | 399 928 | 398 637 | 861 586 | 1 176 263 | 1 335 916 | 1 393 340 |
+| FillPolygon radial | 100 589 | 209 976 | 291 231 | 261 151 | 279 904 | 576 535 |
+| FillTriangle pattern | 411 540 | 659 652 | 771 159 | 965 997 | 1 008 675 | 1 032 258 |
+
+Leitura: o `fill_analytic` nativo sozinho dá 1,0–2,1× sobre o rasterizador Dart; gravar em lote e rodar a fase de bandas nativa (1 worker) dá até 4,8× (caixas não alinhadas: os fills por banda saem do Dart). Com formas pequenas o produtor Dart (gravação, edge builder, stroker, texto) passa a ser o gargalo e a escala com threads satura em 2–4 workers (≈1,1–1,5× sobre 1 worker; até 4× em `BlitScaled`, onde o pipeline domina). Isso confirma a §7.4: o próximo ganho vem de tirar a fase de jobs do produtor (B2, jobs em isolates) e de lotes em pipeline (B3). Texto não ganha (o shaping e as arestas ficam no produtor).
+
+### 13.5 Pendências
+
+- Consumir os lotes da Fase 1 (o `RenderBatch` Dart em memória nativa) no lugar da ponte; jobs em isolates (B2) e lotes em pipeline (B3).
+- `fetch_func != nullptr` (dois estágios) continua `TODO`, como no upstream.
+- Matcher SIMD do `process_band` e bandas por FAA global (Fase 5).
