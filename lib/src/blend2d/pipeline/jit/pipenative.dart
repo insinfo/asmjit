@@ -225,8 +225,9 @@ abstract final class JitPipelineCall {
 
   /// Distinct mask buffers of the mask commands of a call and the native
   /// addresses of their copies.
-  static final List<Uint8List> _maskData = <Uint8List>[];
-  static final List<int> _maskBase = <int>[];
+  static List<Uint8List?> _maskData = List<Uint8List?>.filled(4, null);
+  static Int64List _maskBase = Int64List(4);
+  static int _maskCount = 0;
 
   static int _allocBlock() {
     assert(checkLayout());
@@ -553,13 +554,26 @@ abstract final class JitPipelineCall {
     }
   }
 
-  /// The index of [data] in [_maskData].
+  /// The index of [data] in [_maskData] (-1 if it is not there).
   static int _maskIndex(Uint8List data) {
-    final List<Uint8List> list = _maskData;
-    for (var i = 0; i < list.length; i++) {
+    final List<Uint8List?> list = _maskData;
+    final int n = _maskCount;
+    for (var i = 0; i < n; i++) {
       if (identical(list[i], data)) return i;
     }
     return -1;
+  }
+
+  /// Appends [data] at the offset [base] of the mask buffer.
+  static void _addMaskData(Uint8List data, int base) {
+    final int n = _maskCount;
+    if (n == _maskData.length) {
+      _maskData = List<Uint8List?>.filled(n * 2, null)..setAll(0, _maskData);
+      _maskBase = Int64List(n * 2)..setAll(0, _maskBase);
+    }
+    _maskData[n] = data;
+    _maskBase[n] = base;
+    _maskCount = n + 1;
   }
 
   /// The number of mask commands of [fillData] that a pipeline reads: from
@@ -592,10 +606,10 @@ abstract final class JitPipelineCall {
     final cmdList = fillData.maskCommandData;
     final cmdFirst = fillData.maskCommandIndex;
     final cmdCount = _maskCommandCount(fillData);
-    final List<Uint8List> maskData = _maskData;
-    final List<int> maskBase = _maskBase;
-    maskData.clear();
-    maskBase.clear();
+    for (var i = 0; i < _maskCount; i++) {
+      _maskData[i] = null;
+    }
+    _maskCount = 0;
     if (cmdCount <= 0) return 0;
 
     var maskBytes = 0;
@@ -605,15 +619,16 @@ abstract final class JitPipelineCall {
       if (data != null && !identical(data, last)) {
         last = data;
         if (_maskIndex(data) < 0) {
-          maskData.add(data);
-          maskBase.add(maskBytes);
+          _addMaskData(data, maskBytes);
           maskBytes += (data.length + 63) & ~63;
         }
       }
     }
+    final List<Uint8List?> maskData = _maskData;
+    final Int64List maskBase = _maskBase;
     final int masks = _masks.ensure(maskBytes + 1).address;
-    for (var i = 0; i < maskData.length; i++) {
-      final Uint8List data = maskData[i];
+    for (var i = 0; i < _maskCount; i++) {
+      final Uint8List data = maskData[i]!;
       final int base = masks + maskBase[i];
       Pointer<Uint8>.fromAddress(base).asTypedList(data.length).setAll(0, data);
       maskBase[i] = base;
@@ -623,14 +638,17 @@ abstract final class JitPipelineCall {
     for (var i = 0; i < cmdCount; i++) {
       final cmd = cmdList[cmdFirst + i];
       final int o = cmds + i * _L.mcSize;
+      final int x1AndType = cmd.x1AndType;
       _u32(o + _L.mcX0, cmd.x0Raw);
-      _u32(o + _L.mcX1AndType, cmd.x1AndType);
+      _u32(o + _L.mcX1AndType, x1AndType);
       final data = cmd.maskData;
+      final int value = cmd.value;
       _u64(
           o + _L.mcValue,
-          data != null && !cmd.isConstMask
-              ? maskBase[_maskIndex(data)] + cmd.value
-              : cmd.value);
+          data != null &&
+                  (x1AndType & MaskCommand.kTypeMask) != MaskCommandType.kCMask
+              ? maskBase[_maskIndex(data)] + value
+              : value);
       _u64(o + _L.mcMaskAdvance, cmd.maskAdvanceRaw);
     }
     return cmdCount;
@@ -647,7 +665,8 @@ abstract final class JitPipelineCall {
       final int o = cmds + i * _L.mcSize;
       cmd.x0Raw = Pointer<Uint32>.fromAddress(o + _L.mcX0).value;
       final data = cmd.maskData;
-      if (data != null && !cmd.isConstMask) {
+      if (data != null &&
+          (cmd.x1AndType & MaskCommand.kTypeMask) != MaskCommandType.kCMask) {
         cmd.value = Pointer<Uint64>.fromAddress(o + _L.mcValue).value -
             _maskBase[_maskIndex(data)];
       }
