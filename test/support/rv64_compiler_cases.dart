@@ -292,6 +292,17 @@ final List<RVCompilerCase> rv64CompilerCases = [
     }
     expect(e.i(args), expected);
   }),
+  for (final preserveFp in [false, true])
+    RVCompilerCase(
+        'StackArgs {Callee, spilled, PreserveFP=${preserveFp ? 'Y' : 'N'}}',
+        (cc, fns) => _stackArgsSpilled(cc, preserveFp), (e) {
+      final args = [for (var k = 1; k <= 16; k++) k * 3 - 7];
+      var expected = 0;
+      for (var k = 0; k < args.length; k++) {
+        expected += (k + 1) * args[k];
+      }
+      expect(e.i(args), expected + 30 * 31 ~/ 2);
+    }),
   RVCompilerCase('StackArgs {Callee, Uint32}', _stackArgsCalleeU32, (e) {
     // The 10th argument is a uint32_t: passed sign extended (-1), it is
     // zero extended into the 64-bit register.
@@ -1269,6 +1280,37 @@ void _stackArgsCallee(rv.RVCompiler cc, RVCallees fns) {
       ..li(t, k + 1)
       ..mul(t, t, args[k])
       ..add(sum, sum, t);
+  }
+  cc
+    ..ret(sum)
+    ..endFunc();
+}
+
+/// 16 integer arguments and 30 more values live at once: the arguments
+/// passed on the stack stay in their slots (`RAStackSlot.kFlagStackArg`,
+/// addressed from `sp` or, with the frame pointer, from the CFA).
+void _stackArgsSpilled(rv.RVCompiler cc, bool preserveFp) {
+  final funcNode = cc.addFunc(_sig(List.filled(16, _i64), _i64));
+  if (preserveFp) funcNode.frame.setPreservedFP();
+  final args = [for (var k = 0; k < 16; k++) cc.newGp('a$k')];
+  for (var k = 0; k < 16; k++) {
+    funcNode.setArg(k, 0, args[k]);
+  }
+  final v = [for (var k = 0; k < 30; k++) cc.newGp('v$k')];
+  for (var k = 0; k < 30; k++) {
+    cc.li(v[k], k + 1);
+  }
+  final sum = cc.newGp('sum');
+  final t = cc.newGp('t');
+  cc.li(sum, 0);
+  for (var k = 0; k < 16; k++) {
+    cc
+      ..li(t, k + 1)
+      ..mul(t, t, args[k])
+      ..add(sum, sum, t);
+  }
+  for (var k = 0; k < 30; k++) {
+    cc.add(sum, sum, v[k]);
   }
   cc
     ..ret(sum)
