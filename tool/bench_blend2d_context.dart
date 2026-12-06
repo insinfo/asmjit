@@ -4,10 +4,16 @@
 // 512x512 PRGB32 image):
 //
 //   dart compile exe tool/bench_blend2d_context.dart -o /tmp/bench_ctx
-//   /tmp/bench_ctx [jit]   (from the repository root)
+//   /tmp/bench_ctx [jit] [threads=N] [backend=isolates|native] [size=S]
+//   (from the repository root)
 //
 // `jit`: the context uses the JIT pipelines (the default of `BLContext`)
-// instead of the reference pipeline (`kDisableJit`).
+// instead of the reference pipeline (`kDisableJit`). `threads=N`:
+// `BLContextCreateInfo.threadCount` (asynchronous rendering; the worker
+// isolates are warmed up first), `backend`: its
+// `BLContextThreadingBackend` (default: auto). `size=S`: the size of the
+// shapes (32 by default). context_bench.cpp takes the same arguments
+// (except `backend`).
 
 import 'dart:typed_data';
 
@@ -40,8 +46,19 @@ const List<String> kStyleNames = <String>[
   'pattern'
 ];
 
-void main(List<String> args) {
-  final bool jit = args.isNotEmpty && args[0] == 'jit';
+Future<void> main(List<String> args) async {
+  final bool jit = args.contains('jit');
+  int threads = 0;
+  int backend = BLContextThreadingBackend.kAuto;
+  double size = 32.0;
+  for (final String a in args) {
+    if (a.startsWith('threads=')) threads = int.parse(a.substring(8));
+    if (a.startsWith('size=')) size = double.parse(a.substring(5));
+    if (a == 'backend=isolates') backend = BLContextThreadingBackend.kIsolates;
+    if (a == 'backend=native')
+      backend = BLContextThreadingBackend.kNativeThreads;
+  }
+  if (threads > 1) await BLContext.warmUpThreads(threads);
   final BLFontFace face = BLFontFace();
   if (face.createFromFile('test/data/fonts/ABeeZee-Regular.ttf') !=
       BLResultCode.kSuccess) {
@@ -65,10 +82,11 @@ void main(List<String> args) {
   }
 
   final BLImage img = BLImage.withSize(w, h, BLFormat.kPRGB32);
-  final BLContextCreateInfo cci =
-      BLContextCreateInfo(flags: jit ? 0 : BLContextCreateFlags.kDisableJit);
+  final BLContextCreateInfo cci = BLContextCreateInfo(
+      flags: jit ? 0 : BLContextCreateFlags.kDisableJit,
+      threadCount: threads,
+      threadingBackend: backend);
 
-  const double size = 32.0;
   const int kCount = 20000;
   final Uint8List text = Uint8List.fromList('Hello World!'.codeUnits);
 

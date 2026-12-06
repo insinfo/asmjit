@@ -4,11 +4,17 @@
 // into a 512x512 PRGB32 image. Built by tool/upstream_blend2d/build.sh like
 // the dump programs; run from the repository root (the text workload loads
 // test/data/fonts/ABeeZee-Regular.ttf).
+//
+//   context_bench [jit] [threads=N] [size=S]
+//
+// `jit`: JIT pipelines; `threads=N`: `thread_count` (asynchronous
+// rendering); `size=S`: the size of the shapes (32 by default).
 
 #include <blend2d/blend2d.h>
 
 #include <chrono>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -41,7 +47,16 @@ static const char* const kShapeNames[] = {
 enum StyleKind { kSolid, kLinear, kRadial, kPattern, kStyleCount };
 static const char* const kStyleNames[] = { "solid", "linear", "radial", "pattern" };
 
-int main() {
+int main(int argc, char** argv) {
+  bool jit = false;
+  uint32_t threads = 0;
+  double size = 32.0;
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "jit") == 0) jit = true;
+    if (strncmp(argv[i], "threads=", 8) == 0) threads = uint32_t(atoi(argv[i] + 8));
+    if (strncmp(argv[i], "size=", 5) == 0) size = atof(argv[i] + 5);
+  }
+
   BLFontFace face;
   if (face.create_from_file("test/data/fonts/ABeeZee-Regular.ttf") != BL_SUCCESS) {
     fprintf(stderr, "run from the repository root\n");
@@ -62,9 +77,9 @@ int main() {
 
   BLImage img(W, H, BL_FORMAT_PRGB32);
   BLContextCreateInfo cci {};
-  cci.flags = BL_CONTEXT_CREATE_FLAG_DISABLE_JIT;
+  cci.flags = jit ? 0u : BL_CONTEXT_CREATE_FLAG_DISABLE_JIT;
+  cci.thread_count = threads;
 
-  const double size = 32.0;
   const int kCount = 20000;
 
   for (int style = 0; style < kStyleCount; style++) {

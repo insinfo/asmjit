@@ -67,6 +67,26 @@ interposition and replayed by the test. Generate the data with the arm64
 build: the x86_64 build interpolates gradient LUTs with SSE2 (not exact,
 the port follows the generic code), which changes two gradient scenes.
 
+### Multithreaded rendering (`CONTEXT_DUMP_THREADS`, `CONTEXT_DUMP_SET=mt`)
+
+`CONTEXT_DUMP_THREADS=N` renders the scenes with upstream's asynchronous
+context (`thread_count = N`); `CONTEXT_DUMP_SET=mt` prints the scenes
+specific to multithreaded rendering (ops `MANY`, `FL`, `LTX`). `dart run
+tool/gen_blend2d_data.dart <build-dir> contextmt` writes
+`blend2d_context_mtscenes.txt` and `blend2d_context_mt<N>.txt` (N = 1, 2, 4,
+8; each configuration runs twice, scenes whose results differ are written
+as `nondeterministic`); `contextmtjit a64` the JIT variants. The data comes
+from upstream patched with `patches/workdata_revert_edge_builder.diff`
+(unpatched upstream crashes in `mt_state_2` with any thread count) and
+`patches/rastercontext_sync_work_state.diff` (unpatched upstream renders
+the `mt_state` scenes differently from run to run with 2+ threads); the
+synchronous output is identical with and without the patches.
+
+`mtlayout_dump.cpp` prints `offsetof()` / `sizeof()` of the asynchronous
+context's structs (`blend2d_mtlayout.txt`, any 64-bit build).
+`context_bench [jit] [threads=N] [size=S]` is the upstream side of
+`tool/bench_blend2d_context.dart`.
+
 ## JIT pipelines (`jit_dump.cpp`)
 
 The library is built with JIT (the default). `jit_dump` prints the offsets
