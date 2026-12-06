@@ -6,6 +6,12 @@
 // not run, the port's BLContext has no asynchronous rendering yet (with
 // BLContextCreateInfo.threadCount > 0 it renders synchronously, so they
 // would measure the "ST" backend again); a note is printed to stderr.
+//
+// Measurement aid (not in upstream): with the environment variable
+// `BL_NOJIT` set the "Blend2D ST" backend renders without JIT pipelines
+// (`BLContextCreateFlags.kDisableJit`, upstream's hidden `0xFFFFFFFF` CPU
+// features value), so the port's and upstream's reference pipelines can be
+// compared (an upstream bl_bench needs the same one-line change).
 library;
 
 import 'dart:io';
@@ -577,7 +583,8 @@ final class BenchApp {
       }
     } else {
       if (isBackendEnabled(BackendKind.kBlend2D)) {
-        final Backend backend = createBlend2dBackend(0);
+        final Backend backend = createBlend2dBackend(
+            0, Platform.environment.containsKey('BL_NOJIT') ? 0xFFFFFFFF : 0);
         runBackendTests(backend, params, json);
 
         // Upstream also runs createBlend2dBackend(2) and (4), see the
