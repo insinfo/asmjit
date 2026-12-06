@@ -34,6 +34,7 @@ import 'result.dart';
 import 'rgba.dart';
 import 'runtime.dart' show BLRuntimeContext;
 import 'var.dart';
+import '../threading/threadpool.dart' show blThreadPoolGlobal;
 
 // BLContext - Constants
 // =====================
@@ -196,7 +197,11 @@ final class BLContextCreateInfo {
   /// Number of worker threads to use for asynchronous rendering, if
   /// non-zero.
   ///
-  /// NOTE: The asynchronous rendering is not ported yet; the port always
+  /// As upstream: 0 renders synchronously, 1 asynchronously with the user
+  /// thread only, N with the user thread and N - 1 workers of the global
+  /// thread pool (isolates in the port, see [BLContext.warmUpThreads] and
+  /// doc/design_multithread.md). The destination must have its pixels in
+  /// native memory (images created by the port do), otherwise the context
   /// renders synchronously.
   int threadCount;
 
@@ -1178,6 +1183,18 @@ final class BLContext extends BLObjectCore {
 
   /// Queries the number of threads that the rendering context uses.
   int get threadCount => _propertyUInt32('thread_count');
+
+  /// Creates the worker isolates that rendering contexts with
+  /// `BLContextCreateInfo.threadCount` = [threadCount] use (`threadCount -
+  /// 1` isolates of the global thread pool) and completes when they run
+  /// (the port's addition, doc/design_multithread.md "Pool de isolates e
+  /// custo de partida"). Returns the number of pooled threads.
+  ///
+  /// Isolates start asynchronously: a context created before its workers
+  /// run still renders correctly (the output only depends on
+  /// `threadCount`), but its first batch waits for them to start.
+  static Future<int> warmUpThreads(int threadCount) =>
+      blThreadPoolGlobal().warmUp(threadCount > 1 ? threadCount - 1 : 0);
 
   /// Queries accumulated errors as flags, see [BLContextErrorFlags].
   int get accumulatedErrorFlags => _propertyUInt32('accumulated_error_flags');
