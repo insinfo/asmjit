@@ -302,6 +302,10 @@ final class NativeBandBatch {
               fetchType <= FetchType.kGradientAnyLast
           ? fetchData.gradient.lut.data
           : null;
+      if (fetchType >= FetchType.kPatternAnyFirst &&
+          fetchType <= FetchType.kPatternAnyLast) {
+        _retained.add(fetchData.pattern.src.pixelData);
+      }
       JitPipelineCall.writeFetchData(fetchType, fetchData, layout,
           ByteData.sublistView(scratch, 0, size), _alloc);
       int fd = _lastFetchData;
@@ -320,6 +324,13 @@ final class NativeBandBatch {
 
   final Uint8List _fetchScratch = Uint8List(1024);
   int _lastFetchData = 0;
+
+  /// The pixel buffers of the pattern sources referenced by native addresses
+  /// in the fetch data of the batch, kept reachable until the batch is
+  /// reset: they are native memory freed by a finalizer, so a pattern the
+  /// caller drops before the flush would otherwise be freed by a GC while the
+  /// commands still point to it (the native band test failed intermittently).
+  final List<Object> _retained = <Object>[];
   TypedData? _lutSource;
 
   /// Whether the [size] bytes (a multiple of 8) of [a] equal the native
@@ -468,6 +479,7 @@ final class NativeBandBatch {
     _edgeWords = 4;
     _luts.clear();
     _lastFetchData = 0;
+    _retained.clear();
   }
 
   void dispose() {

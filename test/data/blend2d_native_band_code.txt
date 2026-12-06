@@ -6,3 +6,5 @@ x64-win fill_analytic_sync 12779 29c6793f18516cd0
 x64-win process_bands 18229 20364fb7f54c379f
 a64 fill_analytic_sync 10560 b2bb23a65b711edc
 a64 process_bands 15328 01c975d8f3d0f2b2
+a64-linux fill_analytic_sync 10432 18630931abc432be
+a64-linux process_bands 15176 bd0158fbdeaed053

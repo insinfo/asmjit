@@ -12,7 +12,18 @@ import 'package:asmjit/src/blend2d/raster/native/nativecodegen.dart';
 final Map<String, Environment> nativeBandTargets = <String, Environment>{
   'x64-sysv': Environment.x64SysV(),
   'x64-win': Environment.x64Windows(),
-  'a64': Environment.aarch64(),
+  // Explicit platforms: `Environment.aarch64()` takes the ABI of the host,
+  // and the Apple ABI reserves x18 (the code differs on Linux/Windows hosts).
+  'a64': const Environment(
+      arch: Arch.aarch64,
+      platform: TargetPlatform.osx,
+      platformABI: PlatformABI.darwin,
+      objectFormat: ObjectFormat.jit),
+  'a64-linux': const Environment(
+      arch: Arch.aarch64,
+      platform: TargetPlatform.linux,
+      platformABI: PlatformABI.gnu,
+      objectFormat: ObjectFormat.jit),
 };
 
 /// Functions: name -> emitter (`uint32_t f(void*)`).

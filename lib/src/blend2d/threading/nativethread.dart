@@ -42,6 +42,7 @@
 
 import 'dart:async';
 import 'dart:ffi';
+import 'dart:typed_data';
 
 import 'package:asmjit/asmjit.dart';
 import 'package:ffi/ffi.dart' as ffi;
@@ -165,6 +166,20 @@ void _call(NativeGpGen g, int address, List<BaseReg> args, {BaseReg? ret32}) {
   g.callPtrArgs(fn, args, ret32: ret32);
 }
 
+/// The address of the stack area [mem] (`uc.newStack`) in [dst]. On x86
+/// `lea` takes it as a memory operand; on AArch64 the UniCompiler's `lea`
+/// uses the base register of the memory operand, which for a stack area is
+/// the area's virtual register (no type: the register allocator asserts), so
+/// the address is taken with upstream's `load_address_of()` construct
+/// (`adr dst, mem`, rewritten by the A64 RA pass into `add dst, sp, offset`).
+void _stackAddress(UniCompiler uc, BaseReg dst, BaseMem mem) {
+  if (uc.isX86Family) {
+    uc.lea(dst, mem);
+  } else {
+    uc.cc.emit(A64InstId.kAdr, <Object>[dst, mem]);
+  }
+}
+
 BaseReg _imm64(NativeGpGen g, int v) {
   final BaseReg r = g.g64('imm');
   g.mov(r, Imm(v));
@@ -205,7 +220,7 @@ void _emitFutexWait(UniCompiler uc, FutexBackend backend, Map<String, int> os) {
         g.udiv(sec, timeout, million);
         g.umod(ns, timeout, million);
         g.mul(ns, ns, const Imm(1000));
-        uc.lea(tsPtr, ts);
+        _stackAddress(uc, tsPtr, ts);
         g.store64(tsPtr, 0, sec);
         g.store64(tsPtr, 8, ns);
         _call(g, os['syscall']!, <BaseReg>[
@@ -277,7 +292,7 @@ void _emitFutexWait(UniCompiler uc, FutexBackend backend, Map<String, int> os) {
       {
         final BaseMem cmp = uc.newStack(8, 8, 'compare');
         final BaseReg cmpPtr = g.g64('cmp');
-        uc.lea(cmpPtr, cmp);
+        _stackAddress(uc, cmpPtr, cmp);
         g.store32(cmpPtr, 0, value);
         // Milliseconds, INFINITE without a timeout.
         final BaseReg ms = g.g64('ms');
@@ -652,4 +667,46 @@ BLInternalThreadPool _createGlobalNativePool() {
     }
   });
   return pool;
+}
+
+/// Assembles the futex shims of [backend] for [env] (any x86-64 or AArch64
+/// target, not necessarily the host) with fake OS function addresses: a
+/// regression check of code paths that only run on other hosts (e.g. the
+/// Linux `syscall` path on a macOS host). Returns the machine code of
+/// `wait`, `wake_one` and `wake_all`.
+Map<String, Uint8List> debugAssembleFutexShims(
+    Environment env, FutexBackend backend) {
+  const List<String> names = <String>[
+    'syscall',
+    'WaitOnAddress',
+    'WakeByAddressSingle',
+    'WakeByAddressAll',
+    'os_sync_wait_on_address',
+    'os_sync_wait_on_address_with_timeout',
+    'os_sync_wake_by_address_any',
+    'os_sync_wake_by_address_all',
+    '__ulock_wait',
+    '__ulock_wake',
+  ];
+  final Map<String, int> os = <String, int>{
+    for (int i = 0; i < names.length; i++)
+      names[i]: 0x0000000104A30000 + i * 64,
+  };
+  return <String, Uint8List>{
+    'wait': NativeCodeGen.assemble(
+        env,
+        NativeCodeGen.sig(<TypeId>[TypeId.uintPtr, TypeId.uint32, TypeId.int64],
+            TypeId.uint32),
+        (UniCompiler uc, FuncNode f) => _emitFutexWait(uc, backend, os)),
+    'wake_one': NativeCodeGen.assemble(
+        env,
+        NativeCodeGen.sig(<TypeId>[TypeId.uintPtr]),
+        (UniCompiler uc, FuncNode f) =>
+            _emitFutexWake(uc, backend, os, all: false)),
+    'wake_all': NativeCodeGen.assemble(
+        env,
+        NativeCodeGen.sig(<TypeId>[TypeId.uintPtr]),
+        (UniCompiler uc, FuncNode f) =>
+            _emitFutexWake(uc, backend, os, all: true)),
+  };
 }
