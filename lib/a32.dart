@@ -1,5 +1,5 @@
-/// AsmJit AArch32 (A32, ARM state) backend: registers, operands and the
-/// assembler.
+/// AsmJit AArch32 (A32, ARM state) backend: registers, operands, the
+/// assembler, the builder and the compiler.
 ///
 /// Upstream asmjit has no AArch32 backend (only the instruction database
 /// `db/isa_aarch32.json`); this one is generated from that database and
@@ -18,6 +18,8 @@ library;
 
 export 'src/asmjit/arm32/a32.dart';
 export 'src/asmjit/arm32/a32_assembler.dart';
+export 'src/asmjit/arm32/a32_builder.dart';
+export 'src/asmjit/arm32/a32_compiler.dart';
 export 'src/asmjit/arm32/a32_emit.dart'
     show A32EmitError, encodeAArch32Imm, decodeAArch32Imm, a32EncodeOne;
 export 'src/asmjit/arm32/a32_emitter.dart';

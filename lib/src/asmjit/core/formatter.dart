@@ -22,6 +22,7 @@ import 'dart:typed_data';
 import '../arm/a64_builder.dart';
 import '../arm/a64_code_builder.dart';
 import '../arm/a64_formatter.dart';
+import '../arm32/a32_builder.dart';
 import '../arm32/a32_formatter.dart';
 import '../riscv/rv_formatter.dart';
 import '../x86/x86.dart';
@@ -568,6 +569,7 @@ abstract final class Formatter {
         A64CodeBuilder() => builder.env.arch,
         X86Builder() => builder.code.env.arch,
         A64Builder() => builder.code.env.arch,
+        A32Builder() => builder.code.env.arch,
         _ => throw AsmJitException(AsmJitError.invalidArch, 'builder'),
       };
 

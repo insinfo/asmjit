@@ -122,7 +122,14 @@ export 'src/asmjit/arm32/a32.dart'
         A32OffsetMode,
         A32Mem;
 export 'src/asmjit/arm32/a32_assembler.dart';
+export 'src/asmjit/arm32/a32_builder.dart';
+export 'src/asmjit/arm32/a32_compiler.dart';
 export 'src/asmjit/arm32/a32_emit.dart' show A32EmitError;
+export 'src/asmjit/arm32/a32_emit_helper.dart'
+    show A32EmitHelper, A32EmitterTarget, a32RegOf;
+export 'src/asmjit/arm32/a32_func.dart';
+export 'src/asmjit/arm32/a32_rapass.dart' show A32RAPass, a32EmitMovImm32;
+export 'src/asmjit/arm32/a32_serializer.dart';
 export 'src/asmjit/arm32/a32_emitter.dart';
 export 'src/asmjit/arm32/a32_formatter.dart';
 export 'src/asmjit/arm32/a32_inst_api.dart';
