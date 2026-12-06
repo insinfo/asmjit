@@ -1333,6 +1333,7 @@ final class EdgeBuilder {
     final bb = _storage.boundingBox;
     bb.reset(_minI(bb.x0, _bboxX0), _minI(bb.y0, _bboxY0),
         _maxI(bb.x1, _bboxX1), _maxI(bb.y1, _bboxY1));
+    _storage.mergeFillBounds(_bboxY0, _bboxY1);
   }
 
   // Begin & End

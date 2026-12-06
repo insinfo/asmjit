@@ -142,12 +142,20 @@ BLResult fillAnalytic(WorkData workData, DispatchData dispatchData, int alpha,
       workData, dispatchData, alpha, edgeStorage, fillRule, fetchData);
   if (nativeResult != null) return nativeResult;
 
+  // The port's deviation: the bounds of the edges of this fill instead of
+  // upstream's bounding box, which accumulates all fills (see
+  // `EdgeStorage.fillY0`); the other bands and rows have no edges and no
+  // cells, so the pixels are the same.
+  if (edgeStorage.isFillEmpty || edgeStorage.fillY0 >= edgeStorage.fillY1) {
+    workData.workZone.clear();
+    return BLResultCode.kSuccess;
+  }
+
   final int bandHeight = edgeStorage.bandHeight;
   final int bandHeightMask = bandHeight - 1;
 
-  final int yStart = edgeStorage.boundingBox.y0 >>> A8Info.kShift;
-  final int yEnd =
-      (edgeStorage.boundingBox.y1 + A8Info.kMask) >>> A8Info.kShift;
+  final int yStart = edgeStorage.fillY0 >>> A8Info.kShift;
+  final int yEnd = (edgeStorage.fillY1 + A8Info.kMask) >>> A8Info.kShift;
 
   final int requiredWidth = _alignUp(
       workData.dstSize.w + 1 + kBLPipePixelsPerOneBit, kBLPipePixelsPerOneBit);
@@ -166,8 +174,8 @@ BLResult fillAnalytic(WorkData workData, DispatchData dispatchData, int alpha,
 
   final mem = workData.workZone.mem;
   final bandEdges = edgeStorage.bandEdges;
-  int bandId = edgeStorage.bandStartFromBBox();
-  final int bandEnd = edgeStorage.bandEndFromBBox();
+  int bandId = edgeStorage.bandStartFromFillBounds();
+  final int bandEnd = edgeStorage.bandEndFromFillBounds();
 
   final int dstWidth = workData.dstSize.w;
 

@@ -511,6 +511,11 @@ final class EdgeStorage {
   /// Bounding box in fixed-point.
   final BLBoxI _boundingBox = BLBoxI();
 
+  /// The port's addition: the vertical bounds (fixed-point) of the edges
+  /// added since the last synchronous analytic fill (see [fillY0]).
+  int _fillY0 = _kIntMax;
+  int _fillY1 = _kIntMin;
+
   /// `EdgeStorage()`.
   EdgeStorage() {
     reset();
@@ -581,6 +586,45 @@ final class EdgeStorage {
   /// `reset_bounding_box()`.
   void resetBoundingBox() {
     _boundingBox.reset(_kIntMax, _kIntMax, _kIntMin, _kIntMin);
+    resetFillBounds();
+  }
+
+  /// The top of the edges added since the last [resetFillBounds] (the
+  /// port's addition): upstream's synchronous context never resets
+  /// [boundingBox] after an analytic fill (only the asynchronous one does),
+  /// so it grows with every fill and each synchronous fill visits the bands
+  /// and rows of all previous fills - where nothing is rendered, as their
+  /// edges were consumed. `CommandProcSync::fill_analytic` uses these bounds
+  /// instead (same pixels); [boundingBox] keeps upstream's value, which
+  /// decides whether a fill is attempted at all (its result code).
+  int get fillY0 => _fillY0;
+
+  /// The bottom of the edges added since the last [resetFillBounds].
+  int get fillY1 => _fillY1;
+
+  /// Whether no edges were added since the last [resetFillBounds].
+  bool get isFillEmpty => _fillY0 == _kIntMax;
+
+  /// Merges the vertical bounds of new edges (with the bounding box).
+  void mergeFillBounds(int y0, int y1) {
+    if (y0 < _fillY0) _fillY0 = y0;
+    if (y1 > _fillY1) _fillY1 = y1;
+  }
+
+  /// Resets the bounds returned by [fillY0] and [fillY1].
+  void resetFillBounds() {
+    _fillY0 = _kIntMax;
+    _fillY1 = _kIntMin;
+  }
+
+  /// [bandStartFromBBox] of the fill bounds.
+  int bandStartFromFillBounds() =>
+      (_fillY0 & 0xFFFFFFFF) >>> _fixedBandHeightShift;
+
+  /// [bandEndFromBBox] of the fill bounds.
+  int bandEndFromFillBounds() {
+    final e = ((_fillY1 & 0xFFFFFFFF) >>> _fixedBandHeightShift) + 1;
+    return e < _bandCount ? e : _bandCount;
   }
 
   /// `bandStartFromBBox()`.

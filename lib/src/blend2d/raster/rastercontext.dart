@@ -2441,6 +2441,7 @@ BLResult _fillClippedEdges(BLRasterContextImpl ctxImpl, int signature,
   // data in bands is all horizontal lines or no data at all.
   if (edgeStorage.isEmpty ||
       edgeStorage.boundingBox.y0 >= edgeStorage.boundingBox.y1) {
+    edgeStorage.resetFillBounds(); // The port's addition, see below.
     return BLResultCode.kSuccess;
   }
 
@@ -2455,8 +2456,12 @@ BLResult _fillClippedEdges(BLRasterContextImpl ctxImpl, int signature,
     return result;
   }
 
-  return cmd_proc_sync.fillAnalytic(workData, dispatchData, alpha, edgeStorage,
-      fillRule, fetchData.getPipelineData());
+  final BLResult r = cmd_proc_sync.fillAnalytic(workData, dispatchData, alpha,
+      edgeStorage, fillRule, fetchData.getPipelineData());
+  // The port's addition: the edges of the next fill start new fill bounds
+  // (`EdgeStorage.fillY0`; upstream's bounding box keeps growing).
+  edgeStorage.resetFillBounds();
+  return r;
 }
 
 // bl::RasterEngine - ContextImpl - Internals - Fill Unclipped Path
