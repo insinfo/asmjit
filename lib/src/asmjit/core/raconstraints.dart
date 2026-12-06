@@ -35,6 +35,16 @@ class RAConstraints {
         _availableRegs[RegGroup.x86Mm.index] = 0;
         return AsmJitError.ok;
 
+      case Arch.riscv64:
+        // RISC-V (no upstream counterpart): every register but `zero`,
+        // `sp`, `gp` and `tp` (x0, x2, x3, x4); all of `f0`-`f31`.
+        _availableRegs[RegGroup.gp.index] =
+            0xFFFFFFFF & ~(bitMask(0) | bitMask(2) | bitMask(3) | bitMask(4));
+        _availableRegs[RegGroup.vec.index] = 0xFFFFFFFF;
+        _availableRegs[RegGroup.mask.index] = 0;
+        _availableRegs[RegGroup.x86Mm.index] = 0;
+        return AsmJitError.ok;
+
       default:
         return AsmJitError.invalidArch;
     }

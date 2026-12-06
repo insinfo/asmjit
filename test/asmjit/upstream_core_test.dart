@@ -631,7 +631,7 @@ void main() {
     final t = expected.indexWhere((l) => l.startsWith('traits 4 '));
     expected.replaceRange(t, t + 2, [
       'traits 4 sp=2 fp=8 lr=1 pc=255 hw=16 min=2047 max=2047 '
-          'types=00000440 hints=0,0,0,0 link=1',
+          'types=00000440 hints=2,2,0,0 link=1',
       'type_to_reg 6 6 6 6 6 6 6 6 6 6 10 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 '
           '0 0 0 0 0',
     ]);

@@ -587,7 +587,11 @@ class ArchTraits {
   /// pointer `s0` (`x8`) and the link register `ra` (`x1`); the stack is
   /// 16-byte aligned (psABI); loads and stores take a signed 12-bit offset.
   /// The integer types live in 64-bit registers (sign or zero extended);
-  /// `f0`-`f31` hold `float` (NaN-boxed) and `double`.
+  /// `f0`-`f31` hold `float` (NaN-boxed) and `double`. As upstream's
+  /// AArch64 traits (AArch64 has no push/pop either), the GP and FP groups
+  /// have [InstHints.kPushPop]: `FuncFrame.finalize()` then places the
+  /// callee-saved registers at the top of the frame, where the RISC-V
+  /// prolog saves them (`ra` at CFA-8, `s0` at CFA-16, as GCC and LLVM).
   static final riscv64 = ArchTraits._(
     arch: Arch.riscv64,
     spRegId: 2,
@@ -598,7 +602,7 @@ class ArchTraits {
     minStackOffset: 2047,
     maxStackOffset: 2047,
     supportedRegTypes: _regTypeMask(const [RegType.gp64, RegType.vec64]),
-    instHints: const [0, 0, 0, 0],
+    instHints: const [InstHints.kPushPop, InstHints.kPushPop, 0, 0],
     typeIdToRegType: const {
       TypeId.int8: RegType.gp64,
       TypeId.uint8: RegType.gp64,

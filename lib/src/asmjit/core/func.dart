@@ -14,6 +14,7 @@ import 'reg_utils.dart'; // For RegMask etc
 
 import '../x86/x86_func.dart';
 import '../arm/a64_func.dart';
+import '../riscv/rv_func.dart';
 
 /// Calling convention id.
 enum CallConvId {
@@ -1200,6 +1201,12 @@ class FuncFrame {
         ? returnAddressSize + registerSize
         : returnAddressSize + _pushPopSaveSize;
 
+    // RISC-V (no upstream counterpart): the frame pointer points to the
+    // canonical frame address (the `sp` of the caller, where the stack
+    // arguments start), as the RISC-V psABI specifies (the return address
+    // and the previous frame pointer are below it, see rv_emit_helper.dart).
+    if (hasFp && arch.isRiscvFamily) _saOffsetFromSa = 0;
+
     return AsmJitError.ok;
   }
 }
@@ -1276,6 +1283,9 @@ AsmJitError _initCallConv(CallConv cc, CallConvId id, Environment env) {
   if (env.archFamily == ArchFamily.aarch64) {
     return A64FuncInternal.initCallConv(cc, id, env);
   }
+  if (env.arch == Arch.riscv64) {
+    return RVFuncInternal.initCallConv(cc, id, env);
+  }
   return AsmJitError.invalidArgument;
 }
 
@@ -1288,6 +1298,9 @@ AsmJitError _initFuncDetail(
   if (family == ArchFamily.aarch64) {
     return A64FuncInternal.initFuncDetail(func, signature, registerSize);
   }
+  if (func.callConv.arch == Arch.riscv64) {
+    return RVFuncInternal.initFuncDetail(func, signature, registerSize);
+  }
   return AsmJitError.invalidArgument;
 }
 
@@ -1298,6 +1311,9 @@ AsmJitError _updateFuncFrame(FuncArgsAssignment assignment, FuncFrame frame) {
   }
   if (family == ArchFamily.aarch64) {
     return A64FuncInternal.updateFuncFrame(assignment, frame);
+  }
+  if (frame.arch == Arch.riscv64) {
+    return RVFuncInternal.updateFuncFrame(assignment, frame);
   }
   return AsmJitError.invalidState;
 }
