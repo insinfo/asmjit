@@ -3841,6 +3841,8 @@ BLResult _attach(
         NativeMemory.isNative(pixels)) {
       final WorkerManager mgr = ctxImpl.workerMgr ??= WorkerManager();
       ctxImpl.workerMgrInitialized = true;
+      final NativeBandCode? nativeBandCode =
+          _nativeBandCodeFor(options, pipeRuntime);
       result = mgr.init(
           options,
           bandHeight,
@@ -3848,8 +3850,8 @@ BLResult _attach(
           commandQuantizationShift,
           pipeRuntime is PipeDynamicRuntime,
           ctxImpl.syncWorkData.accumulateError,
-          nativeBandCode: _nativeBandCodeFor(options, pipeRuntime),
-          hybrid: _hybridFor(options),
+          nativeBandCode: nativeBandCode,
+          hybrid: nativeBandCode != null && _hybridFor(options),
           pipelined: options.pipelinedBatches);
       if (result != BLResultCode.kSuccess) break;
 
