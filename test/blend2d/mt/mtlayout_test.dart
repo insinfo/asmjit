@@ -72,7 +72,7 @@ void main() {
     'RenderJob_BaseOp._shared_stroke_state': RenderJobLayout.kSharedStrokeState,
     'RenderJob_GeometryOp.sizeof': RenderJobLayout.kGeometryData,
     // The port doesn't create text jobs (raster/renderjob.dart).
-    'RenderJob_TextOp.sizeof': 96,
+    'RenderJob_TextOp.sizeof': RenderJobLayout.kTextOpSizeOf,
     'RenderBatch.sizeof': RenderBatchLayout.kSizeOf,
     'RenderBatch._job_index': RenderBatchLayout.kJobIndex,
     'RenderBatch._accumulated_error_flags':

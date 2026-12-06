@@ -9,15 +9,25 @@
 // path into a path of its own and runs the same edge builder as the
 // synchronous context (raster/rastercontextops.dart) on its `WorkData`,
 // whose arena is the worker's slice of the context's edge region.
-// Text jobs are not created by the port (see raster/renderjob.dart).
+// Text jobs shape the text and build its edges in the worker that takes
+// them; worker isolates rebuild the job's font (see [TextJobFonts]).
 
 import 'dart:ffi';
+
+import '../core/font.dart';
+import '../core/fontdata.dart';
+import '../core/fontface.dart';
+import '../core/fontfeaturesettings.dart';
+import '../core/fontvariationsettings.dart';
+import '../core/glyphbuffer.dart';
+import '../core/glyphrun.dart';
 
 import '../core/geometry.dart';
 import '../core/matrix.dart';
 import '../core/path.dart';
 import '../core/result.dart';
 import '../support/math.dart';
+import '../support/nativememory.dart';
 import 'edgestorage.dart';
 import 'mtlayout.dart';
 import 'rastercontextops.dart';
@@ -132,6 +142,22 @@ final class JobStateAccessor implements StateAccessor {
 /// Per-worker scratch of the job processor.
 final class JobProcData {
   final JobStateAccessor accessor = JobStateAccessor();
+
+  /// The fonts the batch retains (set for the user thread, see
+  /// [TextJobFonts]).
+  List<BLFont>? fontHandles;
+
+  /// The fonts of text jobs of a worker isolate.
+  final TextJobFonts fonts = TextJobFonts();
+
+  /// The glyph run of a job with a glyph run payload.
+  final BLGlyphRun glyphRun = BLGlyphRun();
+
+  /// Forgets what was decoded from the previous batch.
+  void resetBatch() {
+    accessor.reset();
+    fonts.resetBatch();
+  }
 
   /// The path of a path job (upstream uses the job's `BLPath`).
   final BLPath jobPath = BLPath();
@@ -349,6 +375,159 @@ void _processStrokeGeometryJob(WorkData workData, JobProcData pd, int job) {
   }
 }
 
+// bl::RasterEngine - Job Processor - Text Jobs
+// ============================================
+
+/// The fonts of text jobs in a worker (the port's addition, see
+/// renderjob.dart): the user thread uses the `BLFont` objects the batch
+/// retains ([JobProcData.fontHandles]); a worker isolate rebuilds them
+/// from the native font records - the face from the native copy of the font
+/// data (cached by the face's unique id, which is never reused), the font
+/// from the face, the size and the feature and variation settings (cached
+/// per record and batch).
+final class TextJobFonts {
+  static const int kMaxCachedFaces = 32;
+
+  final Map<int, BLFontFace> _faces = <int, BLFontFace>{};
+  final Map<int, BLFont> _fonts = <int, BLFont>{};
+
+  /// Forgets the fonts of the previous batch (records are batch memory).
+  void resetBatch() {
+    if (_fonts.isEmpty) return;
+    for (final BLFont f in _fonts.values) {
+      f.reset();
+    }
+    _fonts.clear();
+  }
+
+  /// The font of the record at [rec].
+  BLFont fontOf(int rec) {
+    final BLFont? cached = _fonts[rec];
+    if (cached != null) return cached;
+
+    final int uniqueId = NativeMem.u64(rec + TextFontLayout.kFaceUniqueId);
+    BLFontFace? face = _faces[uniqueId];
+    if (face == null) {
+      if (_faces.length >= kMaxCachedFaces) {
+        for (final BLFontFace f in _faces.values) {
+          f.reset();
+        }
+        _faces.clear();
+      }
+      final BLFontData data = BLFontData();
+      data.createFromData(NativeMemory.view(
+          NativeMem.u64(rec + TextFontLayout.kData),
+          NativeMem.u64(rec + TextFontLayout.kDataSize)));
+      face = BLFontFace();
+      face.createFromData(data, NativeMem.u32(rec + TextFontLayout.kFaceIndex));
+      data.reset();
+      _faces[uniqueId] = face;
+    }
+
+    final int featureCount = NativeMem.u32(rec + TextFontLayout.kFeatureCount);
+    final int variationCount =
+        NativeMem.u32(rec + TextFontLayout.kVariationCount);
+    BLFontFeatureSettings? fs;
+    BLFontVariationSettings? vs;
+    int p = rec + TextFontLayout.kItems;
+    if (featureCount != 0) {
+      fs = BLFontFeatureSettings();
+      for (int i = 0; i < featureCount; i++) {
+        fs.setValue(NativeMem.u32(p), NativeMem.u32(p + 4));
+        p += 8;
+      }
+    }
+    if (variationCount != 0) {
+      vs = BLFontVariationSettings();
+      for (int i = 0; i < variationCount; i++) {
+        vs.setValue(NativeMem.u64(p), NativeMem.f64(p + 8));
+        p += 16;
+      }
+    }
+    final BLFont font = BLFont();
+    font.createFromFace(
+        face, NativeMem.f64(rec + TextFontLayout.kSize), fs, vs);
+    _fonts[rec] = font;
+    return font;
+  }
+}
+
+BLFont _textJobFont(JobProcData pd, int job) {
+  final int rec = NativeMem.u64(job + RenderJobLayout.kTextFont);
+  final List<BLFont>? handles = pd.fontHandles;
+  if (handles != null) {
+    return handles[NativeMem.u32(rec + TextFontLayout.kHandle)];
+  }
+  return pd.fonts.fontOf(rec);
+}
+
+/// The glyph run of a job with a glyph run payload (views of the batch
+/// memory).
+BLGlyphRun _jobGlyphRun(JobProcData pd, int job) {
+  final BLGlyphRun run = pd.glyphRun..reset();
+  final int size = NativeMem.u64(job + RenderJobLayout.kGlyphRunSize);
+  run.size = size;
+  run.placementType =
+      NativeMem.u8(job + RenderJobLayout.kGlyphRunPlacementType);
+  run.flags = NativeMem.u32(job + RenderJobLayout.kGlyphRunFlags);
+  if (size == 0) return run;
+  run.setGlyphData(Pointer<Uint32>.fromAddress(
+          NativeMem.u64(job + RenderJobLayout.kGlyphRunGlyphData))
+      .asTypedList(size));
+  final int placement =
+      NativeMem.u64(job + RenderJobLayout.kGlyphRunPlacementData);
+  switch (NativeMem.u8(job + RenderJobLayout.kGlyphRunReserved)) {
+    case RenderJobPlacementKind.kInt32:
+      run.setPlacementData(
+          Pointer<Int32>.fromAddress(placement).asTypedList(size * 4));
+    case RenderJobPlacementKind.kFloat64:
+      run.setPlacementData(
+          Pointer<Double>.fromAddress(placement).asTypedList(size * 2));
+  }
+  return run;
+}
+
+/// `process_fill_text_job()` and `process_stroke_text_job()`.
+void _processTextJob(WorkData workData, JobProcData pd, int job, bool stroke) {
+  BLResult result = BLResultCode.kSuccess;
+  final int dataType = NativeMem.u8(job + RenderJobLayout.kPayloadType);
+
+  final BLFont font = _textJobFont(pd, job);
+  final BLGlyphRun glyphRun;
+
+  if (dataType != RenderJobTextData.kGlyphRun) {
+    // `kTextDataGlyphBuffer` jobs are not created by the port.
+    final BLGlyphBuffer glyphBuffer = workData.glyphBuffer;
+    final int size = NativeMem.u64(job + RenderJobLayout.kTextSize);
+    final int bytes = size << textByteSizeShiftByEncoding[dataType];
+    glyphBuffer.setText(
+        NativeMemory.view(
+            NativeMem.u64(job + RenderJobLayout.kTextData), bytes),
+        0,
+        size,
+        dataType);
+
+    result = font.shape(glyphBuffer);
+    glyphRun = glyphBuffer.glyphRun;
+  } else {
+    glyphRun = _jobGlyphRun(pd, job);
+  }
+
+  if (result == BLResultCode.kSuccess) {
+    final JobStateAccessor accessor = pd.accessor;
+    _prepareEdgeBuilder(workData, accessor);
+
+    result = _withEdges(
+        workData,
+        () => stroke
+            ? addStrokedGlyphRunEdges(
+                workData, accessor, pd.originFixed, font, glyphRun)
+            : addFilledGlyphRunEdges(
+                workData, accessor, pd.originFixed, font, glyphRun));
+    if (result == BLResultCode.kSuccess) _assignEdges(workData, job);
+  }
+}
+
 // bl::RasterEngine - Job Processor - Dispatch
 // ===========================================
 
@@ -361,8 +540,12 @@ void processJob(WorkData workData, JobProcData pd, int job) {
   switch (NativeMem.u8(job + RenderJobLayout.kJobType)) {
     case RenderJobType.kFillGeometry:
       _processFillGeometryJob(workData, pd, job);
+    case RenderJobType.kFillText:
+      _processTextJob(workData, pd, job, false);
     case RenderJobType.kStrokeGeometry:
       _processStrokeGeometryJob(workData, pd, job);
+    case RenderJobType.kStrokeText:
+      _processTextJob(workData, pd, job, true);
     default:
       throw StateError('not reached');
   }

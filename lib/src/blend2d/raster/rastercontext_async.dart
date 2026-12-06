@@ -57,6 +57,7 @@ void _releaseBatchFetchData(
   }
   fetchDataHandles.clear();
   maskHandles.clear();
+  storage.releaseFonts();
 }
 
 /// Writes the batch and the destination to the slots of worker isolates
@@ -148,6 +149,7 @@ BLResult _flushRenderBatch(BLRasterContextImpl ctxImpl, {bool sync = true}) {
 
       final WorkerContext worker0 = ctxImpl._worker0!;
       worker0.chaos = BLRasterMtDebug.chaosSeed;
+      worker0.jobProcData.fontHandles = mgr.storage.fontHandles;
       joined = true;
       processWorkData(worker0, batch);
       workData.edgeBuilder.setClipBox(clipBoxD);
@@ -216,6 +218,7 @@ void _processJobsNative(BLRasterContextImpl ctxImpl, int batch) {
   final BLBox clipBoxD = workData.edgeBuilder.clipBoxD.copy();
   final WorkerContext worker0 = ctxImpl._worker0!;
   worker0.chaos = BLRasterMtDebug.chaosSeed;
+  worker0.jobProcData.fontHandles = mgr.storage.fontHandles;
 
   if (k == 0) {
     synchronization.beforeStart(0, jobCount > 0);
@@ -1111,15 +1114,188 @@ BLResult _strokeUnclippedGeometryAsync(
 // bl::RasterEngine - ContextImpl - Internals - Text (Async)
 // ========================================================
 
-/// `fill_unclipped_text<kAsync>()` and `stroke_unclipped_text<kAsync>()`.
+/// `fill_unclipped_text<kAsync>()` and `stroke_unclipped_text<kAsync>()`:
+/// `enqueue_fill_or_stroke_text()` / `enqueue_fill_or_stroke_glyph_run()`
+/// - a text job (`RenderJob_TextOp`) shapes the text and builds the edges in
+/// the job phase, on any worker (doc/design_multithread.md §15).
 ///
-/// Upstream enqueues a text job (`enqueue_fill_or_stroke_text()`,
-/// `enqueue_fill_or_stroke_glyph_run()`); the port builds the edges in the
-/// user thread (see renderjob.dart) with the semantics of the job: the
-/// pipeline is resolved first (its error is the result of the render call)
-/// and the errors of shaping and of edge building are not returned (a job
-/// can't return them, the edge builder accumulates its errors).
+/// Port-specific: the job refers to a native font record
+/// ([writeTextFontRecord]; the batch retains the `BLFont`); the text is
+/// always copied to the batch arena (upstream converts text longer than
+/// `BL_RASTER_CONTEXT_MAXIMUM_EMBEDDED_TEXT_SIZE` bytes to a glyph buffer
+/// on the user thread; the worker does the same `set_text()`). Fonts whose
+/// data isn't in memory ([nativeFontDataOf]) are rendered as before: the
+/// user thread builds the edges when the command is recorded.
 BLResult _unclippedTextAsync(
+    BLRasterContextImpl ctxImpl,
+    int signature,
+    int alpha,
+    RenderFetchDataHeader fetchData,
+    BLPoint origin,
+    BLFont font,
+    int opType,
+    Object data,
+    bool stroke) {
+  int textSize = 0;
+  if (opType <= BLTextEncoding.kMaxValue) {
+    final BLContextTextView view = data as BLContextTextView;
+    textSize = view.size;
+    if (textSize == blSizeMax) {
+      textSize = _textLengthWithEncoding(view.data, view.offset, opType);
+    }
+    if (textSize == 0) return BLResultCode.kSuccess;
+  } else if (opType != BLContextRenderTextOp.kGlyphRun) {
+    return blMakeError(BLResultCode.kErrorInvalidValue);
+  }
+
+  final Uint8List? fontData = nativeFontDataOf(font);
+  if (fontData == null) {
+    return _unclippedTextOnUserThread(ctxImpl, signature, alpha, fetchData,
+        origin, font, opType, data, stroke);
+  }
+
+  final WorkerManager mgr = ctxImpl.workerMgr!;
+  final NativeArena arena = mgr.allocator;
+
+  // The payload: the text or the glyph run, and the font record.
+  int text = 0;
+  int glyphData = 0;
+  int placementData = 0;
+  int placementKind = RenderJobPlacementKind.kNone;
+  BLGlyphRun? glyphRun;
+  if (opType <= BLTextEncoding.kMaxValue) {
+    final BLContextTextView view = data as BLContextTextView;
+    final int bytes = textSize << textByteSizeShiftByEncoding[opType];
+    text = arena.alloc((bytes + 7) & ~7, 8);
+    if (text == 0) return blMakeError(BLResultCode.kErrorOutOfMemory);
+    NativeMem.copyFrom(text, view.data, view.offset, bytes);
+  } else {
+    glyphRun = data as BLGlyphRun;
+    final int size = glyphRun.size;
+    glyphData = arena.alloc((size * 4 + 7) & ~7, 8);
+    placementData =
+        glyphRun.placementData == null ? 0 : arena.alloc(size * 16, 8);
+    if ((size != 0 && glyphData == 0) ||
+        (glyphRun.placementData != null && placementData == 0)) {
+      return blMakeError(BLResultCode.kErrorOutOfMemory);
+    }
+    placementKind = _copyGlyphRun(glyphRun, glyphData, placementData);
+  }
+
+  final BatchStorage storage = mgr.storage;
+  final BLFontPrivateImpl fontImpl = font.impl;
+  int rec = storage.fontRecords[fontImpl] ?? 0;
+  if (rec == 0) {
+    storage.fontHandles.add(BLFont.from(font));
+    rec = writeTextFontRecord(
+        arena, font, storage.fontHandles.length - 1, fontData);
+    if (rec == 0) return blMakeError(BLResultCode.kErrorOutOfMemory);
+    storage.fontRecords[fontImpl] = rec;
+  }
+
+  final BLPoint originFixed =
+      ctxImpl.finalTransformFixed.mapPoint(origin.x, origin.y);
+  signature |= FillType.kAnalytic << Signature.kShiftFillType;
+
+  final int command = mgr.currentCommand;
+  _initCommand(command, alpha);
+  _initCommandAnalytic(command, 0, 0, BLFillRule.kNonZero);
+
+  // `enqueue_command_with_fill_or_stroke_job<RenderJob_TextOp>()`.
+  BLResult r =
+      _ensureCommandDispatchData(ctxImpl, signature, fetchData, command);
+  if (r != BLResultCode.kSuccess) return r;
+
+  final int job = arena.alloc(
+      RenderJobLayout.kTextOpSizeOf, WorkerManager.kAllocatorAlignment);
+  if (job == 0) return blMakeError(BLResultCode.kErrorOutOfMemory);
+
+  final int sharedFillState = _getSharedFillState(ctxImpl);
+  final int sharedStrokeState = stroke ? _getSharedStrokeState(ctxImpl) : 0;
+
+  // The command finalizer.
+  NativeMem.setU32(command + RenderCommandLayout.kAnalyticStateSlotIndex,
+      mgr.nextStateSlotIndex());
+
+  renderJobInit(
+      job,
+      stroke ? RenderJobType.kStrokeText : RenderJobType.kFillText,
+      mgr.commandQueue,
+      mgr.commandIndex,
+      sharedFillState,
+      sharedStrokeState);
+  renderJobSetOriginAndTypes(job, originFixed, ctxImpl.metaTransformFixedType,
+      ctxImpl.finalTransformFixedType);
+  if (glyphRun == null) {
+    renderJobSetTextData(job, rec, text, textSize, opType);
+  } else {
+    renderJobSetGlyphRun(job, rec, glyphData, placementData, glyphRun.size,
+        placementKind, glyphRun.placementType, glyphRun.flags);
+  }
+  mgr.addJob(job);
+  _markQueueFullOrExhausted(ctxImpl, mgr.isJobQueueFull);
+
+  r = _enqueueCommand(ctxImpl, command, kInvalidQuantizedCoordinate, fetchData);
+  return r;
+}
+
+/// `StringOps::length_with_encoding()` (the size of a null-terminated text
+/// in code units).
+int _textLengthWithEncoding(Uint8List data, int offset, int encoding) {
+  final int unit = 1 << textByteSizeShiftByEncoding[encoding];
+  int i = offset;
+  for (;;) {
+    if (i + unit > data.length) break;
+    int v = 0;
+    for (int k = 0; k < unit; k++) {
+      v |= data[i + k];
+    }
+    if (v == 0) break;
+    i += unit;
+  }
+  return (i - offset) ~/ unit;
+}
+
+/// Copies the glyph ids and the placements (`BLGlyphPlacementRawData`, 16
+/// bytes) of [run] (`BLGlyphRunIterator`) and returns the placement kind
+/// ([RenderJobPlacementKind]).
+int _copyGlyphRun(BLGlyphRun run, int glyphData, int placementData) {
+  final Uint32List glyphs = run.glyphData!;
+  final TypedData? placement = run.placementData;
+  int g = run.glyphIndex;
+  int p = run.placementIndex;
+  for (int i = 0; i < run.size; i++) {
+    NativeMem.setU32(glyphData + i * 4, glyphs[g]);
+    g += run.glyphAdvance;
+  }
+  if (placement is Int32List) {
+    for (int i = 0; i < run.size; i++) {
+      final int d = placementData + i * 16;
+      NativeMem.setI32(d, placement[p]);
+      NativeMem.setI32(d + 4, placement[p + 1]);
+      NativeMem.setI32(d + 8, placement[p + 2]);
+      NativeMem.setI32(d + 12, placement[p + 3]);
+      p += run.placementAdvance;
+    }
+    return RenderJobPlacementKind.kInt32;
+  }
+  if (placement is Float64List) {
+    for (int i = 0; i < run.size; i++) {
+      final int d = placementData + i * 16;
+      NativeMem.setF64(d, placement[p]);
+      NativeMem.setF64(d + 8, placement[p + 1]);
+      p += run.placementAdvance;
+    }
+    return RenderJobPlacementKind.kFloat64;
+  }
+  return RenderJobPlacementKind.kNone;
+}
+
+/// The text of a font whose data isn't in memory: the user thread shapes
+/// it and builds the edges when the command is recorded, with the semantics
+/// of the job (the pipeline is resolved first; errors of shaping and of
+/// edge building are not returned).
+BLResult _unclippedTextOnUserThread(
     BLRasterContextImpl ctxImpl,
     int signature,
     int alpha,

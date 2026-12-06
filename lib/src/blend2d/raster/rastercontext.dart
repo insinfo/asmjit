@@ -19,7 +19,7 @@
 import 'dart:async' show Completer;
 import 'dart:typed_data';
 
-import '../core/api.dart' show blMakeError, BLTextEncoding;
+import '../core/api.dart' show blMakeError, blSizeMax, BLTextEncoding;
 import '../core/compop.dart';
 import '../core/compopinfo.dart';
 import '../core/context.dart';
@@ -45,6 +45,7 @@ import '../pipeline/piperuntime.dart';
 import '../pipeline/reference/fixedpiperuntime.dart';
 import '../pixelops/scalar.dart';
 import '../support/math.dart';
+import '../support/nativearena.dart';
 import '../support/nativememory.dart';
 import '../threading/atomic.dart';
 import 'edgestorage.dart';

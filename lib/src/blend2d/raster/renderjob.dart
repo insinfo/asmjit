@@ -18,9 +18,19 @@
 //   - The stroke options of shared stroke states don't copy the dash array
 //     (the stroker doesn't implement dashes).
 
+import 'dart:typed_data';
+
+import '../core/api.dart' show BLTextEncoding;
+import '../core/font.dart';
+import '../core/fontdata.dart';
+import '../core/fontface.dart';
+import '../core/fontfeaturesettings.dart';
+import '../core/fontvariationsettings.dart';
 import '../core/geometry.dart';
 import '../core/matrix.dart';
 import '../core/path.dart';
+import '../support/nativearena.dart';
+import '../support/nativememory.dart';
 import 'mtlayout.dart';
 
 /// `RenderJobType`.
@@ -216,4 +226,118 @@ void writeSharedExtendedStrokeState(
     int s, BLMatrix2D userTransform, BLMatrix2D metaTransformFixed) {
   _matrix2x2(s + SharedStateLayout.kUserTransform, userTransform);
   _matrix2x2(s + SharedStateLayout.kMetaTransformFixed, metaTransformFixed);
+}
+
+// RenderJob_TextOp
+// ================
+
+/// `RenderJob::TextDataType` (the payload type of a text job; the port
+/// never creates `kTextDataGlyphBuffer` jobs, see [renderJobSetTextData]).
+abstract final class RenderJobTextData {
+  static const int kRawUtf8 = BLTextEncoding.kUtf8;
+  static const int kRawUtf16 = BLTextEncoding.kUtf16;
+  static const int kRawUtf32 = BLTextEncoding.kUtf32;
+  static const int kRawLatin1 = BLTextEncoding.kLatin1;
+  static const int kGlyphRun = 0xFE;
+  static const int kGlyphBuffer = 0xFF;
+}
+
+/// The kind of the placement data copied by [renderJobSetGlyphRun] (stored
+/// in `_glyph_run.reserved`): none, `BLGlyphPlacement` records (4 int32)
+/// or `BLPoint` records (2 doubles) - the Dart typed list to view them as.
+abstract final class RenderJobPlacementKind {
+  static const int kNone = 0;
+  static const int kInt32 = 1;
+  static const int kFloat64 = 2;
+}
+
+/// `text_byte_size_shift_by_encoding`.
+const List<int> textByteSizeShiftByEncoding = <int>[0, 1, 2, 0];
+
+/// Native copies of font data used by text jobs (one per font data object,
+/// alive as long as it - a batch retains the fonts of its text jobs).
+final Expando<Uint8List> _nativeFontData = Expando<Uint8List>('font_data');
+
+/// The font data of [font] in native memory, or null when it isn't kept in
+/// memory by the port (text is then rendered by the user thread).
+Uint8List? nativeFontDataOf(BLFont font) {
+  final BLFontDataPrivateImpl impl = font.face.data.impl;
+  if (impl is! MemFontDataImpl) return null;
+  final Uint8List src = impl.data;
+  final int size = impl.dataSize;
+  if (NativeMemory.isNative(src) && src.offsetInBytes == 0) return src;
+  return _nativeFontData[impl] ??= NativeMemory.allocBytes(size)
+    ..setRange(0, size, src);
+}
+
+final BLFontFeatureSettingsView _featureView = BLFontFeatureSettingsView();
+final BLFontVariationSettingsView _variationView =
+    BLFontVariationSettingsView();
+
+/// Writes the font record ([TextFontLayout]) of [font] (retained by the
+/// batch as handle [handle], its data at [data]) to [arena] and returns its
+/// address (0 when out of memory).
+int writeTextFontRecord(
+    NativeArena arena, BLFont font, int handle, Uint8List data) {
+  final BLFontFeatureSettingsView fs = _featureView;
+  final BLFontVariationSettingsView vs = _variationView;
+  font.featureSettings.getView(fs);
+  font.variationSettings.getView(vs);
+  final int featureCount = fs.size;
+  final int variationCount = vs.size;
+  final int rec = arena.alloc(
+      TextFontLayout.kItems + featureCount * 8 + variationCount * 16, 8);
+  if (rec == 0) return 0;
+  final BLFontFace face = font.face;
+  NativeMem.setU32(rec + TextFontLayout.kHandle, handle);
+  NativeMem.setU32(rec + TextFontLayout.kFaceIndex, face.faceIndex);
+  NativeMem.setU64(rec + TextFontLayout.kFaceUniqueId, face.uniqueId);
+  NativeMem.setU64(rec + TextFontLayout.kData, NativeMemory.addressOf(data));
+  NativeMem.setU64(rec + TextFontLayout.kDataSize, data.length);
+  NativeMem.setF64(rec + TextFontLayout.kSize, font.size);
+  NativeMem.setU32(rec + TextFontLayout.kFeatureCount, featureCount);
+  NativeMem.setU32(rec + TextFontLayout.kVariationCount, variationCount);
+  int p = rec + TextFontLayout.kItems;
+  for (int i = 0; i < featureCount; i++) {
+    final BLFontFeatureItem item = fs[i];
+    NativeMem.setU32(p, item.tag);
+    NativeMem.setU32(p + 4, item.value);
+    p += 8;
+  }
+  for (int i = 0; i < variationCount; i++) {
+    final BLFontVariationItem item = vs[i];
+    NativeMem.setU64(p, item.tag);
+    NativeMem.setF64(p + 8, item.value);
+    p += 16;
+  }
+  return rec;
+}
+
+/// `init_font()` + `init_text_data()`: [rec] is the font record, the text
+/// ([size] code units of [encoding]) was copied to [text].
+void renderJobSetTextData(int job, int rec, int text, int size, int encoding) {
+  NativeMem.setU8(job + RenderJobLayout.kPayloadType, encoding);
+  NativeMem.setU64(job + RenderJobLayout.kTextFont, rec);
+  NativeMem.setU64(job + RenderJobLayout.kTextFont + 8, 0);
+  NativeMem.setU64(job + RenderJobLayout.kTextData, text);
+  NativeMem.setU64(job + RenderJobLayout.kTextSize, size);
+}
+
+/// `init_font()` + `init_glyph_run()`: the glyph ids (32-bit) were copied to
+/// [glyphData], the placements (16 bytes each, [placementKind]) to
+/// [placementData].
+void renderJobSetGlyphRun(int job, int rec, int glyphData, int placementData,
+    int size, int placementKind, int placementType, int flags) {
+  NativeMem.setU8(
+      job + RenderJobLayout.kPayloadType, RenderJobTextData.kGlyphRun);
+  NativeMem.setU64(job + RenderJobLayout.kTextFont, rec);
+  NativeMem.setU64(job + RenderJobLayout.kTextFont + 8, 0);
+  NativeMem.setU64(job + RenderJobLayout.kGlyphRunGlyphData, glyphData);
+  NativeMem.setU64(job + RenderJobLayout.kGlyphRunPlacementData, placementData);
+  NativeMem.setU64(job + RenderJobLayout.kGlyphRunSize, size);
+  NativeMem.setU8(job + RenderJobLayout.kGlyphRunReserved, placementKind);
+  NativeMem.setU8(job + RenderJobLayout.kGlyphRunPlacementType, placementType);
+  NativeMem.setU8(job + RenderJobLayout.kGlyphRunGlyphAdvance, 4);
+  NativeMem.setU8(job + RenderJobLayout.kGlyphRunPlacementAdvance, 16);
+  NativeMem.setU32(job + RenderJobLayout.kGlyphRunFlags, flags);
 }

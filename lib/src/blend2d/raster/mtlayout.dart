@@ -222,6 +222,48 @@ abstract final class RenderJobLayout {
   static const int kPathCommands = kGeometryData + 8;
   static const int kPathVertices = kGeometryData + 16;
   static const int kPathPayloadSize = 24;
+
+  // RenderJob_TextOp (96 bytes): `_font` (16 bytes) and the union of
+  // `_text_data` (`BLArrayView<uint8_t>`: data, size in code units) and
+  // `_glyph_run` (`BLGlyphRun`). The port stores in `_font` the address of
+  // a native font record ([TextFontLayout]) instead of a weak `BLFontCore`,
+  // and in `_glyph_run.reserved` the kind of the placement data (fonts and
+  // glyph runs are Dart objects, see renderjob.dart).
+  static const int kTextFont = kGeometryData + 0;
+  static const int kTextData = kGeometryData + 16;
+  static const int kTextSize = kGeometryData + 24;
+  static const int kGlyphRunGlyphData = kGeometryData + 16;
+  static const int kGlyphRunPlacementData = kGeometryData + 24;
+  static const int kGlyphRunSize = kGeometryData + 32;
+  static const int kGlyphRunReserved = kGeometryData + 40;
+  static const int kGlyphRunPlacementType = kGeometryData + 41;
+  static const int kGlyphRunGlyphAdvance = kGeometryData + 42;
+  static const int kGlyphRunPlacementAdvance = kGeometryData + 43;
+  static const int kGlyphRunFlags = kGeometryData + 44;
+
+  /// `sizeof(RenderJob_TextOp)`.
+  static const int kTextOpSizeOf = 96;
+}
+
+/// The native font record of a text job (the port's addition, see
+/// renderjob.dart): what a worker isolate needs to rebuild the `BLFont` of
+/// the job (the face from a native copy of the font data, cached per
+/// isolate by the face's unique id) and the handle of the `BLFont` the
+/// batch retains (the user thread uses it directly). One record per font
+/// and batch, in the batch arena.
+abstract final class TextFontLayout {
+  static const int kHandle = 0;
+  static const int kFaceIndex = 4;
+  static const int kFaceUniqueId = 8;
+  static const int kData = 16;
+  static const int kDataSize = 24;
+  static const int kSize = 32;
+  static const int kFeatureCount = 40;
+  static const int kVariationCount = 44;
+
+  /// Feature items (tag, value as 32-bit words), then variation items
+  /// (tag as a 64-bit word, value as a double).
+  static const int kItems = 48;
 }
 
 /// `RenderBatch` (128 bytes, cache line aligned).

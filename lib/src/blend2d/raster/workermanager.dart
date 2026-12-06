@@ -27,6 +27,7 @@ import 'dart:typed_data';
 
 import '../core/api.dart' show blMakeError;
 import '../core/context.dart';
+import '../core/font.dart' show BLFont, BLFontPrivateImpl;
 import '../core/image.dart' show BLImagePrivateImpl;
 import '../core/result.dart';
 import '../core/runtime.dart' show BLRuntimeLimits;
@@ -85,6 +86,21 @@ final class BatchStorage {
   /// The Dart objects retained by the batch (handle tables).
   final List<RenderFetchData> fetchDataHandles = <RenderFetchData>[];
   final List<BLImagePrivateImpl> maskHandles = <BLImagePrivateImpl>[];
+
+  /// The fonts of the batch's text jobs (weak copies, retained until the
+  /// batch is done) and their native font records (by font impl).
+  final List<BLFont> fontHandles = <BLFont>[];
+  final Map<BLFontPrivateImpl, int> fontRecords =
+      Map<BLFontPrivateImpl, int>.identity();
+
+  /// Releases the fonts of the batch.
+  void releaseFonts() {
+    for (final BLFont f in fontHandles) {
+      f.reset();
+    }
+    fontHandles.clear();
+    fontRecords.clear();
+  }
 
   /// The batch recorded in [allocator] (0 when none is in flight).
   int batch = 0;
@@ -584,6 +600,7 @@ final class WorkerManager {
       }
       s.fetchDataHandles.clear();
       s.maskHandles.clear();
+      s.releaseFonts();
       s.batch = 0;
     }
 

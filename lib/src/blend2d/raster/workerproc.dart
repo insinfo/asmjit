@@ -109,7 +109,7 @@ void _processJobs(WorkerContext wc, int batch) {
         queueIndex + NativeMem.u64(queue + RenderJobQueueLayout.kSize);
     final int jobIndexAddress = batch + RenderBatchLayout.kJobIndex;
 
-    wc.jobProcData.accessor.reset();
+    wc.jobProcData.resetBatch();
     for (;;) {
       wc.chaosDelay();
       final int jobIndex = BLAtomic.fetchAdd64(jobIndexAddress, 1);
