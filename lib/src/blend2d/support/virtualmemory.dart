@@ -61,11 +61,11 @@ final class _Windows {
   static final _Windows instance = _Windows._();
 
   final DynamicLibrary _kernel32 = DynamicLibrary.open('kernel32.dll');
-  late final _VirtualAllocD virtualAlloc = _kernel32
-      .lookupFunction<_VirtualAllocN, _VirtualAllocD>('VirtualAlloc',
+  late final _VirtualAllocD virtualAlloc =
+      _kernel32.lookupFunction<_VirtualAllocN, _VirtualAllocD>('VirtualAlloc',
           isLeaf: true);
-  late final _VirtualFreeD virtualFree = _kernel32
-      .lookupFunction<_VirtualFreeN, _VirtualFreeD>('VirtualFree',
+  late final _VirtualFreeD virtualFree =
+      _kernel32.lookupFunction<_VirtualFreeN, _VirtualFreeD>('VirtualFree',
           isLeaf: true);
 
   static const int kMemCommit = 0x1000;
