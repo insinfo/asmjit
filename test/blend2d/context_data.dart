@@ -32,6 +32,8 @@ final class Lcg {
   }
 
   int below(int n) => (next() * n) >>> 32;
+
+  bool chance(int n) => below(n) == 0;
 }
 
 /// `gen_image()` of context_dump.cpp.
@@ -113,6 +115,22 @@ const List<String> kTexts = <String>[
   'fi fl ffi',
 ];
 
+/// `kLongTexts` of context_dump.cpp (`LTX`).
+const List<String> kLongTexts = <String>[
+  'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod '
+      'tempor incididunt ut labore et dolore magna aliqua. '
+      'Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi '
+      'ut aliquip ex ea commodo consequat. '
+      'Duis aute irure dolor in reprehenderit in voluptate velit esse cillum '
+      'dolore eu fugiat nulla pariatur.',
+  'AVAVAVAV WAWAWAWA To Ty Yo fi fl ffi ffl 0123456789 0123456789 0123456789 '
+      '0123456789 0123456789 0123456789 '
+      'The quick brown fox jumps over the lazy dog. THE QUICK BROWN FOX JUMPS '
+      'OVER THE LAZY DOG. '
+      'Pack my box with five dozen liquor jugs! Sphinx of black quartz, judge '
+      'my vow. 0123456789 0123456789',
+];
+
 /// The scene interpreter.
 final class SceneRunner {
   final BLFontFace face;
@@ -128,7 +146,9 @@ final class SceneRunner {
   /// the JIT disabled; test/blend2d/jit/ renders them with JIT pipelines).
   final int createFlags;
 
-  /// `BLContextCreateInfo.thread_count` of the context.
+  /// `BLContextCreateInfo.threadCount` (asynchronous rendering when
+  /// non-zero; the result is read after `flush(BL_CONTEXT_FLUSH_SYNC)`, as
+  /// context_dump.cpp does with `CONTEXT_DUMP_THREADS`).
   final int threadCount;
 
   /// Called after `begin()` and before `end()` (tests of the native band
@@ -528,9 +548,155 @@ final class SceneRunner {
         rec(ctx.clearRect(BLRect(t.d(), t.d(), t.d(), t.d())));
       case 'UM':
         rec(ctx.userToMeta());
+      case 'MANY':
+        rec(many());
+      case 'FL':
+        rec(ctx.flush(BLContextFlushFlags.kSync));
+      case 'LTX':
+        rec(longText());
       default:
         throw FormatException('unknown op $name at ${t.i}');
     }
+  }
+
+  // `MANY` (context_dump.cpp `many_one()`).
+
+  double _manyX(Lcg q) => ((q.below((dst.width + 8) * 4)) - 16) * 0.25;
+  double _manyY(Lcg q) => ((q.below((dst.height + 8) * 4)) - 16) * 0.25;
+  double _manyE(Lcg q, int n) => (1 + q.below(n * 4)) * 0.25;
+
+  BLResult _manyOne(Lcg q, int kind) {
+    if (kind == 5) {
+      kind = q.below(5);
+      if (kind == 3 && !q.chance(8)) kind = 0;
+    }
+
+    switch (kind) {
+      case 0:
+        final int x = q.below(dst.width + 16) - 8;
+        final int y = q.below(dst.height + 16) - 8;
+        final int w = 1 + q.below(24);
+        final int h = 1 + q.below(24);
+        return ctx.fillRect(BLRectI(x, y, w, h), BLRgba32(q.next()));
+
+      case 1:
+      case 2:
+        final BLPath path = BLPath();
+        final int n = kind == 1 ? 10 + q.below(10) : 2 + q.below(6);
+        final double x0 = _manyX(q);
+        final double y0 = _manyY(q);
+        path.moveTo(x0, y0);
+        for (int i = 0; i < n; i++) {
+          switch (q.below(4)) {
+            case 0:
+            case 1:
+              final double x1 = _manyX(q);
+              final double y1 = _manyY(q);
+              path.lineTo(x1, y1);
+            case 2:
+              if (kind == 2 && !q.chance(16)) {
+                final double x1 = _manyX(q);
+                final double y1 = _manyY(q);
+                path.lineTo(x1, y1);
+                break;
+              }
+              final double x1 = _manyX(q);
+              final double y1 = _manyY(q);
+              final double x2 = _manyX(q);
+              final double y2 = _manyY(q);
+              path.quadTo(x1, y1, x2, y2);
+            default:
+              if (!q.chance(16)) {
+                final double x1 = _manyX(q);
+                final double y1 = _manyY(q);
+                path.lineTo(x1, y1);
+                break;
+              }
+              final double x1 = _manyX(q);
+              final double y1 = _manyY(q);
+              final double x2 = _manyX(q);
+              final double y2 = _manyY(q);
+              final double x3 = _manyX(q);
+              final double y3 = _manyY(q);
+              path.cubicTo(x1, y1, x2, y2, x3, y3);
+          }
+        }
+        if (q.chance(2)) path.close();
+        final BLRgba32 c = BLRgba32(q.next());
+        final BLPoint o = BLPoint(0.0, 0.0);
+        return kind == 1
+            ? ctx.fillPathAt(o, path, c)
+            : ctx.strokePathAt(o, path, c);
+
+      case 3:
+        final BLRgba32 c = BLRgba32(q.next());
+        switch (q.below(4)) {
+          case 0:
+            final double cx = _manyX(q);
+            final double cy = _manyY(q);
+            final double r = _manyE(q, 12);
+            return ctx.fillGeometry(
+                BLGeometryType.kCircle, BLCircle(cx, cy, r), c);
+          case 1:
+            final double cx = _manyX(q);
+            final double cy = _manyY(q);
+            final double rx = _manyE(q, 16);
+            final double ry = _manyE(q, 8);
+            return ctx.fillGeometry(
+                BLGeometryType.kEllipse, BLEllipse(cx, cy, rx, ry), c);
+          case 2:
+            final double x = _manyX(q);
+            final double y = _manyY(q);
+            final double w = _manyE(q, 24);
+            final double h = _manyE(q, 24);
+            final double r = _manyE(q, 4);
+            return ctx.fillGeometry(
+                BLGeometryType.kRoundRect, BLRoundRect(x, y, w, h, r, r), c);
+          default:
+            final double x0 = _manyX(q);
+            final double y0 = _manyY(q);
+            final double x1 = _manyX(q);
+            final double y1 = _manyY(q);
+            final double x2 = _manyX(q);
+            final double y2 = _manyY(q);
+            return ctx.strokeGeometry(BLGeometryType.kTriangle,
+                BLTriangle(x0, y0, x1, y1, x2, y2), c);
+        }
+
+      default:
+        final double x = _manyX(q);
+        final double y = _manyY(q);
+        final double w = _manyE(q, 16);
+        final double h = _manyE(q, 16);
+        return ctx.fillRect(BLRect(x, y, w, h));
+    }
+  }
+
+  BLResult many() {
+    final int kind = t.n();
+    final int count = t.n();
+    final Lcg q = Lcg(x32());
+    BLResult result = BLResultCode.kSuccess;
+    for (int i = 0; i < count; i++) {
+      final BLResult x = _manyOne(q, kind);
+      if (result == BLResultCode.kSuccess) result = x;
+    }
+    return result;
+  }
+
+  BLResult longText() {
+    final bool stroke = t.n() != 0;
+    final double x = t.d();
+    final double y = t.d();
+    final double size = f();
+    final String text = kLongTexts[t.n()];
+    final Object? st = style();
+    final BLFont font = BLFont();
+    font.createFromFace(face, size);
+    final BLPoint origin = BLPoint(x, y);
+    return stroke
+        ? ctx.strokeUtf8Text(origin, font, text, st)
+        : ctx.fillUtf8Text(origin, font, text, st);
   }
 
   /// Runs the scene and returns the result part (after ` = `).
@@ -552,6 +718,7 @@ final class SceneRunner {
     }
 
     beforeEnd?.call(ctx);
+    if (threadCount != 0) ctx.flush(BLContextFlushFlags.kSync);
     final int errorFlags = ctx.accumulatedErrorFlags;
     ctx.end();
 

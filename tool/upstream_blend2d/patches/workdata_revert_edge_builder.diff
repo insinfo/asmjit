@@ -1,0 +1,35 @@
+--- a/blend2d/raster/workdata_p.h
++++ b/blend2d/raster/workdata_p.h
+@@ -67,6 +67,8 @@
+   ArenaAllocator work_zone;
+   //! The last state of the zone to be reverted to in case of failure.
+   ArenaAllocator::StatePtr work_state {};
++  //! The end of the current block when the state was saved.
++  uint8_t* work_end {};
+   //! Zero memory filled by rasterizers and zeroed back by pipelines.
+   ZeroBuffer zero_buffer;
+   //! Edge storage.
+@@ -112,11 +114,13 @@
+   BL_INLINE void start_over() noexcept {
+     work_zone.clear();
+     work_state = ArenaAllocator::StatePtr{};
++    work_end = nullptr;
+     edge_storage.clear();
+   }
+ 
+   BL_INLINE void save_state() noexcept {
+     work_state = work_zone.save_state();
++    work_end = work_zone.end<uint8_t>();
+   }
+ 
+   BL_INLINE void restore_state() noexcept {
+@@ -127,6 +131,9 @@
+     edge_builder.merge_bounding_box();
+     edge_storage.clear();
+     work_zone.restore_state(work_state);
++    // Ascending edges are allocated from the end of the block: restore it too.
++    if (work_end && work_zone.ptr<uint8_t>() <= work_end && work_end <= work_zone.end<uint8_t>())
++      work_zone.set_end(work_end);
+   }
+ 
+   //! Accumulates the error result into error flags of this work-data. Used by both synchronous and asynchronous

@@ -1,0 +1,11 @@
+--- a/blend2d/raster/rastercontext.cpp
++++ b/blend2d/raster/rastercontext.cpp
+@@ -192,7 +192,7 @@
+   BLBox _clip_box_d;
+ 
+   BL_INLINE_NODEBUG void save(const WorkData& work_data) noexcept { _clip_box_d = work_data.edge_builder._clip_box_d; }
+-  BL_INLINE_NODEBUG void restore(WorkData& work_data) const noexcept { work_data.edge_builder._clip_box_d = _clip_box_d; }
++  BL_INLINE_NODEBUG void restore(WorkData& work_data) const noexcept { work_data.edge_builder.set_clip_box(_clip_box_d); }
+ };
+ 
+ // bl::RasterEngine - ContextImpl - Internals - Core State
