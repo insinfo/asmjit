@@ -141,6 +141,10 @@ final class RenderFetchData extends RenderFetchDataHeader {
         imageImpl.stride,
         area.w,
         area.h);
+    // The port's addition: the image knows the native address of its pixels
+    // (JIT pipelines read them in place).
+    pipelineData.pattern.src
+        .setDataAddress(imageImpl.pixelData, imageImpl.dataAddress);
   }
 
   /// `setup_pattern_blit(tx, ty)` - initializes the fetch data for a blit.

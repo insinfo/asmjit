@@ -1037,6 +1037,12 @@ final class FetchPatternSourceData {
   Uint8List? _addressData;
   int _address = 0;
 
+  /// Primes [dataAddress] with the known [address] of [data].
+  void setDataAddress(Uint8List data, int address) {
+    _addressData = data;
+    _address = address;
+  }
+
   /// `NativeMemory.addressOf(pixelData)` (0 when the pixels are not native
   /// memory), cached for the buffer (the port's addition, see
   /// `ContextData.dstDataAddress`).

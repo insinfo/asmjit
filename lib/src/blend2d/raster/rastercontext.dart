@@ -2586,6 +2586,9 @@ final BLBox _tmpFinalBoxD = BLBox();
 final BLBoxI _tmpBoxU = BLBoxI();
 final BLBoxI _tmpBoxA = BLBoxI();
 final BLBoxI _tmpDstBoxI = BLBoxI();
+final BLBoxI _tmpBlitBoxI = BLBoxI();
+final BLPointI _tmpBlitOffsetI = BLPointI();
+final BLRectI _tmpBlitRectI = BLRectI();
 Float64List _tmpPolyD = Float64List(64);
 Int32List _tmpPolyI = Int32List(64);
 
@@ -3511,8 +3514,8 @@ BLResult _blitImageIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
     return _blitImageDImpl(ctxImpl, originD, img, imgArea);
   }
 
-  final BLBoxI dstBox = BLBoxI();
-  final BLPointI srcOffset = BLPointI();
+  final BLBoxI dstBox = _tmpBlitBoxI;
+  final BLPointI srcOffset = _tmpBlitOffsetI;
 
   final bool bail = !_translateAndClipRectToBlitI(
       ctxImpl, origin, imgArea, imageImpl.size, dstBox, srcOffset);
@@ -3531,8 +3534,9 @@ BLResult _blitImageIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
     }
     fetchData.initImageSource(
         imageImpl,
-        BLRectI(srcOffset.x, srcOffset.y, dstBox.x1 - dstBox.x0,
-            dstBox.y1 - dstBox.y0));
+        _tmpBlitRectI
+          ..reset(srcOffset.x, srcOffset.y, dstBox.x1 - dstBox.x0,
+              dstBox.y1 - dstBox.y0));
     fetchData.setupPatternBlit(dstBox.x0, dstBox.y0);
 
     _prepareNonSolidFetch(ctxImpl, fetchData);

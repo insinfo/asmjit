@@ -140,8 +140,22 @@ class BLImagePrivateImpl extends BLObjectImpl {
   /// The native address of the first scanline, or 0 when the pixel data is
   /// not native memory (the port's addition).
   int get pixelAddress {
-    final int address = NativeMemory.addressOf(pixelData);
+    final int address = dataAddress;
     return address != 0 ? address + pixelOffset : 0;
+  }
+
+  Uint8List? _addressData;
+  int _address = 0;
+
+  /// `NativeMemory.addressOf(pixelData)`, cached for the buffer (the port's
+  /// addition).
+  int get dataAddress {
+    final Uint8List data = pixelData;
+    if (!identical(data, _addressData)) {
+      _addressData = data;
+      _address = NativeMemory.addressOf(data);
+    }
+    return _address;
   }
 
   /// `bl::ImageInternal::free_impl()`.
