@@ -20,11 +20,17 @@
 library asmjit.riscv;
 
 export 'src/asmjit/riscv/rv_assembler.dart';
+export 'src/asmjit/riscv/rv_builder.dart';
+export 'src/asmjit/riscv/rv_compiler.dart';
 export 'src/asmjit/riscv/rv_emit.dart'
     show RVEmitError, rvSelectForm, rvCanonicalOps;
+export 'src/asmjit/riscv/rv_emit_helper.dart';
 export 'src/asmjit/riscv/rv_emitter.dart';
 export 'src/asmjit/riscv/rv_formatter.dart';
+export 'src/asmjit/riscv/rv_func.dart';
 export 'src/asmjit/riscv/rv_inst_api.dart';
 export 'src/asmjit/riscv/rv_inst_db.g.dart';
 export 'src/asmjit/riscv/rv_instdb.dart';
 export 'src/asmjit/riscv/rv_operand.dart';
+export 'src/asmjit/riscv/rv_rapass.dart';
+export 'src/asmjit/riscv/rv_serializer.dart';

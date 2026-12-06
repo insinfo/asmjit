@@ -12,10 +12,10 @@
 library;
 
 import '../core/arch.dart';
+import '../core/compiler.dart';
 import '../core/error.dart';
 import '../core/formatter.dart';
 import '../core/globals.dart';
-import '../core/operand.dart';
 import '../core/reg_type.dart';
 import 'rv_emit.dart';
 import 'rv_inst_db.g.dart';
@@ -25,11 +25,17 @@ import 'rv_operand.dart';
 /// The RISC-V formatter (`rv::FormatterInternal`).
 abstract final class RVFormatter {
   /// Appends the register of [group] [id] (`format_register()`): its ABI
-  /// name, or `%<n>` for a virtual register.
+  /// name, or for a virtual register its name in the compiler [emitter]
+  /// (`%<n>` without one).
   static void formatRegister(StringBuffer sb, int formatFlags, Object? emitter,
       RegGroup group, int id) {
     if (id >= Globals.kMinVirtId) {
-      sb.write('%${id - Globals.kMinVirtId}');
+      final virtReg = emitter is BaseCompiler ? emitter.virtRegById(id) : null;
+      if (virtReg != null) {
+        Formatter.formatVirtRegName(sb, virtReg);
+      } else {
+        sb.write('%${id - Globals.kMinVirtId}');
+      }
       return;
     }
     final names = group == RegGroup.vec ? kRVFpNames : kRVGpNames;
@@ -84,11 +90,12 @@ abstract final class RVFormatter {
     final info = kRVInstDb[instId];
     final formIndex = rvSelectForm(info, operands);
     if (formIndex < 0) {
-      // Not encodable: print what was given.
+      // Not encodable (or `la rd, offset(base)` of the compiler): print what
+      // was given.
       sb.write(info.name);
       for (var i = 0; i < operands.length; i++) {
         sb.write(i == 0 ? ' ' : ', ');
-        sb.write(operands[i]);
+        formatAnyOperand(sb, formatFlags, emitter, operands[i]);
       }
       return;
     }
