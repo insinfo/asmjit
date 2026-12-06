@@ -527,6 +527,11 @@ class A32Mem extends BaseMem {
   @override
   final int size;
 
+  /// `OperandSignature::kMemRegHomeFlag`: [base] is a virtual register whose
+  /// stack slot (home) is addressed, rewritten by the register allocator
+  /// (`new_stack()` areas and spill slots), as `A64Mem.regHome`.
+  final bool regHome;
+
   const A32Mem.raw({
     this.base,
     this.label,
@@ -537,6 +542,7 @@ class A32Mem extends BaseMem {
     this.shiftAmount = 0,
     this.mode = A32OffsetMode.fixed,
     this.size = 0,
+    this.regHome = false,
   });
 
   /// `[base, #offset]`.
@@ -547,7 +553,8 @@ class A32Mem extends BaseMem {
         shift = A32Shift.lsl,
         shiftAmount = 0,
         mode = A32OffsetMode.fixed,
-        size = 0;
+        size = 0,
+        regHome = false;
 
   /// PC-relative address of [label] (plus [offset]).
   const A32Mem.label(Label this.label, [this.offset = 0])
@@ -557,7 +564,8 @@ class A32Mem extends BaseMem {
         shift = A32Shift.lsl,
         shiftAmount = 0,
         mode = A32OffsetMode.fixed,
-        size = 0;
+        size = 0,
+        regHome = false;
 
   bool get isPreIndex => mode == A32OffsetMode.preIndex;
   bool get isPostIndex => mode == A32OffsetMode.postIndex;
@@ -583,7 +591,8 @@ class A32Mem extends BaseMem {
       shift: shift,
       shiftAmount: shiftAmount,
       mode: mode,
-      size: size);
+      size: size,
+      regHome: regHome);
 
   /// `[base, offset]!`.
   A32Mem pre() => withMode(A32OffsetMode.preIndex);
@@ -602,7 +611,8 @@ class A32Mem extends BaseMem {
           other.indexSubtract == indexSubtract &&
           other.shift == shift &&
           other.shiftAmount == shiftAmount &&
-          other.mode == mode;
+          other.mode == mode &&
+          other.regHome == regHome;
 
   @override
   int get hashCode => Object.hash(
