@@ -290,22 +290,63 @@ final class NativeBandBatch {
     if (fetchType == FetchType.kSolid) {
       _setU64(cmd + NativeCommandLayout.kSource, fetchData.solid.prgb64);
     } else {
+      // The fetch data is shared by consecutive commands with the same
+      // style (upstream retains one `RenderFetchData` per style and batch);
+      // gradient LUTs are shared by every command of the batch using the
+      // same LUT.
       final PipeLayout layout = PipeLayout.p64;
-      final int fd = arena.alloc(layout.fetchDataSize, 16);
-      JitPipelineCall.writeFetchData(
-          fetchType,
-          fetchData,
-          layout,
-          ByteData.sublistView(
-              Pointer<Uint8>.fromAddress(fd).asTypedList(layout.fetchDataSize)),
-          _alloc);
+      final int size = layout.fetchDataSize;
+      final Uint8List scratch = _fetchScratch;
+      scratch.fillRange(0, size, 0);
+      _lutSource = fetchType >= FetchType.kGradientAnyFirst &&
+              fetchType <= FetchType.kGradientAnyLast
+          ? fetchData.gradient.lut.data
+          : null;
+      JitPipelineCall.writeFetchData(fetchType, fetchData, layout,
+          ByteData.sublistView(scratch, 0, size), _alloc);
+      int fd = _lastFetchData;
+      if (fd == 0 || !_sameBytes(scratch, fd, size)) {
+        fd = arena.alloc(size, 16);
+        Pointer<Uint8>.fromAddress(fd)
+            .asTypedList(size)
+            .setRange(0, size, scratch);
+        _lastFetchData = fd;
+      }
       _setU64(cmd + NativeCommandLayout.kSource, fd);
       Pointer<Uint8>.fromAddress(cmd + NativeCommandLayout.kFlags).value =
           NativeCommandFlags.kHasStyleFetchData;
     }
   }
 
-  int _alloc(int size, bool lut) => arena.alloc(size, 64);
+  final Uint8List _fetchScratch = Uint8List(1024);
+  int _lastFetchData = 0;
+  TypedData? _lutSource;
+
+  static bool _sameBytes(Uint8List a, int address, int size) {
+    final Uint8List b = Pointer<Uint8>.fromAddress(address).asTypedList(size);
+    for (int i = 0; i < size; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  int _alloc(int size, bool lut) {
+    final TypedData? src = _lutSource;
+    if (lut && src != null) {
+      final int? cached = _luts[src];
+      if (cached != null &&
+          _sameBytes(
+              src.buffer.asUint8List(src.offsetInBytes, src.lengthInBytes),
+              cached,
+              src.lengthInBytes)) {
+        return cached;
+      }
+      final int a = arena.alloc(size, 64);
+      _luts[src] = a;
+      return a;
+    }
+    return arena.alloc(size, 64);
+  }
 
   void _box(int cmd, BLBoxI box) {
     _setI32(cmd + NativeCommandLayout.kBoxX0, box.x0);
@@ -428,6 +469,7 @@ final class NativeBandBatch {
     vectorCount = 0;
     _edgeWords = 4;
     _luts.clear();
+    _lastFetchData = 0;
   }
 
   void dispose() {
@@ -536,10 +578,20 @@ final class NativeBandRenderer {
       dd.nativeFillFunc != 0 && dd.fetchFunc == null;
 
   bool _canRecord(DispatchData dd) {
-    if (_canRun(dd)) return true;
+    if (_canRun(dd)) {
+      // `handle_queues_full_or_pools_exhausted()`: a full batch is flushed
+      // (upstream's only back-pressure).
+      final NativeBandBatch? b = _batch;
+      if (b != null && b.commandCount >= commandQueueLimit) flush();
+      return true;
+    }
     flush();
     return false;
   }
+
+  /// `command_queue_limit` of `BLContextCreateInfo` (upstream's default,
+  /// aligned to the queue capacity).
+  int commandQueueLimit = 10240;
 
   /// Hooks of `CommandProcSync` (rendercommandprocsync.dart): record the
   /// command and return true, or flush and return false (the caller runs
