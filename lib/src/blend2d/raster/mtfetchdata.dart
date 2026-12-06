@@ -281,9 +281,9 @@ int writeNativeMaskInfo(
     if (base == 0) return 0;
     Pointer<Uint8>.fromAddress(base).asTypedList(length).setAll(0, data);
   }
+  NativeMem.setU64(rec + MaskInfoLayout.kPixelData, base + impl.pixelOffset);
   NativeMem.setU64(rec + MaskInfoLayout.kBase, base);
   NativeMem.setU64(rec + MaskInfoLayout.kLength, length);
-  NativeMem.setI64(rec + MaskInfoLayout.kPixelOffset, impl.pixelOffset);
   NativeMem.setI64(rec + MaskInfoLayout.kStride, impl.stride);
   NativeMem.setU32(rec + MaskInfoLayout.kDepth, impl.depth);
   NativeMem.setU32(rec + MaskInfoLayout.kHandle, handle);

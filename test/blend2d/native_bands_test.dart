@@ -39,7 +39,7 @@ void main() {
           replay,
           () => SceneRunner(face, scene,
                   createFlags: 0,
-                  threadCount: threads,
+                  threadCount: 0,
                   afterBegin: native == true
                       ? (BLContext ctx) {
                           renderer = NativeBandRenderer.attach(

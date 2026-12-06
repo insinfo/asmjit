@@ -34,6 +34,7 @@ import '../support/virtualmemory.dart';
 import '../threading/thread.dart';
 import '../threading/threadpool.dart';
 import 'mtlayout.dart';
+import 'native/nativebands.dart' show NativeBandCode, NativeBandPhase;
 import 'rasterdefs.dart';
 import 'renderfetchdata.dart';
 import 'workerproc.dart';
@@ -139,6 +140,9 @@ final class WorkerManager {
   final List<RenderFetchData> fetchDataHandles = <RenderFetchData>[];
   final List<BLImagePrivateImpl> maskHandles = <BLImagePrivateImpl>[];
 
+  /// The native band phase (mode B), null when the workers are isolates.
+  NativeBandPhase? nativeBands;
+
   /// The worker slot of thread [i].
   int slot(int i) => _slots[i];
 
@@ -155,7 +159,8 @@ final class WorkerManager {
       int bandCount,
       int commandQuantizationShift,
       bool jit,
-      BLResult Function(BLResult) onError) {
+      BLResult Function(BLResult) onError,
+      {NativeBandCode? nativeBandCode}) {
     final int initFlags = createInfo.flags;
     int threadCount = createInfo.threadCount;
     int commandQueueLimit =
@@ -203,7 +208,14 @@ final class WorkerManager {
     synchronization = WorkerSynchronization.initAt(syncAddress);
 
     int n = 0;
-    if (workerCount != 0) {
+    if (nativeBandCode != null) {
+      // Mode B: native threads run the band phase (the user thread runs the
+      // jobs), only the user thread's edge slice is needed.
+      final NativeBandPhase phase = NativeBandPhase(nativeBandCode);
+      phase.acquireThreads(workerCount);
+      n = phase.workerThreadCount;
+      nativeBands = phase;
+    } else if (workerCount != 0) {
       // Get global thread-pool or create an isolated one.
       final BLThreadPool pool = (initFlags &
                   BLContextCreateFlags.kIsolatedThreadPool) !=
@@ -250,7 +262,7 @@ final class WorkerManager {
       }
     }
 
-    if (n == 0 && region == null && !_reserveRegion(1)) {
+    if (region == null && !_reserveRegion(1)) {
       _freeSynchronization();
       return blMakeError(BLResultCode.kErrorOutOfMemory);
     }
@@ -368,6 +380,12 @@ final class WorkerManager {
   void reset() {
     if (!isActive) return;
     isActive = false;
+
+    if (nativeBands != null) {
+      nativeBands!.dispose();
+      nativeBands = null;
+      threadCount = 0;
+    }
 
     final BLThreadPool? pool = threadPool;
     if (pool != null) {

@@ -151,6 +151,9 @@ final class SceneRunner {
   /// context_dump.cpp does with `CONTEXT_DUMP_THREADS`).
   final int threadCount;
 
+  /// `BLContextCreateInfo.threadingBackend` (the port's addition).
+  final int threadingBackend;
+
   /// Called after `begin()` and before `end()` (tests of the native band
   /// phase attach and flush a renderer).
   final void Function(BLContext ctx)? afterBegin;
@@ -159,6 +162,7 @@ final class SceneRunner {
   SceneRunner(this.face, String line,
       {this.createFlags = BLContextCreateFlags.kDisableJit,
       this.threadCount = 0,
+      this.threadingBackend = BLContextThreadingBackend.kAuto,
       this.afterBegin,
       this.beforeEnd})
       : t = Tokens(line);
@@ -709,7 +713,11 @@ final class SceneRunner {
     dst = genImage(w, h, fmt, bgSeed);
 
     final BLResult r = ctx.begin(
-        dst, BLContextCreateInfo(flags: createFlags, threadCount: threadCount));
+        dst,
+        BLContextCreateInfo(
+            flags: createFlags,
+            threadCount: threadCount,
+            threadingBackend: threadingBackend));
     if (r != BLResultCode.kSuccess) throw StateError('begin failed: $r');
     afterBegin?.call(ctx);
 

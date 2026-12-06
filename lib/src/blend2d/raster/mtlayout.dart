@@ -145,7 +145,10 @@ abstract final class RenderCommandLayout {
   static const int kFlags = 37;
   static const int kReserved = 38;
 
-  /// `_source` (solid `prgb64` or `RenderFetchData*`).
+  /// `_source` (solid `prgb64` or, when the command has
+  /// `kHasStyleFetchData`, the address of the `pipeline_data` member of a
+  /// native `RenderFetchData` - the `FetchData` pipelines read; upstream
+  /// stores the `RenderFetchData*` and calls `get_pipe_fetch_data()`).
   static const int kSource = 40;
 
   /// `_dispatch_data.fill_func` (the address of a JIT pipeline, 0 when the
@@ -306,19 +309,22 @@ abstract final class RenderFetchDataLayout {
 }
 
 /// The port's record of a mask image used by `FillBoxMaskA` commands (see
-/// [RenderCommandLayout.kBoxMaskAMaskImage]).
+/// [RenderCommandLayout.kBoxMaskAMaskImage]): the members of `BLImageImpl`
+/// the command reads (also read by the native band phase,
+/// native/nativebatchlayout.dart), then the port's additions.
 abstract final class MaskInfoLayout {
-  /// Address of the first byte of the pixel buffer and its size in bytes.
-  static const int kBase = 0;
-  static const int kLength = 8;
-
-  /// Byte offset of the pixel [0, 0] in the buffer.
-  static const int kPixelOffset = 16;
-  static const int kStride = 24;
-  static const int kDepth = 32;
+  /// `pixel_data` (the address of the pixel [0, 0]), `stride`, `depth`.
+  static const int kPixelData = 0;
+  static const int kStride = 8;
+  static const int kDepth = 16;
 
   /// Index of the retained image in the batch's handle table.
-  static const int kHandle = 36;
+  static const int kHandle = 20;
+
+  /// Address of the first byte of the pixel buffer and its size in bytes
+  /// (workers using the reference pipelines create a view of it).
+  static const int kBase = 24;
+  static const int kLength = 32;
   static const int kWidth = 40;
   static const int kHeight = 44;
   static const int kSizeOf = 48;

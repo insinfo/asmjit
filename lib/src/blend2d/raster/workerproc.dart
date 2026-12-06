@@ -355,6 +355,21 @@ void processWorkData(WorkerContext wc, int batch) {
   _finished(wc, batch);
 }
 
+/// The job phase of the batch [batch] processed by [wc] alone (mode B,
+/// variant B1: the user thread processes every job before the native band
+/// phase; `before_start(0, has_jobs)` must have been called).
+void processJobsOnly(WorkerContext wc, int batch) {
+  final WorkData workData = wc.workData;
+  try {
+    workData.avoidCacheLineSharing();
+    _processJobs(wc, batch);
+  } catch (e, st) {
+    lastWorkerError = '$e\n$st';
+    workData.accumulateErrorFlag(BLContextErrorFlags.kUnknownError);
+  }
+  workData.resetBatch();
+}
+
 /// Takes part in the barrier of the job phase without processing jobs (a
 /// worker that failed before reaching it).
 void _passJobsBarrier(WorkData workData, int batch) {

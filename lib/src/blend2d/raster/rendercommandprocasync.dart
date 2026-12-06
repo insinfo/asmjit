@@ -223,7 +223,8 @@ int fillBoxMaskA(ProcData procData, int cmd, int signature) {
 
     final int stride = NativeMem.i64(info + MaskInfoLayout.kStride);
     final int depth = NativeMem.u32(info + MaskInfoLayout.kDepth);
-    final int maskIndex = NativeMem.i64(info + MaskInfoLayout.kPixelOffset) +
+    final int maskIndex = NativeMem.u64(info + MaskInfoLayout.kPixelData) -
+        NativeMem.u64(info + MaskInfoLayout.kBase) +
         maskY * stride +
         maskX * (depth ~/ 8);
 

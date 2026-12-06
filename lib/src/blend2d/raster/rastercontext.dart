@@ -61,6 +61,8 @@ import 'renderjob.dart';
 import 'workdata.dart';
 import 'workermanager.dart';
 import 'workerproc.dart';
+import 'native/nativebands.dart' show NativeBandCode;
+import '../threading/nativethread.dart' show BLNativeThreadBackend;
 import 'workersynchronization.dart';
 import '../threading/uniqueidgenerator.dart';
 
@@ -3663,6 +3665,24 @@ int _calculateCommandQuantizationShift(int bandHeight, int bandCount) {
   return _maxI(bandQuantization, coordinateQuantization);
 }
 
+/// The native band phase when the context should use it (mode B,
+/// [BLContextThreadingBackend]): JIT pipelines, a host with the generated
+/// band phase and native threads.
+NativeBandCode? _nativeBandCodeFor(
+    BLContextCreateInfo options, PipeRuntime? pipeRuntime) {
+  final int backend = options.threadingBackend;
+  if (backend != BLContextThreadingBackend.kNativeThreads &&
+      !(backend == BLContextThreadingBackend.kAuto && nativeThreadsByDefault)) {
+    return null;
+  }
+  if (pipeRuntime is! PipeDynamicRuntime) return null;
+  if (!const BLNativeThreadBackend().isAvailable) return null;
+  return NativeBandCode.instance;
+}
+
+/// Whether [BLContextThreadingBackend.kAuto] selects native threads.
+bool nativeThreadsByDefault = true;
+
 BLResult _attach(
     BLRasterContextImpl ctxImpl, BLImage image, BLContextCreateInfo options) {
   final int format = ImageInternal.getImpl(image).format;
@@ -3748,7 +3768,8 @@ BLResult _attach(
           bandCount,
           commandQuantizationShift,
           pipeRuntime is PipeDynamicRuntime,
-          ctxImpl.syncWorkData.accumulateError);
+          ctxImpl.syncWorkData.accumulateError,
+          nativeBandCode: _nativeBandCodeFor(options, pipeRuntime));
       if (result != BLResultCode.kSuccess) break;
 
       if (mgr.isActive) ctxImpl.renderingMode = RenderingMode.kAsync;

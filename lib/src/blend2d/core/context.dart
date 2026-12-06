@@ -188,6 +188,26 @@ abstract final class BLRenderingQuality {
 // BLContext - Structs
 // ===================
 
+/// Worker threads of the asynchronous rendering context (the port's
+/// addition, doc/design_multithread.md "Integração com o BLContext"; see
+/// [BLContextCreateInfo.threadingBackend]).
+abstract final class BLContextThreadingBackend {
+  /// Native threads when the context uses JIT pipelines and the host has the
+  /// native band phase and native threads, otherwise isolates.
+  static const int kAuto = 0;
+
+  /// Mode A: isolates of the global thread pool run the job phase and the
+  /// band phase (Dart rasterizer, JIT or reference pipelines).
+  static const int kIsolates = 1;
+
+  /// Mode B (variant B1): the user thread processes the jobs, the band
+  /// phase runs generated code (raster/native/) on the user thread and on
+  /// native threads. Needs JIT pipelines; otherwise isolates are used.
+  static const int kNativeThreads = 2;
+
+  static const int kMaxValue = 2;
+}
+
 /// `BLContextCreateInfo` - information that can be used to customize the
 /// rendering context.
 final class BLContextCreateInfo {
@@ -205,6 +225,10 @@ final class BLContextCreateInfo {
   /// renders synchronously.
   int threadCount;
 
+  /// The workers of asynchronous rendering, see [BLContextThreadingBackend]
+  /// (the port's addition; doesn't change what is rendered).
+  int threadingBackend;
+
   /// CPU features to use in isolated JIT runtime (if supported).
   int cpuFeatures;
 
@@ -220,6 +244,7 @@ final class BLContextCreateInfo {
   BLContextCreateInfo(
       {this.flags = 0,
       this.threadCount = 0,
+      this.threadingBackend = BLContextThreadingBackend.kAuto,
       this.cpuFeatures = 0,
       this.commandQueueLimit = 0,
       this.savedStateLimit = 0,
@@ -230,6 +255,7 @@ final class BLContextCreateInfo {
   void reset() {
     flags = 0;
     threadCount = 0;
+    threadingBackend = BLContextThreadingBackend.kAuto;
     cpuFeatures = 0;
     commandQueueLimit = 0;
     savedStateLimit = 0;

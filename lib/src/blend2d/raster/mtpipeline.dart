@@ -156,14 +156,13 @@ final class MtPipeCaller {
     final int source = cmd + RenderCommandLayout.kSource;
 
     if (fillFunc != 0) {
-      final int fetch = hasFetchData
-          ? NativeMem.u64(source) + RenderFetchDataLayout.kPipelineData
-          : source;
+      final int fetch = hasFetchData ? NativeMem.u64(source) : source;
       _callJit(fillFunc, Signature(signature).fillType, fillData, fetch);
     } else {
       final FetchData fetchData;
       if (hasFetchData) {
-        fetchData = decoder.decode(NativeMem.u64(source));
+        fetchData = decoder.decode(
+            NativeMem.u64(source) - RenderFetchDataLayout.kPipelineData);
       } else {
         fetchData = _solidFetchData;
         fetchData.solid.prgb64 = NativeMem.u64(source);

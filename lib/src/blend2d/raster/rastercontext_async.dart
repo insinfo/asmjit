@@ -36,7 +36,8 @@ void _releaseBatchFetchData(BLRasterContextImpl ctxImpl, int queue) {
         final int flags = NativeMem.u8(command + RenderCommandLayout.kFlags);
 
         if ((flags & RenderCommandFlags.kRetainsStyleFetchData) != 0) {
-          final int rec = NativeMem.u64(command + RenderCommandLayout.kSource);
+          final int rec = NativeMem.u64(command + RenderCommandLayout.kSource) -
+              RenderFetchDataLayout.kPipelineData;
           mgr.fetchDataHandles[
                   NativeMem.u32(rec + RenderFetchDataLayout.kHandle)]
               .release(ctxImpl);
@@ -59,6 +60,7 @@ BLResult _flushRenderBatch(BLRasterContextImpl ctxImpl) {
   final WorkerManager mgr = ctxImpl.workerMgr!;
   if (mgr.hasPendingCommands) {
     mgr.finalizeBatch();
+    if (mgr.nativeBands != null) return _flushRenderBatchNative(ctxImpl);
 
     final WorkerSynchronization synchronization = mgr.synchronization;
     final int batch = mgr.currentBatch;
@@ -128,6 +130,76 @@ BLResult _flushRenderBatch(BLRasterContextImpl ctxImpl) {
   }
 
   return BLResultCode.kSuccess;
+}
+
+/// `flush_render_batch()` of mode B (doc/design_multithread.md, variant
+/// B1): the user thread processes all jobs (the job phase with one worker),
+/// then the generated band phase runs on the user thread and on the native
+/// threads (raster/native/nativebands.dart). The batch must be finalized.
+BLResult _flushRenderBatchNative(BLRasterContextImpl ctxImpl) {
+  final WorkerManager mgr = ctxImpl.workerMgr!;
+  final int batch = mgr.currentBatch;
+  final WorkData workData = ctxImpl.syncWorkData;
+
+  // Phase 1 - jobs, by the user thread.
+  mgr.synchronization
+      .beforeStart(0, NativeMem.u32(batch + RenderBatchLayout.kJobCount) > 0);
+  final BLBox clipBoxD = workData.edgeBuilder.clipBoxD.copy();
+  final WorkerContext worker0 = ctxImpl._worker0!;
+  worker0.chaos = BLRasterMtDebug.chaosSeed;
+  processJobsOnly(worker0, batch);
+  workData.edgeBuilder.setClipBox(clipBoxD);
+
+  // Phase 2 - bands.
+  final int errorFlags = mgr.nativeBands!.run(
+      batch: batch,
+      bandHeight: workData.bandHeight,
+      quantizationShiftAA: workData.commandQuantizationShiftAA,
+      ctxData: workData.ctxData,
+      edgeBase: mgr.region!.address,
+      vectorCount: _countEdgeVectors(batch, workData.workZone.mem),
+      bits0: workData.zeroBits,
+      cells0: workData.zeroCells);
+  workData.accumulateErrorFlag(errorFlags);
+
+  _releaseBatchFetchData(
+      ctxImpl, NativeMem.u64(batch + RenderBatchLayout.kCommandListFirst));
+  mgr.fetchDataHandles.clear();
+  mgr.maskHandles.clear();
+
+  mgr.allocator.clear();
+  mgr.initFirstBatch();
+
+  workData.startOver();
+  ctxImpl.contextFlags &= ~ContextFlags.kSharedStateAllFlags;
+  ctxImpl.sharedFillState = 0;
+  ctxImpl.sharedStrokeState = 0;
+  return BLResultCode.kSuccess;
+}
+
+/// The number of edge vectors of the analytic commands of [batch] (it
+/// bounds the active edges of a worker of the native band phase).
+int _countEdgeVectors(int batch, Int32List mem) {
+  int n = 0;
+  int q = NativeMem.u64(batch + RenderBatchLayout.kCommandListFirst);
+  while (q != 0) {
+    final int size = NativeMem.u64(q + RenderCommandQueueLayout.kSize);
+    for (int i = 0; i < size; i++) {
+      final int cmd =
+          q + RenderCommandQueueLayout.kData + i * RenderCommandLayout.kSize;
+      if (NativeMem.u8(cmd + RenderCommandLayout.kType) !=
+          RenderCommandType.kFillAnalytic) {
+        continue;
+      }
+      for (int e = NativeMem.u64(cmd + RenderCommandLayout.kAnalyticEdges);
+          e != 0;
+          e = EdgeVector.next(mem, e)) {
+        n++;
+      }
+    }
+    q = NativeMem.u64(q + RenderCommandQueueLayout.kNext);
+  }
+  return n;
 }
 
 // bl::RasterEngine - ContextImpl - Internals - Render Call - Data Allocation
@@ -405,7 +477,8 @@ BLResult _enqueueCommand(BLRasterContextImpl ctxImpl, int command, int qy0,
     final int flags = (fdRetain << 5) | RenderCommandFlags.kHasStyleFetchData;
     NativeMem.setU8(command + RenderCommandLayout.kFlags,
         NativeMem.u8(command + RenderCommandLayout.kFlags) | flags);
-    NativeMem.setU64(command + RenderCommandLayout.kSource, fd.nativeAddress);
+    NativeMem.setU64(command + RenderCommandLayout.kSource,
+        fd.nativeAddress + RenderFetchDataLayout.kPipelineData);
 
     mgr.markFetchData(fdRetain);
   }

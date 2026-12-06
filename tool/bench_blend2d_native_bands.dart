@@ -70,8 +70,7 @@ final Uint8List text = Uint8List.fromList('Hello World!'.codeUnits);
 double run(String mode, int style, int shape, BLImage img) {
   final int threads =
       mode.startsWith('bands') ? int.parse(mode.substring(5)) : 0;
-  final BLContext ctx = BLContext.forImage(
-      img, BLContextCreateInfo(threadCount: threads > 1 ? threads : 0));
+  final BLContext ctx = BLContext.forImage(img, BLContextCreateInfo());
   NativeBandConfig.syncAnalyticFill = mode == 'nsync';
   NativeBandRenderer? bands;
   if (threads > 0) {
