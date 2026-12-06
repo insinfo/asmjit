@@ -127,7 +127,22 @@ final class RVMem extends BaseMem {
   /// The offset added to [base].
   final int offset;
 
-  const RVMem(this.base, [this.offset = 0]);
+  /// Whether [base] is a virtual register whose stack slot is addressed
+  /// (upstream `OperandSignature::kMemRegHomeFlag`): the operands of
+  /// `RVCompiler.newStack()` and of the spill code of the register
+  /// allocator, rewritten to `offset(sp)` by `RVRAPass`.
+  final bool regHome;
+
+  const RVMem(this.base, [this.offset = 0]) : regHome = false;
+
+  /// A register home memory operand: the stack slot of the virtual register
+  /// [base] (plus [offset]).
+  const RVMem.regHome(this.base, [this.offset = 0]) : regHome = true;
+
+  /// This operand with [delta] added to its offset (`clone_adjusted()`).
+  RVMem cloneAdjusted(int delta) => regHome
+      ? RVMem.regHome(base, offset + delta)
+      : RVMem(base, offset + delta);
 
   @override
   int get size => 0;
@@ -147,10 +162,13 @@ final class RVMem extends BaseMem {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is RVMem && other.base == base && other.offset == offset;
+      other is RVMem &&
+          other.base == base &&
+          other.offset == offset &&
+          other.regHome == regHome;
 
   @override
-  int get hashCode => Object.hash(base, offset);
+  int get hashCode => Object.hash(base, offset, regHome);
 
   @override
   String toString() => '$offset($base)';
@@ -160,7 +178,11 @@ final class RVMem extends BaseMem {
 RVMem ptr(RVGp base, [int offset = 0]) => RVMem(base, offset);
 
 /// Static rounding mode of the F and D instructions (the `rm` field).
-enum RVRoundingMode {
+///
+/// A rounding mode is an [Operand] so that the Builder and the Compiler
+/// keep it as an operand of their instruction nodes (as the AArch64
+/// condition codes, `A64CondOp`).
+enum RVRoundingMode implements Operand {
   /// Round to nearest, ties to even.
   rne(0),
 
@@ -183,6 +205,21 @@ enum RVRoundingMode {
   final int value;
 
   const RVRoundingMode(this.value);
+
+  @override
+  bool get isNone => false;
+
+  @override
+  bool get isReg => false;
+
+  @override
+  bool get isMem => false;
+
+  @override
+  bool get isImm => false;
+
+  @override
+  bool get isLabel => false;
 
   /// The rounding mode of the `rm` field [value], or null (5 and 6 are
   /// reserved).
