@@ -562,13 +562,36 @@ abstract final class JitPipelineCall {
     return -1;
   }
 
-  /// Writes the mask commands of [fillData] (from the first one to the end
-  /// of the list) and copies of the mask buffers they point to (each at a
-  /// 64-byte aligned offset); returns the number of commands.
+  /// The number of mask commands of [fillData] that a pipeline reads: from
+  /// the first one to the `EndOrRepeat` command whose group covers the last
+  /// row of the box (a group runs for its repeat count of rows, 0 being
+  /// 2^32 rows) or to the end of the list. Commands after it (unused
+  /// entries of `BoxUToMaskData`) are never read.
+  static int _maskCommandCount(FillData fillData) {
+    final cmdList = fillData.maskCommandData;
+    final cmdFirst = fillData.maskCommandIndex;
+    final int len = cmdList.length;
+    int rows = fillData.box.y1 - fillData.box.y0;
+    for (var i = cmdFirst; i < len; i++) {
+      final cmd = cmdList[i];
+      if ((cmd.x1AndType & MaskCommand.kTypeMask) ==
+          MaskCommandType.kEndOrRepeat) {
+        final int n = cmd.x0Raw;
+        if (n == 0) return i + 1 - cmdFirst;
+        rows -= n;
+        if (rows <= 0) return i + 1 - cmdFirst;
+      }
+    }
+    return len - cmdFirst;
+  }
+
+  /// Writes the mask commands of [fillData] that a pipeline reads (see
+  /// [_maskCommandCount]) and copies of the mask buffers they point to
+  /// (each at a 64-byte aligned offset); returns the number of commands.
   static int _writeMaskCommands(FillData fillData) {
     final cmdList = fillData.maskCommandData;
     final cmdFirst = fillData.maskCommandIndex;
-    final cmdCount = cmdList.length - cmdFirst;
+    final cmdCount = _maskCommandCount(fillData);
     final List<Uint8List> maskData = _maskData;
     final List<int> maskBase = _maskBase;
     maskData.clear();

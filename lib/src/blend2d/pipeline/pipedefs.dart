@@ -536,6 +536,11 @@ final class BoxUToMaskData {
 
   /// At most 32 bytes per scanline, at most 3 distinct scanlines.
   final Uint8List maskData = Uint8List(32 * 3);
+
+  /// [maskData] as 64-bit words (the port's addition: whole scanline masks
+  /// are written a word at a time, see [writeBoxUMaskToMaskBuffer]).
+  late final Uint64List maskData64 =
+      maskData.buffer.asUint64List(maskData.offsetInBytes, 32 * 3 ~/ 8);
 }
 
 /// `bl::Pipeline::ContextData`.
@@ -593,6 +598,20 @@ void writeBoxUMaskToMaskBuffer(Uint8List dst, int index, int m) {
     dst[index + i] = v;
   }
 }
+
+/// [writeBoxUMaskToMaskBuffer] on little endian hosts, a word at a time:
+/// [dst] is the 64-bit view of the buffer and [index] a multiple of 8.
+@pragma('vm:prefer-inline')
+void _writeBoxUMaskToMaskBuffer64(Uint64List dst, int index, int m) {
+  final int vvvv = (m & 0xFF) * 0x01010101;
+  final int w = index >> 3;
+  dst[w] = vvvv << 32;
+  dst[w + 1] = vvvv | (vvvv << 32);
+  dst[w + 2] = vvvv | (vvvv << 32);
+  dst[w + 3] = vvvv | (vvvv << 32);
+}
+
+final bool _hostIsLittleEndian = Endian.host == Endian.little;
 
 /// `bl::Pipeline::FillData` (union of `Common`, `BoxA`, `BoxU`, `Mask` and
 /// `Analytic`).
@@ -847,17 +866,27 @@ final class FillData {
 
     final int m0x0 = ((fx0 * fy0A) & m32) >>> 16;
     final int m0x2 = ((fx1 * fy0A) & m32) >>> 16;
-    writeBoxUMaskToMaskBuffer(maskBuf, maskPtr + kMaskScanlineWidth * 0, m0x1);
-    maskBuf[maskPtr + kMaskScanlineWidth * 0 + 4] = m0x0;
-
     final int m1x0 = ((fx0 * alpha) & m32) >>> 8;
     final int m1x2 = ((fx1 * alpha) & m32) >>> 8;
-    writeBoxUMaskToMaskBuffer(maskBuf, maskPtr + kMaskScanlineWidth * 1, m1x1);
-    maskBuf[maskPtr + kMaskScanlineWidth * 1 + 4] = m1x0;
-
     final int m2x0 = ((fx0 * fy1A) & m32) >>> 16;
     final int m2x2 = ((fx1 * fy1A) & m32) >>> 16;
-    writeBoxUMaskToMaskBuffer(maskBuf, maskPtr + kMaskScanlineWidth * 2, m2x1);
+
+    if (_hostIsLittleEndian) {
+      // `maskPtr` is 0 here.
+      final Uint64List maskBuf64 = maskData.maskData64;
+      _writeBoxUMaskToMaskBuffer64(maskBuf64, kMaskScanlineWidth * 0, m0x1);
+      _writeBoxUMaskToMaskBuffer64(maskBuf64, kMaskScanlineWidth * 1, m1x1);
+      _writeBoxUMaskToMaskBuffer64(maskBuf64, kMaskScanlineWidth * 2, m2x1);
+    } else {
+      writeBoxUMaskToMaskBuffer(
+          maskBuf, maskPtr + kMaskScanlineWidth * 0, m0x1);
+      writeBoxUMaskToMaskBuffer(
+          maskBuf, maskPtr + kMaskScanlineWidth * 1, m1x1);
+      writeBoxUMaskToMaskBuffer(
+          maskBuf, maskPtr + kMaskScanlineWidth * 2, m2x1);
+    }
+    maskBuf[maskPtr + kMaskScanlineWidth * 0 + 4] = m0x0;
+    maskBuf[maskPtr + kMaskScanlineWidth * 1 + 4] = m1x0;
     maskBuf[maskPtr + kMaskScanlineWidth * 2 + 4] = m2x0;
 
     maskPtr += 4;
