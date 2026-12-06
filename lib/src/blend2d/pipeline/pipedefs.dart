@@ -36,6 +36,7 @@ import '../core/pattern.dart';
 import '../core/result.dart';
 import '../core/api.dart';
 import '../support/math.dart';
+import '../support/nativememory.dart';
 import '../tables/tables.dart';
 
 /// `BL_PIPE_PIXELS_PER_ONE_BIT` (see [BLPipeGlobalConsts.kPixelsPerOneBit]).
@@ -555,11 +556,29 @@ final class ContextData {
     return _bd!;
   }
 
+  Uint8List? _addressData;
+  int _address = 0;
+
+  /// `NativeMemory.addressOf(dst.pixelData)` (0 when the pixels are not
+  /// native memory or there are none), cached for the buffer (the port's
+  /// addition: JIT pipelines are called with the native address).
+  int get dstDataAddress {
+    final Uint8List? data = dst.pixelData;
+    if (data == null) return 0;
+    if (!identical(data, _addressData)) {
+      _addressData = data;
+      _address = NativeMemory.addressOf(data);
+    }
+    return _address;
+  }
+
   void reset() {
     dst.reset();
     pixelOrigin.reset();
     _bdData = null;
     _bd = null;
+    _addressData = null;
+    _address = 0;
   }
 }
 
@@ -953,6 +972,21 @@ final class FetchPatternSourceData {
     return _bd!;
   }
 
+  Uint8List? _addressData;
+  int _address = 0;
+
+  /// `NativeMemory.addressOf(pixelData)` (0 when the pixels are not native
+  /// memory), cached for the buffer (the port's addition, see
+  /// `ContextData.dstDataAddress`).
+  int get dataAddress {
+    final Uint8List data = pixelData;
+    if (!identical(data, _addressData)) {
+      _addressData = data;
+      _address = NativeMemory.addressOf(data);
+    }
+    return _address;
+  }
+
   static final Uint8List _emptyData = Uint8List(0);
 }
 
@@ -1083,6 +1117,11 @@ final class FetchGradientLut {
 
   /// Number of pixels stored in `data`, must be a power of 2.
   int size = 0;
+
+  /// The gradient's `BLGradientLUT` that [data] belongs to, when known (the
+  /// port's addition): such a LUT never changes, so JIT pipeline calls copy
+  /// it to native memory only when it differs from the last one copied.
+  BLGradientLUT? owner;
 
   static final Uint32List _emptyLut = Uint32List(0);
 }
@@ -1922,6 +1961,7 @@ abstract final class FetchUtils {
     // Initialize LUT.
     fetchData.lut.data = lutData;
     fetchData.lut.size = lutSize;
+    fetchData.lut.owner = null;
 
     // Initialize gradient by type.
     switch (gradientType) {

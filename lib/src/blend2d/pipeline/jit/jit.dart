@@ -32,6 +32,7 @@ import 'package:asmjit/asmjit.dart';
 import '../../core/compop.dart';
 import '../../core/compopinfo.dart';
 import '../../core/format.dart';
+import '../../core/gradient.dart' show BLGradientLUT;
 import '../../core/result.dart';
 import '../../core/runtime.dart' show BLRuntimeCpuFeatures;
 import '../../support/nativememory.dart';

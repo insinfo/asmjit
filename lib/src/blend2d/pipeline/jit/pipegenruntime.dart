@@ -417,7 +417,7 @@ int _blPipeGenRuntimeGet(PipeRuntime self_, int signature, DispatchData out,
 }
 
 /// A [FillFunc] that runs the native pipeline [func] on the Dart pipeline
-/// data (marshalled to native memory by [JitPipelineCall]).
+/// data (marshalled to native memory by [JitPipelineCall]; one function
+/// object per pipeline).
 FillFunc _nativeFillFuncAdapter(JitFunction func, int signature) =>
-    (ContextData ctxData, FillData fillData, FetchData fetchData) =>
-        JitPipelineCall.run(func, ctxData, fillData, fetchData, signature);
+    JitPipelineCall.fillFunc(func, signature);

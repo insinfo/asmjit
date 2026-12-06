@@ -197,5 +197,6 @@ BLResult computePendingFetchData(RenderFetchData fetchData) {
 
   fetchData.signature.clearPendingBit();
   fetchData.pipelineData.gradient.lut.data = lut.data;
+  fetchData.pipelineData.gradient.lut.owner = lut;
   return BLResultCode.kSuccess;
 }

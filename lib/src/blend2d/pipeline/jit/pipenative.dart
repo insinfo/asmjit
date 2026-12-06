@@ -13,6 +13,12 @@
 // Other pixel data (external Dart buffers, the A8 scratch mask of the
 // reference analytic fill) goes through the copying path.
 //
+// The marshalling runs once per render call of the synchronous context, so
+// it is kept cheap: constant offsets ([_L], checked against [PipeLayout]),
+// plain `Pointer` stores into one native block that is not re-zeroed per
+// call (see [JitPipelineCall._block]), the gradient LUT copied only when it
+// changes, and leaf FFI calls (pipelines never call back into Dart).
+//
 // Only 64-bit targets are supported (pointers are written as 64-bit values);
 // on other hosts [JitPipelineCall.isSupported] is false and the runtime is
 // not used (upstream falls back to the static runtime when JIT is
@@ -20,10 +26,8 @@
 
 part of 'jit.dart';
 
-typedef _NativeFillFunc = Void Function(
-    Pointer<Void>, Pointer<Void>, Pointer<Void>);
-typedef _DartFillFunc = void Function(
-    Pointer<Void>, Pointer<Void>, Pointer<Void>);
+typedef _NativeFillFunc = Void Function(IntPtr, IntPtr, IntPtr);
+typedef _DartFillFunc = void Function(int, int, int);
 
 /// A grow-only native buffer.
 final class _NativeBuffer {
@@ -40,8 +44,144 @@ final class _NativeBuffer {
     }
     return ptr;
   }
+}
 
-  Uint8List view(int size) => ensure(size).asTypedList(size);
+/// Offsets of the pipeline data members in the 64-bit layout
+/// ([PipeLayout.p64], checked by [JitPipelineCall.checkLayout]) - constants,
+/// so that the per-call marshalling compiles to plain stores.
+abstract final class _L {
+  // ContextData.
+  static const int ctxPixelData = 0;
+  static const int ctxStride = 8;
+  static const int ctxW = 16;
+  static const int ctxH = 20;
+  static const int ctxFormat = 24;
+  static const int ctxFlags = 28;
+  static const int ctxOriginX = 32;
+  static const int ctxOriginY = 36;
+  static const int ctxSize = 40;
+
+  // FillData.
+  static const int fillX0 = 0;
+  static const int fillY0 = 4;
+  static const int fillX1 = 8;
+  static const int fillY1 = 12;
+  static const int fillAlpha = 16;
+  static const int fillRuleMask = 20;
+  static const int fillMaskCommandData = 24;
+  static const int fillBitTopPtr = 24;
+  static const int fillBitStride = 32;
+  static const int fillCellTopPtr = 40;
+  static const int fillCellStride = 48;
+  static const int fillSize = 56;
+
+  // MaskCommand.
+  static const int mcX0 = 0;
+  static const int mcX1AndType = 4;
+  static const int mcValue = 8;
+  static const int mcMaskAdvance = 16;
+  static const int mcSize = 24;
+
+  // FetchData::Solid.
+  static const int solidPrgb64 = 0;
+
+  // FetchData::Pattern.
+  static const int srcPixelData = 0;
+  static const int srcStride = 8;
+  static const int srcW = 16;
+  static const int srcH = 20;
+  static const int sTx = 32;
+  static const int sTy = 36;
+  static const int sRx = 40;
+  static const int sRy = 44;
+  static const int sIx = 48;
+  static const int sWa = 64;
+  static const int sWb = 68;
+  static const int sWc = 72;
+  static const int sWd = 76;
+  static const int vStride = 80;
+  static const int vYStop = 96;
+  static const int vYRewind = 112;
+  static const int vPtrRewind = 120;
+
+  /// `affine.xx` - the 12 64-bit members `xx..xy2` follow each other, then
+  /// the 6 32-bit members `min_x..cor_y`.
+  static const int aXx = 32;
+  static const int aMinX = 128;
+  static const int aTw = 152;
+  static const int aTh = 160;
+  static const int aAddrMul = 168;
+
+  // FetchData::Gradient.
+  static const int lutData = 0;
+  static const int lutSize = 8;
+  static const int linPt = 16;
+  static const int linDy = 32;
+  static const int linDt = 40;
+  static const int linMaxi = 48;
+  static const int linRori = 52;
+
+  /// `radial.tx` - the 12 doubles `tx..ddy` follow each other.
+  static const int radTx = 16;
+  static const int radF32Ddd = 112;
+  static const int radF32Bd = 116;
+  static const int radMaxi = 120;
+  static const int radRori = 124;
+
+  /// `conic.tx` - the 4 doubles `tx, ty, yx, yy` follow each other.
+  static const int conTx = 16;
+  static const int conQ = 48;
+  static const int conN = 64;
+  static const int conOffset = 76;
+  static const int conXx = 80;
+  static const int conMaxi = 84;
+  static const int conRori = 88;
+  static const int fetchSize = 176;
+
+  // The native block of [JitPipelineCall]: ContextData, FillData and
+  // FetchData at 64-byte aligned offsets.
+  static const int blockCtx = 0;
+  static const int blockFill = 64;
+  static const int blockFetch = 128;
+  static const int blockSize = 320;
+}
+
+@pragma('vm:prefer-inline')
+void _u32(int a, int v) => Pointer<Uint32>.fromAddress(a).value = v;
+@pragma('vm:prefer-inline')
+void _i32(int a, int v) => Pointer<Int32>.fromAddress(a).value = v;
+@pragma('vm:prefer-inline')
+void _u64(int a, int v) => Pointer<Uint64>.fromAddress(a).value = v;
+@pragma('vm:prefer-inline')
+void _f32(int a, double v) => Pointer<Float>.fromAddress(a).value = v;
+@pragma('vm:prefer-inline')
+void _f64(int a, double v) => Pointer<Double>.fromAddress(a).value = v;
+
+/// Zeroes [size] bytes (a multiple of 8) at the 8-byte aligned address [a].
+void _zero(int a, int size) {
+  for (int i = 0; i < size; i += 8) {
+    Pointer<Uint64>.fromAddress(a + i).value = 0;
+  }
+}
+
+/// A native pipeline bound to the fill and fetch types of its signature;
+/// [fill] is the [FillFunc] that the dynamic runtime stores in
+/// `DispatchData` (see [JitPipelineCall.fillFunc]).
+final class _JitFillFunc {
+  final _DartFillFunc call;
+  final int fillType;
+  final int fetchType;
+  late final FillFunc fill = _fill;
+
+  _JitFillFunc(JitFunction func, int signature)
+      : call = func.pointer
+            .cast<NativeFunction<_NativeFillFunc>>()
+            .asFunction<_DartFillFunc>(isLeaf: true),
+        fillType = Signature(signature).fillType,
+        fetchType = Signature(signature).fetchType;
+
+  void _fill(ContextData ctxData, FillData fillData, FetchData fetchData) =>
+      JitPipelineCall._run(this, ctxData, fillData, fetchData, 1);
 }
 
 /// Calls of native pipelines with the Dart pipeline data.
@@ -58,11 +198,18 @@ abstract final class JitPipelineCall {
     return arch == Arch.x64 || arch == Arch.aarch64;
   }
 
-  static final Expando<_DartFillFunc> _funcs = Expando('fill_func');
+  /// The bound pipelines, per function and signature.
+  static final Expando<Map<int, _JitFillFunc>> _funcs = Expando('fill_func');
 
-  static final _NativeBuffer _ctx = _NativeBuffer();
-  static final _NativeBuffer _fill = _NativeBuffer();
-  static final _NativeBuffer _fetch = _NativeBuffer();
+  /// The native `ContextData`, `FillData` and `FetchData` (see [_L]); never
+  /// freed. The members a call does not write keep the values of the last
+  /// call of the same fill / fetch type, which wrote the same members: the
+  /// structs are zeroed when the type changes, so a pipeline sees the same
+  /// bytes as if they were zeroed before each call.
+  static final int _block = _allocBlock();
+  static int _fillTypeWritten = -1;
+  static int _fetchTypeWritten = -1;
+
   static final _NativeBuffer _dst = _NativeBuffer();
   static final _NativeBuffer _src = _NativeBuffer();
   static final _NativeBuffer _lut = _NativeBuffer();
@@ -70,122 +217,227 @@ abstract final class JitPipelineCall {
   static final _NativeBuffer _masks = _NativeBuffer();
   static final _NativeBuffer _bits = _NativeBuffer();
   static final _NativeBuffer _cells = _NativeBuffer();
+  static final _NativeBuffer _scratch = _NativeBuffer();
+
+  /// The gradient LUT whose copy is in [_lut] (`BLGradientLUT`s never
+  /// change, see `FetchGradientLut.owner`).
+  static BLGradientLUT? _lutCopied;
+
+  /// Distinct mask buffers of the mask commands of a call and the native
+  /// addresses of their copies.
+  static final List<Uint8List> _maskData = <Uint8List>[];
+  static final List<int> _maskBase = <int>[];
+
+  static int _allocBlock() {
+    assert(checkLayout());
+    final int raw = ffi.calloc<Uint8>(_L.blockSize + 64).address;
+    return (raw + 63) & ~63;
+  }
+
+  /// Whether the constant offsets of the native marshalling match
+  /// [PipeLayout.p64] (asserted on first use).
+  static bool checkLayout() {
+    final l = PipeLayout.p64;
+    final List<(int, int)> pairs = [
+      (_L.ctxPixelData, l.ctx('dst.pixel_data')),
+      (_L.ctxStride, l.ctx('dst.stride')),
+      (_L.ctxW, l.ctx('dst.size.w')),
+      (_L.ctxH, l.ctx('dst.size.h')),
+      (_L.ctxFormat, l.ctx('dst.format')),
+      (_L.ctxFlags, l.ctx('dst.flags')),
+      (_L.ctxOriginX, l.ctx('pixel_origin.x')),
+      (_L.ctxOriginY, l.ctx('pixel_origin.y')),
+      (_L.ctxSize, l.contextDataSize),
+      (_L.fillX0, l.fill('common.box.x0')),
+      (_L.fillY0, l.fill('common.box.y0')),
+      (_L.fillX1, l.fill('common.box.x1')),
+      (_L.fillY1, l.fill('common.box.y1')),
+      (_L.fillAlpha, l.fill('common.alpha')),
+      (_L.fillRuleMask, l.fill('analytic.fill_rule_mask')),
+      (_L.fillMaskCommandData, l.fill('mask.mask_command_data')),
+      (_L.fillBitTopPtr, l.fill('analytic.bit_top_ptr')),
+      (_L.fillBitStride, l.fill('analytic.bit_stride')),
+      (_L.fillCellTopPtr, l.fill('analytic.cell_top_ptr')),
+      (_L.fillCellStride, l.fill('analytic.cell_stride')),
+      (_L.fillSize, l.fillDataSize),
+      (_L.mcX0, l.maskCommand('_x0')),
+      (_L.mcX1AndType, l.maskCommand('_x1_and_type')),
+      (_L.mcValue, l.maskCommand('_value.data')),
+      (_L.mcValue, l.maskCommand('_value.ptr')),
+      (_L.mcMaskAdvance, l.maskCommand('_mask_advance')),
+      (_L.mcSize, l.maskCommandSize),
+      (_L.solidPrgb64, l.solid('prgb64')),
+      (_L.srcPixelData, l.pattern('src.pixel_data')),
+      (_L.srcStride, l.pattern('src.stride')),
+      (_L.srcW, l.pattern('src.size.w')),
+      (_L.srcH, l.pattern('src.size.h')),
+      (_L.sTx, l.pattern('simple.tx')),
+      (_L.sTy, l.pattern('simple.ty')),
+      (_L.sRx, l.pattern('simple.rx')),
+      (_L.sRy, l.pattern('simple.ry')),
+      (_L.sIx, l.pattern('simple.ix')),
+      (_L.sWa, l.pattern('simple.wa')),
+      (_L.sWb, l.pattern('simple.wb')),
+      (_L.sWc, l.pattern('simple.wc')),
+      (_L.sWd, l.pattern('simple.wd')),
+      (_L.vStride, l.pattern('simple.v_extend_data.stride')),
+      (_L.vYStop, l.pattern('simple.v_extend_data.y_stop')),
+      (_L.vYRewind, l.pattern('simple.v_extend_data.y_rewind_offset')),
+      (
+        _L.vPtrRewind,
+        l.pattern('simple.v_extend_data.pixel_ptr_rewind_offset')
+      ),
+      (_L.aXx, l.pattern('affine.xx')),
+      (_L.aXx + 8, l.pattern('affine.xy')),
+      (_L.aXx + 16, l.pattern('affine.yx')),
+      (_L.aXx + 24, l.pattern('affine.yy')),
+      (_L.aXx + 32, l.pattern('affine.tx')),
+      (_L.aXx + 40, l.pattern('affine.ty')),
+      (_L.aXx + 48, l.pattern('affine.ox')),
+      (_L.aXx + 56, l.pattern('affine.oy')),
+      (_L.aXx + 64, l.pattern('affine.rx')),
+      (_L.aXx + 72, l.pattern('affine.ry')),
+      (_L.aXx + 80, l.pattern('affine.xx2')),
+      (_L.aXx + 88, l.pattern('affine.xy2')),
+      (_L.aMinX, l.pattern('affine.min_x')),
+      (_L.aMinX + 4, l.pattern('affine.min_y')),
+      (_L.aMinX + 8, l.pattern('affine.max_x')),
+      (_L.aMinX + 12, l.pattern('affine.max_y')),
+      (_L.aMinX + 16, l.pattern('affine.cor_x')),
+      (_L.aMinX + 20, l.pattern('affine.cor_y')),
+      (_L.aTw, l.pattern('affine.tw')),
+      (_L.aTh, l.pattern('affine.th')),
+      (_L.aAddrMul, l.pattern('affine.addr_mul32')),
+      (_L.lutData, l.gradient('lut.data')),
+      (_L.lutSize, l.gradient('lut.size')),
+      (_L.linPt, l.gradient('linear.pt')),
+      (_L.linDy, l.gradient('linear.dy')),
+      (_L.linDt, l.gradient('linear.dt')),
+      (_L.linMaxi, l.gradient('linear.maxi')),
+      (_L.linRori, l.gradient('linear.rori')),
+      (_L.radTx, l.gradient('radial.tx')),
+      (_L.radTx + 8, l.gradient('radial.ty')),
+      (_L.radTx + 16, l.gradient('radial.yx')),
+      (_L.radTx + 24, l.gradient('radial.yy')),
+      (_L.radTx + 32, l.gradient('radial.amul4')),
+      (_L.radTx + 40, l.gradient('radial.inv2a')),
+      (_L.radTx + 48, l.gradient('radial.sq_fr')),
+      (_L.radTx + 56, l.gradient('radial.sq_inv2a')),
+      (_L.radTx + 64, l.gradient('radial.b0')),
+      (_L.radTx + 72, l.gradient('radial.dd0')),
+      (_L.radTx + 80, l.gradient('radial.by')),
+      (_L.radTx + 88, l.gradient('radial.ddy')),
+      (_L.radF32Ddd, l.gradient('radial.f32_ddd')),
+      (_L.radF32Bd, l.gradient('radial.f32_bd')),
+      (_L.radMaxi, l.gradient('radial.maxi')),
+      (_L.radRori, l.gradient('radial.rori')),
+      (_L.conTx, l.gradient('conic.tx')),
+      (_L.conTx + 8, l.gradient('conic.ty')),
+      (_L.conTx + 16, l.gradient('conic.yx')),
+      (_L.conTx + 24, l.gradient('conic.yy')),
+      (_L.conQ, l.gradient('conic.q_coeff')),
+      (_L.conN, l.gradient('conic.n_div_1_2_4')),
+      (_L.conOffset, l.gradient('conic.offset')),
+      (_L.conXx, l.gradient('conic.xx')),
+      (_L.conMaxi, l.gradient('conic.maxi')),
+      (_L.conRori, l.gradient('conic.rori')),
+      (_L.fetchSize, l.fetchDataSize),
+    ];
+    for (final (int a, int b) in pairs) {
+      if (a != b) return false;
+    }
+    return _L.blockFill >= _L.ctxSize &&
+        _L.blockFetch - _L.blockFill >= _L.fillSize &&
+        _L.blockSize - _L.blockFetch >= _L.fetchSize;
+  }
 
   /// Whether the bit words of analytic fills are MSB-first
   /// (`BitOrder::kPrivate` of AArch64 and other non-x86 targets); the
   /// port's rasterizer always produces LSB-first words.
   static final bool _bitsMsb = !Environment.host().arch.isX86Family;
 
+  /// The [FillFunc] of the native pipeline [func] compiled for [signature]:
+  /// it marshals the Dart pipeline data to native memory and calls [func]
+  /// (one function object per pipeline, created on first use).
+  static FillFunc fillFunc(JitFunction func, int signature) {
+    final Map<int, _JitFillFunc> m = _funcs[func] ??= <int, _JitFillFunc>{};
+    return (m[signature] ??= _JitFillFunc(func, signature)).fill;
+  }
+
   /// Runs [func] (`FillFunc`) on [ctxData], [fillData] and [fetchData] with
   /// the fill type and formats of [signature].
   static void run(JitFunction func, ContextData ctxData, FillData fillData,
           FetchData fetchData,
           [int signature = 0]) =>
-      _run(func, ctxData, fillData, fetchData, signature, 1);
+      fillFunc(func, signature)(ctxData, fillData, fetchData);
 
   /// Marshals the data once and calls [func] [count] times on the native
   /// copies (a benchmark helper: it measures the pipeline alone; the
   /// results are copied back after the last call).
   static void runRepeated(JitFunction func, ContextData ctxData,
           FillData fillData, FetchData fetchData, int signature, int count) =>
-      _run(func, ctxData, fillData, fetchData, signature, count);
+      _run(_JitFillFunc(func, signature), ctxData, fillData, fetchData, count);
 
-  static void _run(JitFunction func, ContextData ctxData, FillData fillData,
-      FetchData fetchData, int signature, int count) {
-    final call = _funcs[func] ??= func.pointer
-        .cast<NativeFunction<_NativeFillFunc>>()
-        .asFunction<_DartFillFunc>();
-    final sig = Signature(signature);
-    final layout = PipeLayout.p64;
+  static void _run(_JitFillFunc func, ContextData ctxData, FillData fillData,
+      FetchData fetchData, int count) {
+    final int fillType = func.fillType;
+    final int block = _block;
+    final int ctx = block + _L.blockCtx;
+    final int fill = block + _L.blockFill;
+    final int fetch = block + _L.blockFetch;
 
     // Destination rows touched by the fill.
     final box = fillData.box;
     final dst = ctxData.dst;
-    final dstData = dst.pixelData!;
-    final y0 = math.max(box.y0, 0);
-    final y1 = math.min(box.y1, dst.size.h);
-    final stride = dst.stride;
-    final rowBytes = stride.abs();
-    final rows = math.max(y1 - y0, 0);
-    final dstAddress = NativeMemory.addressOf(dstData);
+    final int stride = dst.stride;
+    final int dstAddress = ctxData.dstDataAddress;
+    final int dstH = dst.size.h;
+    final int y0 = math.max(box.y0, 0);
+    final int y1 = math.min(box.y1, dstH);
     // Native destination: the pipeline writes the pixels in place.
     // Otherwise the rows are copied to native memory and back; they keep
     // the alignment they have relative to row 0 (which is 64-byte aligned,
     // as image data): the code paths of a pipeline depend on the alignment
     // of the destination pointer.
-    final dstNative = dstAddress != 0
-        ? Pointer<Uint8>.fromAddress(dstAddress + dst.pixelOffset + y0 * stride)
-        : _copyDstIn(dstData, dst.pixelOffset, stride, y0, y1, rows);
+    final int dstNative = dstAddress != 0
+        ? dstAddress + dst.pixelOffset + y0 * stride
+        : _copyDstIn(dst.pixelData!, dst.pixelOffset, stride, y0, y1,
+                math.max(y1 - y0, 0))
+            .address;
 
     // ContextData: `pixel_data` points to row 0 (rows y0..y1 are valid).
-    final ctxBd = _bd(_ctx, layout.contextDataSize);
-    ctxBd.setUint64(layout.ctx('dst.pixel_data'),
-        dstNative.address - y0 * stride, Endian.host);
-    ctxBd.setInt64(layout.ctx('dst.stride'), stride, Endian.host);
-    ctxBd.setInt32(layout.ctx('dst.size.w'), dst.size.w, Endian.host);
-    ctxBd.setInt32(layout.ctx('dst.size.h'), dst.size.h, Endian.host);
-    ctxBd.setUint32(layout.ctx('dst.format'), dst.format, Endian.host);
-    ctxBd.setUint32(layout.ctx('dst.flags'), dst.flags, Endian.host);
-    ctxBd.setInt32(
-        layout.ctx('pixel_origin.x'), ctxData.pixelOrigin.x, Endian.host);
-    ctxBd.setInt32(
-        layout.ctx('pixel_origin.y'), ctxData.pixelOrigin.y, Endian.host);
+    _u64(ctx + _L.ctxPixelData, dstNative - y0 * stride);
+    _u64(ctx + _L.ctxStride, stride);
+    _i32(ctx + _L.ctxW, dst.size.w);
+    _i32(ctx + _L.ctxH, dstH);
+    _u32(ctx + _L.ctxFormat, dst.format);
+    _u32(ctx + _L.ctxFlags, dst.flags);
+    _i32(ctx + _L.ctxOriginX, ctxData.pixelOrigin.x);
+    _i32(ctx + _L.ctxOriginY, ctxData.pixelOrigin.y);
 
-    final fill = _bd(_fill, layout.fillDataSize);
-    fill.setInt32(layout.fill('common.box.x0'), box.x0, Endian.host);
-    fill.setInt32(layout.fill('common.box.y0'), box.y0, Endian.host);
-    fill.setInt32(layout.fill('common.box.x1'), box.x1, Endian.host);
-    fill.setInt32(layout.fill('common.box.y1'), box.y1, Endian.host);
-    fill.setUint32(layout.fill('common.alpha'), fillData.alpha, Endian.host);
+    if (fillType != _fillTypeWritten) {
+      _zero(fill, _L.fillSize);
+      _fillTypeWritten = fillType;
+    }
+    _i32(fill + _L.fillX0, box.x0);
+    _i32(fill + _L.fillY0, box.y0);
+    _i32(fill + _L.fillX1, box.x1);
+    _i32(fill + _L.fillY1, box.y1);
+    _u32(fill + _L.fillAlpha, fillData.alpha);
 
     // Mask commands and their mask data.
-    final cmdList = fillData.maskCommandData;
-    final cmdFirst = fillData.maskCommandIndex;
-    final cmdCount =
-        sig.fillType == FillType.kMask ? cmdList.length - cmdFirst : 0;
-    final maskBases = Map<Uint8List, int>.identity();
-    if (cmdCount > 0) {
-      var maskBytes = 0;
-      for (var i = 0; i < cmdCount; i++) {
-        final data = cmdList[cmdFirst + i].maskData;
-        if (data != null && !maskBases.containsKey(data)) {
-          maskBases[data] = maskBytes;
-          maskBytes += (data.length + 63) & ~63;
-        }
-      }
-      final masks = _masks.ensure(maskBytes + 1);
-      for (final e in maskBases.entries) {
-        _at(masks, e.value).asTypedList(e.key.length).setAll(0, e.key);
-        maskBases[e.key] = masks.address + e.value;
-      }
-      final cmdBytes = cmdCount * layout.maskCommandSize;
-      final cmds = _bd(_cmds, cmdBytes);
-      for (var i = 0; i < cmdCount; i++) {
-        final cmd = cmdList[cmdFirst + i];
-        final o = i * layout.maskCommandSize;
-        cmds.setUint32(o + layout.maskCommand('_x0'), cmd.x0Raw, Endian.host);
-        cmds.setUint32(
-            o + layout.maskCommand('_x1_and_type'), cmd.x1AndType, Endian.host);
-        final data = cmd.maskData;
-        cmds.setUint64(
-            o + layout.maskCommand('_value.data'),
-            data != null && !cmd.isConstMask
-                ? maskBases[data]! + cmd.value
-                : cmd.value,
-            Endian.host);
-        cmds.setUint64(o + layout.maskCommand('_mask_advance'),
-            cmd.maskAdvanceRaw, Endian.host);
-      }
-      fill.setUint64(layout.fill('mask.mask_command_data'), _cmds.ptr.address,
-          Endian.host);
+    int cmdCount = 0;
+    if (fillType == FillType.kMask) {
+      cmdCount = _writeMaskCommands(fillData);
+      _u64(fill + _L.fillMaskCommandData, cmdCount > 0 ? _cmds.ptr.address : 0);
     }
 
     // Analytic fills: bit and cell buffers of the rows of the box.
     var bitWords = 0, cellCount = 0;
     var bitsInPlace = false, cellsInPlace = false;
-    if (sig.fillType == FillType.kAnalytic) {
-      fill.setUint32(layout.fill('analytic.fill_rule_mask'),
-          fillData.fillRuleMask, Endian.host);
+    if (fillType == FillType.kAnalytic) {
+      final rows = math.max(y1 - y0, 0);
+      _u32(fill + _L.fillRuleMask, fillData.fillRuleMask);
       bitWords = math.min(rows * (fillData.bitStride >> 3),
           fillData.bits.length - fillData.bitTopPtr);
       cellCount = math.min(rows * (fillData.cellStride >> 2),
@@ -239,49 +491,37 @@ abstract final class JitPipelineCall {
             .asTypedList(cellCount)
             .setRange(0, cellCount, fillData.cells, fillData.cellTopPtr);
       }
-      fill.setUint64(
-          layout.fill('analytic.bit_top_ptr'), bits.address, Endian.host);
-      fill.setUint64(
-          layout.fill('analytic.bit_stride'), fillData.bitStride, Endian.host);
-      fill.setUint64(
-          layout.fill('analytic.cell_top_ptr'), cells.address, Endian.host);
-      fill.setUint64(layout.fill('analytic.cell_stride'), fillData.cellStride,
-          Endian.host);
+      _u64(fill + _L.fillBitTopPtr, bits.address);
+      _u64(fill + _L.fillBitStride, fillData.bitStride);
+      _u64(fill + _L.fillCellTopPtr, cells.address);
+      _u64(fill + _L.fillCellStride, fillData.cellStride);
     }
 
-    _writeFetchData(sig.fetchType, fetchData, layout);
+    _writeFetchDataTo(fetch, func.fetchType, fetchData);
 
+    final _DartFillFunc call = func.call;
     for (var i = 0; i < count; i++) {
-      call(_ctx.ptr.cast(), _fill.ptr.cast(), _fetch.ptr.cast());
+      call(ctx, fill, fetch);
     }
 
     // Copy back what the pipeline wrote.
     if (dstAddress == 0) {
+      final Uint8List dstData = dst.pixelData!;
+      final int rowBytes = stride.abs();
       for (var y = y0; y < y1; y++) {
         final to = dst.pixelOffset + y * stride;
         final n = math.min(rowBytes, dstData.length - to);
         if (n > 0) {
           dstData.setRange(
-              to, to + n, _at(dstNative, (y - y0) * rowBytes).asTypedList(n));
+              to,
+              to + n,
+              Pointer<Uint8>.fromAddress(dstNative + (y - y0) * rowBytes)
+                  .asTypedList(n));
         }
       }
     }
 
-    if (cmdCount > 0) {
-      final cmds = ByteData.sublistView(
-          _cmds.ptr.asTypedList(cmdCount * layout.maskCommandSize));
-      for (var i = 0; i < cmdCount; i++) {
-        final cmd = cmdList[cmdFirst + i];
-        final o = i * layout.maskCommandSize;
-        cmd.x0Raw = cmds.getUint32(o + layout.maskCommand('_x0'), Endian.host);
-        final data = cmd.maskData;
-        if (data != null && !cmd.isConstMask) {
-          cmd.value = cmds.getUint64(
-                  o + layout.maskCommand('_value.ptr'), Endian.host) -
-              maskBases[data]!;
-        }
-      }
-    }
+    if (cmdCount > 0) _readMaskCommands(fillData, cmdCount);
 
     if (bitWords > 0) {
       if (bitsInPlace) {
@@ -309,6 +549,84 @@ abstract final class JitPipelineCall {
     }
   }
 
+  /// The index of [data] in [_maskData].
+  static int _maskIndex(Uint8List data) {
+    final List<Uint8List> list = _maskData;
+    for (var i = 0; i < list.length; i++) {
+      if (identical(list[i], data)) return i;
+    }
+    return -1;
+  }
+
+  /// Writes the mask commands of [fillData] (from the first one to the end
+  /// of the list) and copies of the mask buffers they point to (each at a
+  /// 64-byte aligned offset); returns the number of commands.
+  static int _writeMaskCommands(FillData fillData) {
+    final cmdList = fillData.maskCommandData;
+    final cmdFirst = fillData.maskCommandIndex;
+    final cmdCount = cmdList.length - cmdFirst;
+    final List<Uint8List> maskData = _maskData;
+    final List<int> maskBase = _maskBase;
+    maskData.clear();
+    maskBase.clear();
+    if (cmdCount <= 0) return 0;
+
+    var maskBytes = 0;
+    Uint8List? last;
+    for (var i = 0; i < cmdCount; i++) {
+      final data = cmdList[cmdFirst + i].maskData;
+      if (data != null && !identical(data, last)) {
+        last = data;
+        if (_maskIndex(data) < 0) {
+          maskData.add(data);
+          maskBase.add(maskBytes);
+          maskBytes += (data.length + 63) & ~63;
+        }
+      }
+    }
+    final int masks = _masks.ensure(maskBytes + 1).address;
+    for (var i = 0; i < maskData.length; i++) {
+      final Uint8List data = maskData[i];
+      final int base = masks + maskBase[i];
+      Pointer<Uint8>.fromAddress(base).asTypedList(data.length).setAll(0, data);
+      maskBase[i] = base;
+    }
+
+    final int cmds = _cmds.ensure(cmdCount * _L.mcSize).address;
+    for (var i = 0; i < cmdCount; i++) {
+      final cmd = cmdList[cmdFirst + i];
+      final int o = cmds + i * _L.mcSize;
+      _u32(o + _L.mcX0, cmd.x0Raw);
+      _u32(o + _L.mcX1AndType, cmd.x1AndType);
+      final data = cmd.maskData;
+      _u64(
+          o + _L.mcValue,
+          data != null && !cmd.isConstMask
+              ? maskBase[_maskIndex(data)] + cmd.value
+              : cmd.value);
+      _u64(o + _L.mcMaskAdvance, cmd.maskAdvanceRaw);
+    }
+    return cmdCount;
+  }
+
+  /// Reads back the repeat counts and mask pointers that the pipeline
+  /// updated in the commands written by [_writeMaskCommands].
+  static void _readMaskCommands(FillData fillData, int cmdCount) {
+    final cmdList = fillData.maskCommandData;
+    final cmdFirst = fillData.maskCommandIndex;
+    final int cmds = _cmds.ptr.address;
+    for (var i = 0; i < cmdCount; i++) {
+      final cmd = cmdList[cmdFirst + i];
+      final int o = cmds + i * _L.mcSize;
+      cmd.x0Raw = Pointer<Uint32>.fromAddress(o + _L.mcX0).value;
+      final data = cmd.maskData;
+      if (data != null && !cmd.isConstMask) {
+        cmd.value = Pointer<Uint64>.fromAddress(o + _L.mcValue).value -
+            _maskBase[_maskIndex(data)];
+      }
+    }
+  }
+
   /// Writes [ctxData] and [fetchData] (of the fetch type of [signature])
   /// with upstream's layout to the native buffers of this class and
   /// returns their addresses `(ctx_data, fetch_data)` - for native code
@@ -318,25 +636,20 @@ abstract final class JitPipelineCall {
   static (int, int)? nativeContextAndFetch(
       ContextData ctxData, FetchData fetchData, int signature) {
     final dst = ctxData.dst;
-    final dstData = dst.pixelData;
-    if (dstData == null) return null;
-    final dstAddress = NativeMemory.addressOf(dstData);
+    final int dstAddress = ctxData.dstDataAddress;
     if (dstAddress == 0) return null;
-    final layout = PipeLayout.p64;
-    final ctxBd = _bd(_ctx, layout.contextDataSize);
-    ctxBd.setUint64(layout.ctx('dst.pixel_data'), dstAddress + dst.pixelOffset,
-        Endian.host);
-    ctxBd.setInt64(layout.ctx('dst.stride'), dst.stride, Endian.host);
-    ctxBd.setInt32(layout.ctx('dst.size.w'), dst.size.w, Endian.host);
-    ctxBd.setInt32(layout.ctx('dst.size.h'), dst.size.h, Endian.host);
-    ctxBd.setUint32(layout.ctx('dst.format'), dst.format, Endian.host);
-    ctxBd.setUint32(layout.ctx('dst.flags'), dst.flags, Endian.host);
-    ctxBd.setInt32(
-        layout.ctx('pixel_origin.x'), ctxData.pixelOrigin.x, Endian.host);
-    ctxBd.setInt32(
-        layout.ctx('pixel_origin.y'), ctxData.pixelOrigin.y, Endian.host);
-    _writeFetchData(Signature(signature).fetchType, fetchData, layout);
-    return (_ctx.ptr.address, _fetch.ptr.address);
+    final int ctx = _block + _L.blockCtx;
+    final int fetch = _block + _L.blockFetch;
+    _u64(ctx + _L.ctxPixelData, dstAddress + dst.pixelOffset);
+    _u64(ctx + _L.ctxStride, dst.stride);
+    _i32(ctx + _L.ctxW, dst.size.w);
+    _i32(ctx + _L.ctxH, dst.size.h);
+    _u32(ctx + _L.ctxFormat, dst.format);
+    _u32(ctx + _L.ctxFlags, dst.flags);
+    _i32(ctx + _L.ctxOriginX, ctxData.pixelOrigin.x);
+    _i32(ctx + _L.ctxOriginY, ctxData.pixelOrigin.y);
+    _writeFetchDataTo(fetch, Signature(signature).fetchType, fetchData);
+    return (ctx, fetch);
   }
 
   /// Copies the destination rows [y0]..[y1] to native memory (keeping
@@ -363,26 +676,60 @@ abstract final class JitPipelineCall {
   static Pointer<Uint8> _at(Pointer<Uint8> p, int offset) =>
       Pointer<Uint8>.fromAddress(p.address + offset);
 
-  static ByteData _bd(_NativeBuffer b, int size) {
-    final list = b.view(size);
-    list.fillRange(0, size, 0);
-    return ByteData.sublistView(list);
+  /// Writes [f] (of [fetchType]) to the native `FetchData` at [fetch] (the
+  /// one of the native block), zeroed first when the previous call wrote
+  /// another fetch type.
+  static void _writeFetchDataTo(int fetch, int fetchType, FetchData f) {
+    if (fetchType != _fetchTypeWritten) {
+      _zero(fetch, _L.fetchSize);
+      _fetchTypeWritten = fetchType;
+    }
+    _writeFetchDataNative(fetchType, f, fetch, null);
   }
 
-  static void _writeFetchData(int fetchType, FetchData f, PipeLayout layout) =>
-      writeFetchData(fetchType, f, layout, _bd(_fetch, layout.fetchDataSize),
-          (int size, bool lut) => (lut ? _lut : _src).ensure(size).address);
+  /// The buffers of this class for data that the fetch data points to:
+  /// pattern pixels ([lut] false) or a gradient LUT, which is not copied
+  /// again when it is the [owner] LUT copied last (the negated address is
+  /// returned, see [writeFetchData]).
+  static int _allocCopy(int size, bool lut, BLGradientLUT? owner) {
+    if (!lut) return _src.ensure(size).address;
+    if (owner != null &&
+        identical(owner, _lutCopied) &&
+        size <= _lut.capacity) {
+      return -_lut.ptr.address;
+    }
+    _lutCopied = owner;
+    return _lut.ensure(size).address;
+  }
 
-  /// Writes [f] (of [fetchType]) with upstream's `FetchData` layout to [d].
-  /// Data the pipeline reads through pointers and that isn't native memory
-  /// (gradient LUTs, pattern pixels of Dart buffers) is copied to native
-  /// memory obtained from [alloc] (`size` bytes; `lut` tells which one), which
-  /// must stay valid while the fetch data is used. [alloc] may return the
-  /// negated address of a LUT copy it already holds (nothing is copied).
+  /// Writes [f] (of [fetchType]) with upstream's `FetchData` layout to [d]
+  /// (the 64-bit [layout]; the bytes of [d] that [fetchType] does not use
+  /// are kept). Data the pipeline reads through pointers and that isn't
+  /// native memory (gradient LUTs, pattern pixels of Dart buffers) is
+  /// copied to native memory obtained from [alloc] (`size` bytes; `lut`
+  /// tells which one), which must stay valid while the fetch data is used.
+  /// [alloc] may return the negated address of a LUT copy it already holds
+  /// (nothing is copied).
   static void writeFetchData(int fetchType, FetchData f, PipeLayout layout,
       ByteData d, int Function(int size, bool lut) alloc) {
+    assert(identical(layout, PipeLayout.p64));
+    final int size = math.min(d.lengthInBytes, _L.fetchSize);
+    final int scratch = _scratch.ensure(_L.fetchSize).address;
+    final Uint8List native =
+        Pointer<Uint8>.fromAddress(scratch).asTypedList(_L.fetchSize);
+    final Uint8List bytes = d.buffer.asUint8List(d.offsetInBytes, size);
+    native.setRange(0, size, bytes);
+    _writeFetchDataNative(fetchType, f, scratch, alloc);
+    bytes.setRange(0, size, native);
+  }
+
+  /// Writes [f] (of [fetchType]) with upstream's `FetchData` layout to the
+  /// native memory at [d] (see [writeFetchData]; with a null [alloc] the
+  /// buffers of this class are used).
+  static void _writeFetchDataNative(int fetchType, FetchData f, int d,
+      int Function(int size, bool lut)? alloc) {
     if (fetchType == FetchType.kSolid) {
-      d.setUint64(layout.solid('prgb64'), f.solid.prgb64, Endian.host);
+      _u64(d + _L.solidPrgb64, f.solid.prgb64);
       return;
     }
 
@@ -392,11 +739,10 @@ abstract final class JitPipelineCall {
       final src = p.src;
       final h = src.size.h;
       final stride = src.stride;
-      final srcAddress = NativeMemory.addressOf(src.pixelData);
+      final srcAddress = src.dataAddress;
       if (srcAddress != 0) {
         // Native source: the pipeline reads the pixels in place.
-        d.setUint64(layout.pattern('src.pixel_data'),
-            srcAddress + src.pixelOffset, Endian.host);
+        _u64(d + _L.srcPixelData, srcAddress + src.pixelOffset);
       } else {
         // Rows 0..h of the source (with the pixel offset of row 0).
         final first = h > 0
@@ -409,71 +755,63 @@ abstract final class JitPipelineCall {
         final from = math.max(first, 0);
         final to = math.min(last, src.pixelData.length);
         final n = math.max(to - from, 0);
-        final native = Pointer<Uint8>.fromAddress(alloc(n + 1, false));
+        final native = Pointer<Uint8>.fromAddress(alloc != null
+            ? alloc(n + 1, false)
+            : _allocCopy(n + 1, false, null));
         if (n > 0) native.asTypedList(n).setRange(0, n, src.pixelData, from);
-        d.setUint64(layout.pattern('src.pixel_data'),
-            native.address + (src.pixelOffset - from), Endian.host);
+        _u64(d + _L.srcPixelData, native.address + (src.pixelOffset - from));
       }
-      d.setInt64(layout.pattern('src.stride'), stride, Endian.host);
-      d.setInt32(layout.pattern('src.size.w'), src.size.w, Endian.host);
-      d.setInt32(layout.pattern('src.size.h'), src.size.h, Endian.host);
+      _u64(d + _L.srcStride, stride);
+      _i32(d + _L.srcW, src.size.w);
+      _i32(d + _L.srcH, src.size.h);
 
       if (fetchType <= FetchType.kPatternSimpleLast) {
         final s = p.simple;
-        d.setInt32(layout.pattern('simple.tx'), s.tx, Endian.host);
-        d.setInt32(layout.pattern('simple.ty'), s.ty, Endian.host);
-        d.setInt32(layout.pattern('simple.rx'), s.rx, Endian.host);
-        d.setInt32(layout.pattern('simple.ry'), s.ry, Endian.host);
-        final ix = layout.pattern('simple.ix');
+        _i32(d + _L.sTx, s.tx);
+        _i32(d + _L.sTy, s.ty);
+        _i32(d + _L.sRx, s.rx);
+        _i32(d + _L.sRy, s.ry);
+        final Uint8List ix = s.ix;
         for (var i = 0; i < 16; i++) {
-          d.setUint8(ix + i, s.ix[i]);
+          Pointer<Uint8>.fromAddress(d + _L.sIx + i).value = ix[i];
         }
-        d.setUint32(layout.pattern('simple.wa'), s.wa, Endian.host);
-        d.setUint32(layout.pattern('simple.wb'), s.wb, Endian.host);
-        d.setUint32(layout.pattern('simple.wc'), s.wc, Endian.host);
-        d.setUint32(layout.pattern('simple.wd'), s.wd, Endian.host);
+        _u32(d + _L.sWa, s.wa);
+        _u32(d + _L.sWb, s.wb);
+        _u32(d + _L.sWc, s.wc);
+        _u32(d + _L.sWd, s.wd);
         final v = s.vExtendData;
-        final vs = layout.pattern('simple.v_extend_data.stride');
-        final vy = layout.pattern('simple.v_extend_data.y_stop');
-        for (var i = 0; i < 2; i++) {
-          d.setInt64(vs + i * 8, v.stride[i], Endian.host);
-          d.setInt64(vy + i * 8, v.yStop[i], Endian.host);
-        }
-        d.setInt64(layout.pattern('simple.v_extend_data.y_rewind_offset'),
-            v.yRewindOffset, Endian.host);
-        d.setInt64(
-            layout.pattern('simple.v_extend_data.pixel_ptr_rewind_offset'),
-            v.pixelPtrRewindOffset,
-            Endian.host);
+        _u64(d + _L.vStride, v.stride[0]);
+        _u64(d + _L.vStride + 8, v.stride[1]);
+        _u64(d + _L.vYStop, v.yStop[0]);
+        _u64(d + _L.vYStop + 8, v.yStop[1]);
+        _u64(d + _L.vYRewind, v.yRewindOffset);
+        _u64(d + _L.vPtrRewind, v.pixelPtrRewindOffset);
       } else {
         final a = p.affine;
-        void i64(String field, int v) =>
-            d.setInt64(layout.pattern('affine.$field'), v, Endian.host);
-        void i32(String field, int v) =>
-            d.setInt32(layout.pattern('affine.$field'), v, Endian.host);
-        i64('xx', a.xx);
-        i64('xy', a.xy);
-        i64('yx', a.yx);
-        i64('yy', a.yy);
-        i64('tx', a.tx);
-        i64('ty', a.ty);
-        i64('ox', a.ox);
-        i64('oy', a.oy);
-        i64('rx', a.rx);
-        i64('ry', a.ry);
-        i64('xx2', a.xx2);
-        i64('xy2', a.xy2);
-        i32('min_x', a.minX);
-        i32('min_y', a.minY);
-        i32('max_x', a.maxX);
-        i32('max_y', a.maxY);
-        i32('cor_x', a.corX);
-        i32('cor_y', a.corY);
-        d.setFloat64(layout.pattern('affine.tw'), a.tw, Endian.host);
-        d.setFloat64(layout.pattern('affine.th'), a.th, Endian.host);
-        final am = layout.pattern('affine.addr_mul32');
-        d.setUint32(am, a.addrMul[0], Endian.host);
-        d.setUint32(am + 4, a.addrMul[1], Endian.host);
+        final int o = d + _L.aXx;
+        _u64(o, a.xx);
+        _u64(o + 8, a.xy);
+        _u64(o + 16, a.yx);
+        _u64(o + 24, a.yy);
+        _u64(o + 32, a.tx);
+        _u64(o + 40, a.ty);
+        _u64(o + 48, a.ox);
+        _u64(o + 56, a.oy);
+        _u64(o + 64, a.rx);
+        _u64(o + 72, a.ry);
+        _u64(o + 80, a.xx2);
+        _u64(o + 88, a.xy2);
+        final int m = d + _L.aMinX;
+        _i32(m, a.minX);
+        _i32(m + 4, a.minY);
+        _i32(m + 8, a.maxX);
+        _i32(m + 12, a.maxY);
+        _i32(m + 16, a.corX);
+        _i32(m + 20, a.corY);
+        _f64(d + _L.aTw, a.tw);
+        _f64(d + _L.aTh, a.th);
+        _u32(d + _L.aAddrMul, a.addrMul[0]);
+        _u32(d + _L.aAddrMul + 4, a.addrMul[1]);
       }
       return;
     }
@@ -481,65 +819,64 @@ abstract final class JitPipelineCall {
     if (fetchType >= FetchType.kGradientAnyFirst &&
         fetchType <= FetchType.kGradientAnyLast) {
       final g = f.gradient;
-      final lutBytes = g.lut.data.lengthInBytes;
-      final lutAddress = alloc(lutBytes + 4, true);
+      final Uint32List lutData = g.lut.data;
+      final lutBytes = lutData.lengthInBytes;
+      final lutAddress = alloc != null
+          ? alloc(lutBytes + 4, true)
+          : _allocCopy(lutBytes + 4, true,
+              identical(g.lut.owner?.data, lutData) ? g.lut.owner : null);
       final lut = Pointer<Uint8>.fromAddress(lutAddress.abs());
       if (lutAddress > 0) {
-        lut.asTypedList(lutBytes).setAll(0,
-            g.lut.data.buffer.asUint8List(g.lut.data.offsetInBytes, lutBytes));
+        lut.asTypedList(lutBytes).setAll(
+            0, lutData.buffer.asUint8List(lutData.offsetInBytes, lutBytes));
       }
-      d.setUint64(layout.gradient('lut.data'), lut.address, Endian.host);
-      d.setUint32(layout.gradient('lut.size'), g.lut.size, Endian.host);
+      _u64(d + _L.lutData, lut.address);
+      _u32(d + _L.lutSize, g.lut.size);
 
       if (fetchType <= FetchType.kGradientLinearLast) {
         final l = g.linear;
-        final pt = layout.gradient('linear.pt');
-        d.setInt64(pt, l.pt0, Endian.host);
-        d.setInt64(pt + 8, l.pt1, Endian.host);
-        d.setInt64(layout.gradient('linear.dy'), l.dy, Endian.host);
-        d.setInt64(layout.gradient('linear.dt'), l.dt, Endian.host);
-        d.setUint32(layout.gradient('linear.maxi'), l.maxi, Endian.host);
-        d.setUint32(layout.gradient('linear.rori'), l.rori, Endian.host);
+        _u64(d + _L.linPt, l.pt0);
+        _u64(d + _L.linPt + 8, l.pt1);
+        _u64(d + _L.linDy, l.dy);
+        _u64(d + _L.linDt, l.dt);
+        _u32(d + _L.linMaxi, l.maxi);
+        _u32(d + _L.linRori, l.rori);
       } else if (fetchType <= FetchType.kGradientRadialLast) {
         final r = g.radial;
-        void f64(String field, double v) =>
-            d.setFloat64(layout.gradient('radial.$field'), v, Endian.host);
-        f64('tx', r.tx);
-        f64('ty', r.ty);
-        f64('yx', r.yx);
-        f64('yy', r.yy);
-        f64('amul4', r.amul4);
-        f64('inv2a', r.inv2a);
-        f64('sq_fr', r.sqFr);
-        f64('sq_inv2a', r.sqInv2a);
-        f64('b0', r.b0);
-        f64('dd0', r.dd0);
-        f64('by', r.by);
-        f64('ddy', r.ddy);
-        d.setFloat32(layout.gradient('radial.f32_ddd'), r.f32Ddd, Endian.host);
-        d.setFloat32(layout.gradient('radial.f32_bd'), r.f32Bd, Endian.host);
-        d.setUint32(layout.gradient('radial.maxi'), r.maxi, Endian.host);
-        d.setUint32(layout.gradient('radial.rori'), r.rori, Endian.host);
+        final int o = d + _L.radTx;
+        _f64(o, r.tx);
+        _f64(o + 8, r.ty);
+        _f64(o + 16, r.yx);
+        _f64(o + 24, r.yy);
+        _f64(o + 32, r.amul4);
+        _f64(o + 40, r.inv2a);
+        _f64(o + 48, r.sqFr);
+        _f64(o + 56, r.sqInv2a);
+        _f64(o + 64, r.b0);
+        _f64(o + 72, r.dd0);
+        _f64(o + 80, r.by);
+        _f64(o + 88, r.ddy);
+        _f32(d + _L.radF32Ddd, r.f32Ddd);
+        _f32(d + _L.radF32Bd, r.f32Bd);
+        _u32(d + _L.radMaxi, r.maxi);
+        _u32(d + _L.radRori, r.rori);
       } else {
         final c = g.conic;
-        void f64(String field, double v) =>
-            d.setFloat64(layout.gradient('conic.$field'), v, Endian.host);
-        f64('tx', c.tx);
-        f64('ty', c.ty);
-        f64('yx', c.yx);
-        f64('yy', c.yy);
-        final q = layout.gradient('conic.q_coeff');
+        final int o = d + _L.conTx;
+        _f64(o, c.tx);
+        _f64(o + 8, c.ty);
+        _f64(o + 16, c.yx);
+        _f64(o + 24, c.yy);
         for (var i = 0; i < 4; i++) {
-          d.setFloat32(q + i * 4, c.qCoeff[i], Endian.host);
+          _f32(d + _L.conQ + i * 4, c.qCoeff[i]);
         }
-        final nd = layout.gradient('conic.n_div_1_2_4');
         for (var i = 0; i < 3; i++) {
-          d.setFloat32(nd + i * 4, c.nDiv124[i], Endian.host);
+          _f32(d + _L.conN + i * 4, c.nDiv124[i]);
         }
-        d.setFloat32(layout.gradient('conic.offset'), c.offset, Endian.host);
-        d.setFloat32(layout.gradient('conic.xx'), c.xx, Endian.host);
-        d.setUint32(layout.gradient('conic.maxi'), c.maxi, Endian.host);
-        d.setUint32(layout.gradient('conic.rori'), c.rori, Endian.host);
+        _f32(d + _L.conOffset, c.offset);
+        _f32(d + _L.conXx, c.xx);
+        _u32(d + _L.conMaxi, c.maxi);
+        _u32(d + _L.conRori, c.rori);
       }
     }
   }

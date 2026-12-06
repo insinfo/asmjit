@@ -723,6 +723,7 @@ bool _initNonSolidFetchData(
                 lutSize,
                 transform)
             .value;
+        fetchData.pipelineData.gradient.lut.owner = lut;
       }
 
     default:
