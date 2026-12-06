@@ -4,16 +4,19 @@
 // 512x512 PRGB32 image):
 //
 //   dart compile exe tool/bench_blend2d_context.dart -o /tmp/bench_ctx
-//   /tmp/bench_ctx [jit] [threads=N] [backend=isolates|native] [size=S]
+//   /tmp/bench_ctx [jit] [threads=N] [backend=isolates|native|hybrid]
+//       [pipelined] [size=S] [only=Shape,...] [styles=solid,...]
 //   (from the repository root)
 //
 // `jit`: the context uses the JIT pipelines (the default of `BLContext`)
 // instead of the reference pipeline (`kDisableJit`). `threads=N`:
 // `BLContextCreateInfo.threadCount` (asynchronous rendering; the worker
 // isolates are warmed up first), `backend`: its
-// `BLContextThreadingBackend` (default: auto). `size=S`: the size of the
-// shapes (32 by default). context_bench.cpp takes the same arguments
-// (except `backend`).
+// `BLContextThreadingBackend` (default: auto; `native` is mode B variant
+// B1, `hybrid` variant B2), `pipelined`: `pipelinedBatches` (variant B3).
+// `size=S`: the size of the shapes (32 by default). `only` / `styles`
+// restrict the workloads. context_bench.cpp takes the same arguments
+// (except `backend` and `pipelined`).
 
 import 'dart:typed_data';
 
@@ -51,12 +54,19 @@ Future<void> main(List<String> args) async {
   int threads = 0;
   int backend = BLContextThreadingBackend.kAuto;
   double size = 32.0;
+  final bool pipelined = args.contains('pipelined');
+  Set<String>? only;
+  Set<String>? styles;
   for (final String a in args) {
+    if (a.startsWith('only=')) only = a.substring(5).split(',').toSet();
+    if (a.startsWith('styles=')) styles = a.substring(7).split(',').toSet();
     if (a.startsWith('threads=')) threads = int.parse(a.substring(8));
     if (a.startsWith('size=')) size = double.parse(a.substring(5));
     if (a == 'backend=isolates') backend = BLContextThreadingBackend.kIsolates;
-    if (a == 'backend=native')
+    if (a == 'backend=native') {
       backend = BLContextThreadingBackend.kNativeThreads;
+    }
+    if (a == 'backend=hybrid') backend = BLContextThreadingBackend.kHybrid;
   }
   if (threads > 1) await BLContext.warmUpThreads(threads);
   final BLFontFace face = BLFontFace();
@@ -85,7 +95,8 @@ Future<void> main(List<String> args) async {
   final BLContextCreateInfo cci = BLContextCreateInfo(
       flags: jit ? 0 : BLContextCreateFlags.kDisableJit,
       threadCount: threads,
-      threadingBackend: backend);
+      threadingBackend: backend,
+      pipelinedBatches: pipelined);
 
   const int kCount = 20000;
   final Uint8List text = Uint8List.fromList('Hello World!'.codeUnits);
@@ -94,6 +105,8 @@ Future<void> main(List<String> args) async {
     for (int shape = 0; shape < kShapeNames.length; shape++) {
       final bool blit = shape >= 10;
       if (blit && style != 0) continue;
+      if (only != null && !only.contains(kShapeNames[shape])) continue;
+      if (styles != null && !styles.contains(kStyleNames[style])) continue;
 
       final BLContext ctx = BLContext.forImage(img, cci);
       ctx.clearAll();

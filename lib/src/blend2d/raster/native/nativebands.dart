@@ -527,13 +527,17 @@ final class _Worker {
 
   void ensureScratch(int size) {
     if (size <= scratchSize) return;
-    if (scratch != nullptr) ffi.calloc.free(scratch);
+    if (scratch != nullptr) ffi.malloc.free(scratch);
     scratchSize = size > scratchSize * 2 ? size : scratchSize * 2;
-    scratch = ffi.calloc<Uint8>(scratchSize + 64);
+    // Not zeroed: the slots are initialized in the first band of their
+    // command, the pending bits are covered by the global mask until they
+    // are written, active edges are initialized when allocated (a large
+    // zeroed block would be written by `calloc()` on every allocation).
+    scratch = ffi.malloc<Uint8>(scratchSize + 64);
   }
 
   void dispose() {
-    if (scratch != nullptr) ffi.calloc.free(scratch);
+    if (scratch != nullptr) ffi.malloc.free(scratch);
     ffi.calloc.free(raw);
   }
 }
