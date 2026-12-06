@@ -46,10 +46,19 @@ const Set<String> _kUpstreamUndefinedBehavior = <String>{'mt_size_1 1'};
 /// of masks with alpha (`FillBoxMaskA`: the synchronous context uses
 /// `kVMaskA8WithGA` when the alpha is 255, the asynchronous one when it's
 /// not).
-/// Scenes whose upstream JIT result depends on the address of the
-/// destination or of the worker's zero buffer (see
-/// test/blend2d/jit/jit_context_test.dart: upstream's AArch64 JIT pipelines
-/// for analytic SrcCopy fills of A8 destinations depend on alignment).
+/// Scenes whose upstream JIT result isn't reproducible:
+///
+///   - `rnd30` (A8) depends on the address of the destination (see
+///     test/blend2d/jit/jit_context_test.dart: upstream's AArch64 JIT
+///     pipelines for analytic SrcCopy fills of A8 destinations depend on
+///     alignment);
+///   - `mt_rnd3` (A8) is nondeterministic in upstream's asynchronous context
+///     with JIT pipelines and 2+ threads (measured with the patched
+///     context_dump, CONTEXT_DUMP_SET=mt CONTEXT_DUMP_JIT=1: 2 distinct
+///     results in 10 runs with 2 threads, 8 in 10 runs with 4 threads); the
+///     port gives the same set of results, in mode A and mode B alike (the
+///     reference pipelines are deterministic; doc/design_multithread.md
+///     §15).
 const Set<String> _kJitAlignmentDependent = <String>{'rnd30 3', 'mt_rnd3 3'};
 
 const Set<String> _kMtDiffersFromSync = <String>{
@@ -203,14 +212,6 @@ void main() {
         if (_kUpstreamUndefinedBehavior.contains(s.key) ||
             _kJitAlignmentDependent.contains(s.key) ||
             expected[i] == 'nondeterministic') {
-          continue;
-        }
-        // Native threads: A8 scenes are skipped, upstream's JIT pipelines of
-        // analytic SrcCopy fills of A8 depend on the alignment of the cell
-        // buffer, which differs between the zero buffers of the native
-        // workers (e.g. rnd57 with 4 threads fails now and then).
-        if (backend != BLContextThreadingBackend.kIsolates &&
-            s.key.endsWith(' 3')) {
           continue;
         }
         final String got = render(s, n, 0, backend, pipelined);
