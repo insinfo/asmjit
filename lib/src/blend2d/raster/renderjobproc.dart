@@ -325,15 +325,15 @@ void _assignEdges(WorkData workData, int job) {
   }
 }
 
-/// Builds edges with [build] and reverts the edge builder if the edge
-/// region of the worker is exhausted (`BL_ERROR_OUT_OF_MEMORY`).
-BLResult _withEdges(WorkData workData, BLResult Function() build) {
-  try {
-    return build();
-  } on EdgeArenaExhausted {
-    workData.revertEdgeBuilder();
-    return workData.accumulateError(BLResultCode.kErrorOutOfMemory);
-  }
+/// Reverts the edge builder when the edge region of the worker is
+/// exhausted while building edges (`BL_ERROR_OUT_OF_MEMORY`).
+///
+/// The builders are called inside `try` blocks in each job processor rather
+/// than through a closure (a closure per job would be allocated in the
+/// job phase, doc/design_multithread.md "GC e alocação").
+BLResult _edgesExhausted(WorkData workData) {
+  workData.revertEdgeBuilder();
+  return workData.accumulateError(BLResultCode.kErrorOutOfMemory);
 }
 
 // bl::RasterEngine - Job Processor - Fill Geometry Job
@@ -345,13 +345,16 @@ void _processFillGeometryJob(WorkData workData, JobProcData pd, int job) {
 
   final JobStateAccessor accessor = pd.accessor;
   _prepareEdgeBuilder(workData, accessor);
-  final BLResult result = _withEdges(
-      workData,
-      () => addFilledPathEdges(
-          workData,
-          path.view,
-          accessor.finalTransformFixed(pd.originFixed),
-          accessor.finalTransformFixedType));
+  BLResult result;
+  try {
+    result = addFilledPathEdges(
+        workData,
+        path.view,
+        accessor.finalTransformFixed(pd.originFixed),
+        accessor.finalTransformFixedType);
+  } on EdgeArenaExhausted {
+    result = _edgesExhausted(workData);
+  }
 
   if (result == BLResultCode.kSuccess) _assignEdges(workData, job);
 }
@@ -366,13 +369,13 @@ void _processStrokeGeometryJob(WorkData workData, JobProcData pd, int job) {
   final JobStateAccessor accessor = pd.accessor;
   _prepareEdgeBuilder(workData, accessor);
 
-  if (_withEdges(
-          workData,
-          () =>
-              addStrokedPathEdges(workData, accessor, pd.originFixed, path)) ==
-      BLResultCode.kSuccess) {
-    _assignEdges(workData, job);
+  BLResult result;
+  try {
+    result = addStrokedPathEdges(workData, accessor, pd.originFixed, path);
+  } on EdgeArenaExhausted {
+    result = _edgesExhausted(workData);
   }
+  if (result == BLResultCode.kSuccess) _assignEdges(workData, job);
 }
 
 // bl::RasterEngine - Job Processor - Text Jobs
@@ -500,9 +503,12 @@ void _processTextJob(WorkData workData, JobProcData pd, int job, bool stroke) {
     final BLGlyphBuffer glyphBuffer = workData.glyphBuffer;
     final int size = NativeMem.u64(job + RenderJobLayout.kTextSize);
     final int bytes = size << textByteSizeShiftByEncoding[dataType];
+    // A plain view (`NativeMemory.view()` would also record its address in
+    // an `Expando`, an allocation per job).
     glyphBuffer.setText(
-        NativeMemory.view(
-            NativeMem.u64(job + RenderJobLayout.kTextData), bytes),
+        Pointer<Uint8>.fromAddress(
+                NativeMem.u64(job + RenderJobLayout.kTextData))
+            .asTypedList(bytes),
         0,
         size,
         dataType);
@@ -517,13 +523,15 @@ void _processTextJob(WorkData workData, JobProcData pd, int job, bool stroke) {
     final JobStateAccessor accessor = pd.accessor;
     _prepareEdgeBuilder(workData, accessor);
 
-    result = _withEdges(
-        workData,
-        () => stroke
-            ? addStrokedGlyphRunEdges(
-                workData, accessor, pd.originFixed, font, glyphRun)
-            : addFilledGlyphRunEdges(
-                workData, accessor, pd.originFixed, font, glyphRun));
+    try {
+      result = stroke
+          ? addStrokedGlyphRunEdges(
+              workData, accessor, pd.originFixed, font, glyphRun)
+          : addFilledGlyphRunEdges(
+              workData, accessor, pd.originFixed, font, glyphRun);
+    } on EdgeArenaExhausted {
+      result = _edgesExhausted(workData);
+    }
     if (result == BLResultCode.kSuccess) _assignEdges(workData, job);
   }
 }
