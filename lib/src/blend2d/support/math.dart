@@ -488,7 +488,7 @@ abstract final class Math {
   static final Float32List _f32 = Float32List(1);
   static final Uint32List _f32Bits = Uint32List.view(_f32.buffer);
   static final Float64List _f64 = Float64List(1);
-  static final Uint32List _f64Bits = Uint32List.view(_f64.buffer);
+  static final Int64List _f64Bits = Int64List.view(_f64.buffer);
 
   /// `float(x)` - rounds [x] to the nearest 32-bit float.
   static double f32(double x) {
@@ -511,13 +511,12 @@ abstract final class Math {
   /// `bl_bit_cast<uint64_t>(x)`.
   static int f64ToBits(double x) {
     _f64[0] = x;
-    return _f64Bits[0] | (_f64Bits[1] << 32);
+    return _f64Bits[0];
   }
 
   /// `bl_bit_cast<double>(uint64_t(bits))`.
   static double f64FromBits(int bits) {
     _f64Bits[0] = bits;
-    _f64Bits[1] = bits >>> 32;
     return _f64[0];
   }
 
