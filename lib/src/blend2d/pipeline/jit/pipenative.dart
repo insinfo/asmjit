@@ -186,8 +186,12 @@ final class _JitFillFunc {
         fillType = Signature(signature).fillType,
         fetchType = Signature(signature).fetchType;
 
+  /// The [FillFunc] of rendering contexts: their mask commands are
+  /// initialized before each fill (`BoxUToMaskData`, `fill_box_masked_a`),
+  /// so what the pipeline writes to them (repeat counts, advanced mask
+  /// pointers) is not read back.
   void _fill(ContextData ctxData, FillData fillData, FetchData fetchData) =>
-      JitPipelineCall._run(this, ctxData, fillData, fetchData, 1);
+      JitPipelineCall._run(this, ctxData, fillData, fetchData, 1, false);
 }
 
 /// Calls of native pipelines with the Dart pipeline data.
@@ -370,9 +374,12 @@ abstract final class JitPipelineCall {
   /// The [FillFunc] of the native pipeline [func] compiled for [signature]:
   /// it marshals the Dart pipeline data to native memory and calls [func]
   /// (one function object per pipeline, created on first use).
-  static FillFunc fillFunc(JitFunction func, int signature) {
+  static FillFunc fillFunc(JitFunction func, int signature) =>
+      _bind(func, signature).fill;
+
+  static _JitFillFunc _bind(JitFunction func, int signature) {
     final Map<int, _JitFillFunc> m = _funcs[func] ??= <int, _JitFillFunc>{};
-    return (m[signature] ??= _JitFillFunc(func, signature)).fill;
+    return m[signature] ??= _JitFillFunc(func, signature);
   }
 
   /// Runs [func] (`FillFunc`) on [ctxData], [fillData] and [fetchData] with
@@ -380,17 +387,18 @@ abstract final class JitPipelineCall {
   static void run(JitFunction func, ContextData ctxData, FillData fillData,
           FetchData fetchData,
           [int signature = 0]) =>
-      fillFunc(func, signature)(ctxData, fillData, fetchData);
+      _run(_bind(func, signature), ctxData, fillData, fetchData, 1, true);
 
   /// Marshals the data once and calls [func] [count] times on the native
   /// copies (a benchmark helper: it measures the pipeline alone; the
   /// results are copied back after the last call).
   static void runRepeated(JitFunction func, ContextData ctxData,
           FillData fillData, FetchData fetchData, int signature, int count) =>
-      _run(_JitFillFunc(func, signature), ctxData, fillData, fetchData, count);
+      _run(_JitFillFunc(func, signature), ctxData, fillData, fetchData, count,
+          true);
 
   static void _run(_JitFillFunc func, ContextData ctxData, FillData fillData,
-      FetchData fetchData, int count) {
+      FetchData fetchData, int count, bool readBackMasks) {
     final int fillType = func.fillType;
     final int block = func.block;
     final int ctx = block + _L.blockCtx;
@@ -532,7 +540,7 @@ abstract final class JitPipelineCall {
       }
     }
 
-    if (cmdCount > 0) _readMaskCommands(fillData, cmdCount);
+    if (cmdCount > 0 && readBackMasks) _readMaskCommands(fillData, cmdCount);
 
     if (bitWords > 0) {
       if (bitsInPlace) {
