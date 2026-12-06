@@ -1225,3 +1225,145 @@ Leitura:
 - Jobs em isolates com bandas nativas (B2), lotes em pipeline (B3), `flushAsync`.
 - Texto em workers (cache de faces por isolate).
 - Dados MT JIT de x86-64 (só AArch64 tem dados do upstream).
+
+---
+
+## 15. Achados da implementação — Fase 5: variantes B2 e B3, `flushAsync`, texto nos workers e robustez (2026-12-05)
+
+> Seção acrescentada pela implementação da Fase 5 (§8). As seções 1–12 continuam sendo a proposta; o que segue registra o que foi feito, os desvios e o que foi medido. Tudo aqui é adição do port onde o upstream não tem equivalente (variantes de backend, lotes em pipeline, `flushAsync`); onde o upstream tem a lógica (jobs de texto, barreiras), o port a segue.
+
+### 15.1 O que existe
+
+- **Variante B2 — `BLContextThreadingBackend.kHybrid`** (`raster/rastercontext_async.dart`, `workermanager.dart`, `workerproc.dart`):
+  - Isolates do pool global fazem a fase de jobs junto com a thread do usuário, com o protocolo do upstream: `before_start(k, true)`, índice de job por `fetch_add`, `wait_for_jobs_to_finish()` contando `k + 1` participantes, `thread_done()`/`wait_for_threads_to_finish()` para os isolates. Os isolates rodam `rasterJobWorkerThreadEntry` (só a fase de jobs: `start_over()` da fatia, `process_jobs()`, `finished()`).
+  - Depois da barreira de jobs, a fase de bandas gerada (§13) roda na thread do usuário + threads nativas, exatamente como na B1.
+  - Só são acordados `k = min(isolates, job_count − 1)` isolates, e nenhum quando o lote tem 0 ou 1 job (eles não achariam trabalho). Não muda a saída (D3).
+  - **Desvio do §7.4**: lá as threads nativas esperavam em `futex_jobs_finished`. Aqui a thread do usuário as acorda depois da barreira de jobs, porque o scratch por worker da fase de bandas nativa (o pool de arestas ativas) é dimensionado pelo número de vetores de arestas do lote, que só é conhecido depois dos jobs. Custa um despertar a mais por lote.
+  - `kAuto` passa a escolher B2 quando há JIT, fase de bandas nativa, threads nativas **e** isolates já aquecidos no pool global (`pooledThreadCount() > 0`, ou seja, depois de `BLContext.warmUpThreads`); sem isolates aquecidos, B1 (não há espera por spawn). Interruptor: `hybridByDefault`.
+- **Variante B3 — `BLContextCreateInfo.pipelinedBatches`** (com `kNativeThreads` ou `kHybrid`):
+  - Dois `BatchStorage` (arena do lote, pool de `RenderFetchData` explícitas, tabelas de handles, fontes dos jobs de texto) e duas fatias da thread do usuário na região de arestas (a segunda é a última fatia).
+  - No flush, depois da fase de jobs, a fase de bandas do lote N roda em `thread_count` threads nativas (o worker 0 também é uma thread nativa, com zero buffer próprio) e a thread do usuário volta a gravar o lote N+1 no outro storage e na outra fatia.
+  - O flush seguinte (lote cheio, fatia cheia, `flush(SYNC)`, `end()`) espera o lote N antes da fase de jobs de N+1: os lotes continuam em ordem e as fatias dos isolates só são reaproveitadas depois que as bandas que as leem terminaram. `flush(SYNC)` e `end()` esperam o lote em voo; o flush por lote cheio não espera.
+  - Se o pool nativo não entrega nenhuma thread, o contexto cai para B1/B2 sem pipeline. A saída não muda (o lote é só uma fronteira de ordem, D5).
+- **`BLContext.flushAsync()`**:
+  - Com B3, publica o lote e devolve um `Future` completado pelo último worker nativo do lote. O código gerado de `thread_done()` chama, antes de sinalizar `futex_bands_finished`, um `NativeCallable<Void Function(Int64)>.listener` cujo endereço está no bloco de sincronização da fase de bandas (`NativeBandSyncLayout.kOnBatchDone`), passando o número de sequência do lote.
+  - A mensagem chega no event loop do produtor, que aposenta o lote: acumula erros, solta `FetchData`, máscaras e fontes, limpa a arena. O listener só mantém o isolate vivo enquanto há futures pendentes (`keepIsolateAlive`) e é fechado no `detach`.
+  - Sem B3 (ou contexto síncrono), `flushAsync()` é `flush(SYNC)` com um `Future` já completo.
+  - `NativeCallable.listener` existe desde o Dart 3.1, então está no SDK mínimo (3.6.2) e não precisa de detecção; em hosts sem threads nativas não há B3, e o caminho síncrono é usado.
+- **Texto nos workers — port do `RenderJob_TextOp`** (`renderjob.dart`, `renderjobproc.dart`, `_unclippedTextAsync`):
+  - `enqueue_fill_or_stroke_text()` / `enqueue_fill_or_stroke_glyph_run()` e `process_fill/stroke_text_job()` portados. O texto, ou os glyph ids e as placements (16 bytes cada, como `BLGlyphPlacementRawData`), vão para a arena do lote. O worker que pega o job faz `set_text()` no `glyph_buffer` da sua `WorkData`, `font.shape()` e `add_filled/stroked_glyph_run_edges()`, com o pipeline resolvido antes (semântica do upstream).
+  - Layout em `mtlayout.dart` (`RenderJob_TextOp` de 96 bytes, conferido com o `sizeof` do upstream).
+  - **Fontes**: o job aponta para um registro nativo por fonte e lote (`TextFontLayout`): handle do `BLFont` retido pelo lote, unique id e índice da face, endereço e tamanho de uma cópia nativa dos dados da fonte (uma por `BLFontData`, viva enquanto ele), tamanho, features e variations. A thread do usuário usa o `BLFont` retido. Um isolate reconstrói a face a partir da cópia nativa, com cache por unique id (nunca reutilizado; até 32 faces), e a fonte por registro e lote.
+  - **Desvios**:
+    - o texto é sempre copiado para a arena (o upstream converte texto maior que `BL_RASTER_CONTEXT_MAXIMUM_EMBEDDED_TEXT_SIZE` em `BLGlyphBuffer` na thread do usuário; o worker faz o mesmo `set_text()`);
+    - `_glyph_run.reserved` guarda o tipo das placements (lista Dart `Int32List`/`Float64List`);
+    - fontes cujos dados não estão em memória (`MemFontDataImpl`) continuam com as arestas construídas pela thread do usuário na gravação.
+- **Robustez** (`rastercontext_async.dart`, `workersynchronization.dart`, `workermanager.dart`, `rastercontext.dart`):
+  - Uma exceção na thread do usuário com workers rodando nunca deixa uma barreira sem a contribuição dela: `leaveJobsUnstarted()`/`leaveUnstarted()` para quem não entrou na fase de jobs ou não pôde ser iniciado, e `wait_for_threads_to_finish()` em `finally`.
+  - O gerenciador fica `broken`: flushes seguintes não renderizam e devolvem `kErrorInvalidState`, para não reprocessar um lote pela metade.
+  - O `detach` captura a exceção do flush, termina o desligamento e a relança.
+  - `WorkerManager.reset()` só libera slots, sincronização, região de arestas, arenas e o listener depois que os workers ficam ociosos (espera até 10 s). Workers que não terminam ficam com a memória vazada, nunca liberada sob eles.
+  - Gancho de teste: `BLRasterMtDebug.throwInFlush`.
+- **Scratch da fase de bandas nativa sem zerar**: o pool de arestas ativas por worker é dimensionado por todos os vetores do lote. O `calloc` dele custava 22 ms em 2000 textos com 8 workers. Nada nele precisa estar zerado: os slots são inicializados na primeira banda do comando, os bits `pending` ficam cobertos pela máscara global até serem escritos e as arestas ativas são inicializadas ao serem alocadas. Agora usa `malloc`.
+
+### 15.2 Validação
+
+- `test/blend2d/mt/context_mt_test.dart`, pipelines JIT, contra os dados do upstream MT JIT (AArch64), com o mesmo N:
+  - modo A, B1, B2 (N = 2, 8), B3 com jobs B1 (N = 1, 4) e B3 com jobs B2 (N = 2, 8);
+  - **todas as cenas iguais**, agora **incluindo A8 com threads nativas** (antes pulado, ver §15.3), exceto `rnd30`/`mt_rnd3` em A8, que não são reproduzíveis no próprio upstream.
+- Referência com N = 1, 2, 4, 8 e caos inalterados.
+- `test/blend2d/mt/context_mt_variants_test.dart`:
+  - B2: os isolates processaram jobs, com os mesmos pixels da B1;
+  - B3: lotes em voo (`batchSeq > 1`), com os mesmos pixels;
+  - A, B1, B2 e B3 (com jobs B1 e B2) dão os mesmos pixels com N = 1, 2, 8 numa carga com muitos jobs (strokes, paths com mais de 10 vértices, texto, gradiente) e lotes pequenos (`commandQueueLimit` 256);
+  - `flushAsync()` com e sem pipeline, futures múltiplos;
+  - caos com atrasos aleatórios nos jobs dos isolates e no produtor antes de esperar o lote em voo (B2, B3 + B1, B3 + B2; 3 sementes);
+  - exceção num flush com workers ativos (modo A, B2, B3): o flush lança, os seguintes falham sem renderizar, `end()` desanexa, e um contexto novo renderiza igual ao de antes (os workers seguem sãos).
+
+### 15.3 Achados
+
+- **A8 com JIT, `rnd57`/4 threads**: não reproduz mais. Foram 0 diferenças em 2238 renderizações de todas as cenas A8 com 1/2/4/8 threads nativas, 40/40 só com `rnd57`, e o upstream dá um único resultado em 10 execuções.
+- **`mt_rnd3` (A8, JIT, 2+ threads) é não determinístico no próprio upstream.** Com o `context_dump` corrigido (`CONTEXT_DUMP_SET=mt CONTEXT_DUMP_JIT=1`), foram 2 resultados distintos em 10 execuções com 2 threads e 8 em 10 com 4 threads.
+  - O port dá **o mesmo conjunto de resultados**, nos modos A e B.
+  - Os pipelines de referência são determinísticos.
+  - A causa exata no pipeline JIT do upstream não foi isolada: sondas sintéticas de SrcCopy analítico A8 nas bordas e na fronteira de bandas não reproduziram. A cena segue excluída, com a medida documentada no teste.
+- **Auditoria de alocação** (`tool/audit_blend2d_mt_alloc.dart`):
+  - Os contadores de alocação do VM service são cumulativos e **do grupo de isolates**: todos os isolates devolvem o mesmo valor, e o `reset` não zera `instancesAccumulated` neste SDK. As linhas do `--verbose_gc` também são atribuídas ao grupo (`main`). Não dá para separar os workers do produtor. Por isso a ferramenta mede a diferença do perfil do grupo antes/depois de cada flush (JIT) e, no modo `gc`, as coletas e pausas de execuções AOT (`DART_VM_OPTIONS=--verbose_gc`).
+  - **Fase de bandas Dart (modo A)**: sem alocação em regime. Os pools de `AnalyticActiveEdge` e `WorkData` ficam constantes de lote para lote (contagens idênticas em 4 lotes seguidos, com 1 e 4 threads).
+  - **Fase de jobs**: aloca por job. JIT por job:
+    - paths ≈ 17 objetos (quase todos `Pointer`/`_Mint` de boxing do JIT nos acessores de memória nativa, mais uma view por job);
+    - strokes ≈ 50 (o `PathStroker` e seus objetos auxiliares, `_Double`);
+    - texto ≈ 60 (shaping: `BLGlyphMappingState`, `Utf8Reader`, `BLBitArray`, `BLMatrix2D`, iteradores).
+  - Foram removidos o closure por job do processador e a entrada de `Expando` por job de texto. O resto está no código compartilhado com o contexto síncrono (stroker, fontes, `StateAccessor` que devolve matrizes novas) e fica como pendência.
+  - **Pausas de GC (AOT, M4, 10240 comandos por lote, regime)**:
+    - retângulos, paths e strokes: menos de 1 coleta por lote, quase todas vindas da gravação;
+    - texto: ~7,5 scavenges por lote, com 1,6–3 ms de pausa por lote de 66–233 ms (1–3% do tempo; a mais longa, ~6 ms).
+- `isb`, W^X e lotes em pipeline: o produtor pode compilar pipelines novos enquanto as threads nativas executam outros (permissão por thread no Apple Silicon, `isb` ao pegar trabalho). Nenhuma falha observada.
+
+### 15.4 Desempenho
+
+`tool/bench_blend2d_context.dart` (AOT) × `tool/upstream_blend2d/context_bench.cpp` (`jit threads=N size=S`), M4 (10 núcleos), 512×512 PRGB32, 20 000 chamadas (2 000 de texto), melhor de 2 execuções. A máquina estava **com carga de outros processos** (outros agentes compilando e testando): os números oscilam de 10 a 30% e a escala do upstream com 8 threads aparece abaixo da da §14.5. A mesma ferramenta, com `backend=native|hybrid` e `pipelined`, produz as linhas do port. Chamadas por segundo e, entre parênteses, o ganho sobre `t = 0` do mesmo lado (upstream `t = 0` ou o contexto síncrono do port).
+
+**Formas de 32 px** (o caso limitado pelo produtor Dart):
+
+| carga | lado | t=0 | t=1 | t=2 | t=4 | t=8 |
+|---|---|---:|---:|---:|---:|---:|
+| FillRectA solid | upstream | 7 539 701 (1,0×) | 6 981 207 (0,9×) | 10 385 338 (1,4×) | 12 718 941 (1,7×) | 14 580 352 (1,9×) |
+| FillRectA solid | A | 1 220 256 (1,0×) | — | 4 326 195 (3,5×) | 4 861 449 (4,0×) | 5 078 720 (4,2×) |
+| FillRectA solid | B1 | 1 220 256 (1,0×) | 4 539 265 (3,7×) | 5 959 476 (4,9×) | 7 399 186 (6,1×) | 7 476 636 (6,1×) |
+| FillRectA solid | B2 | 1 220 256 (1,0×) | — | 5 968 368 (4,9×) | 7 112 376 (5,8×) | 7 619 048 (6,2×) |
+| FillRectA solid | B3 | 1 220 256 (1,0×) | 5 428 882 (4,4×) | 8 038 585 (6,6×) | 8 080 808 (6,6×) | 9 337 068 (7,7×) |
+| FillRectU linear | upstream | 1 514 659 (1,0×) | 1 499 869 (1,0×) | 2 496 061 (1,6×) | 3 734 595 (2,5×) | 5 659 442 (3,7×) |
+| FillRectU linear | B1 | 371 644 (1,0×) | 1 336 630 (3,6×) | 2 250 478 (6,1×) | 2 258 356 (6,1×) | 2 221 729 (6,0×) |
+| FillRectU linear | B2 | 371 644 (1,0×) | — | 1 847 746 (5,0×) | 2 511 301 (6,8×) | 3 241 491 (8,7×) |
+| FillRectU linear | B3 | 371 644 (1,0×) | 1 351 443 (3,6×) | 2 339 729 (6,3×) | 2 738 976 (7,4×) | 3 454 231 (9,3×) |
+| FillPolygon solid | upstream | 1 054 012 (1,0×) | 1 018 637 (1,0×) | 1 805 726 (1,7×) | 2 742 074 (2,6×) | 3 571 535 (3,4×) |
+| FillPolygon solid | B1 | 335 419 (1,0×) | 724 087 (2,2×) | 1 109 385 (3,3×) | 1 229 181 (3,7×) | 1 405 778 (4,2×) |
+| FillPolygon solid | B2 | 335 419 (1,0×) | — | 1 123 596 (3,3×) | 1 183 922 (3,5×) | 1 531 159 (4,6×) |
+| FillPolygon solid | B3 | 335 419 (1,0×) | 807 950 (2,4×) | 1 369 582 (4,1×) | 1 341 112 (4,0×) | 1 852 710 (5,5×) |
+| FillCircle pattern | upstream | 840 446 (1,0×) | 756 318 (0,9×) | 1 528 862 (1,8×) | 2 202 552 (2,6×) | 2 585 315 (3,1×) |
+| FillCircle pattern | B1 | 248 494 (1,0×) | 556 529 (2,2×) | 643 687 (2,6×) | 633 272 (2,5×) | 776 609 (3,1×) |
+| FillCircle pattern | B2 | 248 494 (1,0×) | — | 824 368 (3,3×) | 1 287 498 (5,2×) | 1 534 331 (6,2×) |
+| FillCircle pattern | B3 | 248 494 (1,0×) | 522 248 (2,1×) | 1 012 761 (4,1×) | 1 031 672 (4,2×) | 1 394 895 (5,6×) |
+| StrokeCircle solid | upstream | 372 803 (1,0×) | 302 624 (0,8×) | 619 291 (1,7×) | 1 063 316 (2,9×) | 1 130 851 (3,0×) |
+| StrokeCircle solid | A | 126 455 (1,0×) | — | 238 274 (1,9×) | 319 928 (2,5×) | 439 522 (3,5×) |
+| StrokeCircle solid | B1 | 126 455 (1,0×) | 189 566 (1,5×) | 220 770 (1,7×) | 215 908 (1,7×) | 232 945 (1,8×) |
+| StrokeCircle solid | B2 | 126 455 (1,0×) | — | 299 909 (2,4×) | 476 213 (3,8×) | 548 396 (4,3×) |
+| StrokeCircle solid | B3 | 126 455 (1,0×) | 184 831 (1,5×) | 314 401 (2,5×) | 400 064 (3,2×) | 539 898 (4,3×) |
+| FillText solid | upstream | 163 339 (1,0×) | 134 123 (0,8×) | 266 975 (1,6×) | 366 127 (2,2×) | 452 907 (2,8×) |
+| FillText solid | A | 48 064 (1,0×) | — | 74 121 (1,5×) | 107 204 (2,2×) | 141 423 (2,9×) |
+| FillText solid | B1 | 48 064 (1,0×) | 61 080 (1,3×) | 65 017 (1,4×) | 65 083 (1,4×) | 66 487 (1,4×) |
+| FillText solid | B2 | 48 064 (1,0×) | — | 103 279 (2,1×) | 116 232 (2,4×) | 135 080 (2,8×) |
+| FillText solid | B3 | 48 064 (1,0×) | 59 634 (1,2×) | 106 895 (2,2×) | 114 653 (2,4×) | 162 140 (3,4×) |
+| BlitScaled solid | upstream | 93 523 (1,0×) | 92 157 (1,0×) | 173 345 (1,9×) | 304 387 (3,3×) | 397 241 (4,2×) |
+| BlitScaled solid | B2 | 75 800 (1,0×) | — | 143 017 (1,9×) | 221 690 (2,9×) | 306 857 (4,0×) |
+
+B3 aqui = jobs da B2 + lotes em pipeline.
+
+**Formas de 128 px, `t = 8`** (as bandas pesam mais; ganho sobre o `t = 0` do mesmo lado):
+
+| carga | upstream | A | B1 | B2 | B3 |
+|---|---:|---:|---:|---:|---:|
+| FillRectA solid | 1 498 843 (2,9×) | 1 164 212 (3,0×) | 1 536 570 (3,9×) | 1 556 541 (4,0×) | 1 535 627 (3,9×) |
+| FillTriangle solid | 1 031 189 (3,0×) | 523 451 (3,5×) | 821 389 (5,5×) | 856 935 (5,8×) | 790 326 (5,3×) |
+| FillPolygon solid | 760 365 (3,1×) | 418 017 (3,4×) | 628 951 (5,1×) | 652 571 (5,3×) | 716 384 (5,9×) |
+| FillCircle pattern | 582 480 (3,1×) | 327 220 (3,7×) | 343 395 (3,9×) | 482 707 (5,5×) | 486 926 (5,6×) |
+| StrokeCircle solid | 487 721 (3,1×) | 223 244 (3,7×) | 154 991 (2,6×) | 352 193 (5,9×) | 344 400 (5,7×) |
+| FillText solid | 404 330 (2,7×) | 132 573 (2,9×) | 67 629 (1,5×) | 165 782 (3,6×) | 168 435 (3,7×) |
+| BlitScaled solid | 31 979 (4,4×) | 31 470 (4,4×) | 31 862 (4,4×) | 33 690 (4,7×) | 31 431 (4,4×) |
+
+Leitura:
+
+- **Texto agora escala.** Com 8 threads, B1 fica em 1,4–1,5× (o produtor faz o shaping), enquanto B2 chega a 2,8–3,6× e B3 a 3,4–3,7×, igual ou acima do upstream (2,7–2,8×). Em chamadas por segundo, o texto do port com 8 threads fica a 35–41% do upstream; antes ficava a 15%. O limite é o custo do shaping e das arestas em Dart (~25 µs por texto de 12 glifos).
+- **Strokes**: B2 tira o stroker do produtor (1,8× → 4,3× com 32 px; 2,6× → 5,9× com 128 px), a 50–72% do upstream.
+- **Formas pequenas sem jobs** (retângulos, triângulos): B2 = B1, e B3 dá mais 10–30% sobre B2 com 32 px, porque a gravação de N+1 se sobrepõe às bandas de N. Com 128 px as bandas dominam e B3 não muda nada.
+- Por isso `kAuto` escolhe B2 quando há isolates aquecidos. B3 fica opcional (`pipelinedBatches`): usa uma thread a mais (o produtor e `thread_count` threads nativas) e só compensa quando o produtor é o gargalo.
+- A diferença restante para o upstream com formas de 32 px está no produtor Dart: o contexto síncrono do port faz 16–30% das chamadas por segundo do upstream (`t = 0`). Reduzir o custo por chamada é trabalho de outra frente (despacho do `BLContext`).
+
+### 15.5 Pendências
+
+- Alocações por job no código compartilhado: o stroker, o shaping e o `StateAccessor.finalTransformFixed()`, que devolve uma `BLMatrix2D` nova.
+- Atribuição das coletas por isolate: os contadores do VM service e o `--verbose_gc` são do grupo.
+- Causa exata da não determinação do `mt_rnd3` A8 no JIT do upstream.
+- Jobs da B2 sobrepostos às bandas do lote anterior (B2 + B3 com fatias duplas para os isolates).
+- Matcher SIMD do `process_band`, bandas por FAA global e dados MT JIT de x86-64.
