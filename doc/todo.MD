@@ -1,3 +1,31 @@
+# TODO — semana de 2026-12-07
+
+Estado em 2026-12-06: asmjit com paridade com o upstream em x86/x64/A64; backends novos ARM32 (A32) e RISC-V 64 (RV64GC) com assembler, Builder, Compiler e RA, executando no CI (QEMU); Blend2D portado (núcleo, geometria, compressão, codecs, fontes, rasterizador, pipelines de referência e JIT, `BLContext` síncrono e multithread nos modos A/B com B2/B3). Detalhes em `doc/roteiro_novo.md`, `doc/roteiro_blend2d.md` e `doc/design_multithread.md`.
+
+## 1. Etapa 3 de ARM32 e RISC-V 64: UJIT
+- [ ] **RISC-V 64**: backend do `UniCompiler` — operações GP diretas; vetores com a extensão V (RVV 1.0, registradores vetoriais e `vtype`, a partir do riscv-opcodes) ou emulação escalar. Objetivo: rodar os pipelines JIT do Blend2D em riscv64 (hoje usa o pipeline de referência).
+- [ ] **ARM32**: backend do `UniCompiler` com NEON — registradores Q virtuais no RA (pares de D: d16–d31 para q8–q15, ou consecutivos; detecção de D32/NEON), restrições de pares (`ldrd`/`strd`/`ldrexd`, `vmov Sd, Sd2`), spills além de ±1020 bytes no `vldr`, alinhamento dinâmico de pilha. Objetivo: pipelines JIT do Blend2D em arm32.
+- [ ] Testes `ujit_*` e listagens/execução dos pipelines JIT nessas arquiteturas (executam só nos jobs QEMU do CI).
+
+## 2. Desempenho restante do Blend2D (saída bit a bit inalterada)
+Hoje, com JIT no `bl_bench`: 41% do upstream a 8x8, 48% a 32x32, 61% a 128x128; sem JIT ~34%.
+- [ ] Interpolação da LUT de gradiente (`interpolatePrgb32`, ~65% de um gradiente pequeno).
+- [ ] Edge builder: `EdgeSource` despachado virtualmente por vértice.
+- [ ] `AnalyticRasterizer.rasterize` / `fillAnalytic` (2,7–3× o upstream).
+- [ ] Stroker (~2,2× o C++; `StrokeCircle` ~30%).
+- [ ] Texto (shaping/arestas) e alocações nos jobs (stroker, shaping, `StateAccessor` devolvendo matrizes novas).
+- [ ] Gradientes radial/cônico (22–28%), deflate (encode 36–51%, decode 47–58%), codecs JPEG/PNG/QOI (40–64%).
+
+## 3. Extensões das arquiteturas novas
+- [ ] **ARM32**: Thumb (T32/T16, já no `isa_aarch32.json`), alinhamento nos loads NEON (`[r0:128]`), listas `^`, operandos APSR, ARMv7 sem NEON.
+- [ ] **RISC-V 64**: extensões Zba/Zbb (perfis RVA22/RVA23), detecção de CPU (hwprobe), relaxação de branches tipo B (±4 KiB), stack probing em frames grandes, conversão GP→FP de argumentos recebidos no `FuncArgsContext`.
+
+## Outras pendências registradas nos roteiros
+- [ ] asmjit: desempenho do RA (~4,5–10× o C++ em funções enormes); prólogo A64 com alinhamento dinâmico e registrador dos argumentos na pilha (lacuna do upstream).
+- [ ] Blend2D: `BLFile`/mmap; blend APNG "over" (TODO no upstream); backends MT do `bl_bench` com o contexto assíncrono; medir de novo os benchmarks com a máquina ociosa.
+
+---
+
 Vou analisar o estado atual do projeto — o debug_analysis.md, o repro de crash e a pasta de referências — para entender o que falta implementar e onde estão os segfaults.
 
 Read c:\MyDartProjects\asmjit\debug_analysis.md
