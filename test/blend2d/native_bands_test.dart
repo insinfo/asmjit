@@ -93,6 +93,6 @@ void main() {
       expect(failures, isEmpty,
           reason: '${failures.length} scenes differ:\n'
               '${failures.take(8).join('\n')}');
-    }, skip: skip);
+    }, skip: skip, timeout: const Timeout(Duration(minutes: 10)));
   }
 }

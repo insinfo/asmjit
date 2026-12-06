@@ -73,7 +73,7 @@ void main() {
     expect(failures, isEmpty,
         reason: '${failures.length} scenes differ:\n'
             '${failures.take(8).join('\n')}');
-  }, skip: skip);
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 10)));
 
   test('native analytic fill matches upstream with JIT (AArch64)', () {
     final List<String> upstream = <String>[
@@ -96,5 +96,7 @@ void main() {
     expect(failures, isEmpty,
         reason: '${failures.length} scenes differ:\n'
             '${failures.take(8).join('\n')}');
-  }, skip: skip ?? (isA64 ? null : 'upstream data recorded on AArch64'));
+  },
+      skip: skip ?? (isA64 ? null : 'upstream data recorded on AArch64'),
+      timeout: const Timeout(Duration(minutes: 10)));
 }

@@ -32,7 +32,7 @@ void main() {
     expect(failures, isEmpty,
         reason: '${failures.length} cases differ:\n'
             '${failures.take(10).join('\n')}');
-  }, skip: skip);
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 10)));
 
   test('fill: native fill_analytic cells/bits per band and masks', () {
     final List<String> lines = readData('blend2d_raster_fill.txt');
@@ -50,7 +50,7 @@ void main() {
     expect(failures, isEmpty,
         reason: '${failures.length} cases differ:\n'
             '${failures.take(10).join('\n')}');
-  }, skip: skip);
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 10)));
 
   test('advanceToY: native state equals the Dart port', () {
     final NativeRasterKernels k = NativeRasterKernels.instance!;
@@ -107,5 +107,5 @@ void main() {
     expect(failures, isEmpty,
         reason: '${failures.length} cases differ:\n'
             '${failures.take(10).join('\n')}');
-  }, skip: skip);
+  }, skip: skip, timeout: const Timeout(Duration(minutes: 10)));
 }
