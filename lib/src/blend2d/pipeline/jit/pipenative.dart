@@ -173,6 +173,12 @@ final class _JitFillFunc {
   final int fetchType;
   late final FillFunc fill = _fill;
 
+  /// [JitPipelineCall._block] (a field load instead of the lazy static).
+  final int block = JitPipelineCall._block;
+
+  /// Whether the pipeline reads MSB-first bit words ([JitPipelineCall._bitsMsb]).
+  final bool bitsMsb = JitPipelineCall._bitsMsb;
+
   _JitFillFunc(JitFunction func, int signature)
       : call = func.pointer
             .cast<NativeFunction<_NativeFillFunc>>()
@@ -386,7 +392,7 @@ abstract final class JitPipelineCall {
   static void _run(_JitFillFunc func, ContextData ctxData, FillData fillData,
       FetchData fetchData, int count) {
     final int fillType = func.fillType;
-    final int block = _block;
+    final int block = func.block;
     final int ctx = block + _L.blockCtx;
     final int fill = block + _L.blockFill;
     final int fetch = block + _L.blockFetch;
@@ -441,7 +447,7 @@ abstract final class JitPipelineCall {
     var bitWords = 0, cellCount = 0;
     var bitsInPlace = false, cellsInPlace = false;
     // Whether the bit words are reversed for the pipeline and back.
-    final bool reverseBits = _bitsMsb != fillData.bitsMsb;
+    final bool reverseBits = func.bitsMsb != fillData.bitsMsb;
     if (fillType == FillType.kAnalytic) {
       final rows = math.max(y1 - y0, 0);
       _u32(fill + _L.fillRuleMask, fillData.fillRuleMask);

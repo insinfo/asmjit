@@ -491,30 +491,35 @@ abstract final class Math {
   static final Int64List _f64Bits = Int64List.view(_f64.buffer);
 
   /// `float(x)` - rounds [x] to the nearest 32-bit float.
+  @pragma('vm:prefer-inline')
   static double f32(double x) {
     _f32[0] = x;
     return _f32[0];
   }
 
   /// `bl_bit_cast<uint32_t>(float(x))`.
+  @pragma('vm:prefer-inline')
   static int f32ToBits(double x) {
     _f32[0] = x;
     return _f32Bits[0];
   }
 
   /// `bl_bit_cast<float>(uint32_t(bits))`.
+  @pragma('vm:prefer-inline')
   static double f32FromBits(int bits) {
     _f32Bits[0] = bits;
     return _f32[0];
   }
 
   /// `bl_bit_cast<uint64_t>(x)`.
+  @pragma('vm:prefer-inline')
   static int f64ToBits(double x) {
     _f64[0] = x;
     return _f64Bits[0];
   }
 
   /// `bl_bit_cast<double>(uint64_t(bits))`.
+  @pragma('vm:prefer-inline')
   static double f64FromBits(int bits) {
     _f64Bits[0] = bits;
     return _f64[0];

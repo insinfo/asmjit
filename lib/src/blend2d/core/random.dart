@@ -31,6 +31,7 @@ abstract final class RandomInternal {
   }
 
   /// `next_uint64()`.
+  @pragma('vm:prefer-inline')
   static int nextUInt64(BLRandom self) {
     int x = self.data0;
     int y = self.data1;
@@ -46,9 +47,11 @@ abstract final class RandomInternal {
   }
 
   /// `next_uint32()`.
+  @pragma('vm:prefer-inline')
   static int nextUInt32(BLRandom self) => nextUInt64(self) >>> 32;
 
   /// `next_double()`.
+  @pragma('vm:prefer-inline')
   static double nextDouble(BLRandom self) {
     const int kExpMsk = 0x3FF0000000000000;
     final int u = (nextUInt64(self) >>> kMantissaShift) | kExpMsk;
@@ -78,8 +81,11 @@ final class BLRandom {
 
   bool equals(BLRandom other) => data0 == other.data0 && data1 == other.data1;
 
+  @pragma('vm:prefer-inline')
   int nextUInt64() => blRandomNextUInt64(this);
+  @pragma('vm:prefer-inline')
   int nextUInt32() => blRandomNextUInt32(this);
+  @pragma('vm:prefer-inline')
   double nextDouble() => blRandomNextDouble(this);
 
   @override
@@ -96,10 +102,13 @@ BLResult blRandomReset(BLRandom self, int seed) {
 }
 
 /// `bl_random_next_double()`.
+@pragma('vm:prefer-inline')
 double blRandomNextDouble(BLRandom self) => RandomInternal.nextDouble(self);
 
 /// `bl_random_next_uint32()`.
+@pragma('vm:prefer-inline')
 int blRandomNextUInt32(BLRandom self) => RandomInternal.nextUInt32(self);
 
 /// `bl_random_next_uint64()`.
+@pragma('vm:prefer-inline')
 int blRandomNextUInt64(BLRandom self) => RandomInternal.nextUInt64(self);
