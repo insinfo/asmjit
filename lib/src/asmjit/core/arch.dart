@@ -623,8 +623,10 @@ class ArchTraits {
   /// AArch32 (A32) traits. Upstream has no AArch32 backend (and no
   /// `a32_arch_traits`): the values follow the AAPCS (SP r13, FP r11, LR
   /// r14, PC r15, 8-byte stack alignment at public interfaces) and the
-  /// 12-bit offsets of LDR/STR. As upstream, [forArch] keeps returning
-  /// `no_arch_traits` for [Arch.arm]; the A32 backend uses these.
+  /// 12-bit offsets of LDR/STR. Deviation from upstream, whose
+  /// `ArchTraits::by_arch(Arch::kARM)` is `no_arch_traits`: [forArch]
+  /// returns these, as the port's A32 backend generates code (Compiler,
+  /// FuncFrame, register allocation) for [Arch.arm].
   static final arm = ArchTraits._(
     arch: Arch.arm,
     spRegId: 13,
@@ -680,6 +682,7 @@ class ArchTraits {
         Arch.x64 => x64,
         Arch.aarch64 => aarch64,
         Arch.riscv64 => riscv64,
+        Arch.arm => arm,
         _ => _none(arch),
       };
 

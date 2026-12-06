@@ -15,6 +15,7 @@ import 'reg_utils.dart'; // For RegMask etc
 import '../x86/x86_func.dart';
 import '../arm/a64_func.dart';
 import '../riscv/rv_func.dart';
+import '../arm32/a32_func.dart';
 
 /// Calling convention id.
 enum CallConvId {
@@ -1286,6 +1287,10 @@ AsmJitError _initCallConv(CallConv cc, CallConvId id, Environment env) {
   if (env.arch == Arch.riscv64) {
     return RVFuncInternal.initCallConv(cc, id, env);
   }
+  // AArch32 (no upstream counterpart, see arm32/a32_func.dart).
+  if (env.archFamily == ArchFamily.arm) {
+    return A32FuncInternal.initCallConv(cc, id, env);
+  }
   return AsmJitError.invalidArgument;
 }
 
@@ -1301,6 +1306,9 @@ AsmJitError _initFuncDetail(
   if (func.callConv.arch == Arch.riscv64) {
     return RVFuncInternal.initFuncDetail(func, signature, registerSize);
   }
+  if (family == ArchFamily.arm) {
+    return A32FuncInternal.initFuncDetail(func, signature, registerSize);
+  }
   return AsmJitError.invalidArgument;
 }
 
@@ -1314,6 +1322,9 @@ AsmJitError _updateFuncFrame(FuncArgsAssignment assignment, FuncFrame frame) {
   }
   if (frame.arch == Arch.riscv64) {
     return RVFuncInternal.updateFuncFrame(assignment, frame);
+  }
+  if (family == ArchFamily.arm) {
+    return A32FuncInternal.updateFuncFrame(assignment, frame);
   }
   return AsmJitError.invalidState;
 }

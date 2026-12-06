@@ -45,6 +45,17 @@ class RAConstraints {
         _availableRegs[RegGroup.x86Mm.index] = 0;
         return AsmJitError.ok;
 
+      case Arch.arm:
+        // AArch32 (no upstream counterpart): r0-r12 and LR (not SP and PC);
+        // the vector group are the D registers d0-d15 (s0-s31), see
+        // arm32/a32_func.dart.
+        _availableRegs[RegGroup.gp.index] =
+            0xFFFF & ~(bitMask(13) | bitMask(15));
+        _availableRegs[RegGroup.vec.index] = 0xFFFF;
+        _availableRegs[RegGroup.mask.index] = 0;
+        _availableRegs[RegGroup.x86Mm.index] = 0;
+        return AsmJitError.ok;
+
       default:
         return AsmJitError.invalidArch;
     }

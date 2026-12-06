@@ -635,6 +635,15 @@ void main() {
       'type_to_reg 6 6 6 6 6 6 6 6 6 6 10 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 '
           '0 0 0 0 0',
     ]);
+    // Upstream has no AArch32 backend (`no_arch_traits` for `Arch::kARM`);
+    // the port's are ArchTraits.arm (see `ArchTraits.forArch`).
+    final a = expected.indexWhere((l) => l.startsWith('traits 5 '));
+    expected.replaceRange(a, a + 2, [
+      'traits 5 sp=13 fp=11 lr=14 pc=15 hw=8 min=4095 max=4095 '
+          'types=00000E20 hints=2,2,0,0 link=1',
+      'type_to_reg 5 5 5 5 5 5 5 5 0 0 9 10 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 '
+          '0 0 0 0 0',
+    ]);
     expect(_environment(), expected);
   });
 
