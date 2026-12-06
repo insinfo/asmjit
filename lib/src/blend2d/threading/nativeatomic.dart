@@ -16,8 +16,19 @@
 //     use LSE (`ldaddal`, `ldclral`, `ldsetal`, `ldeoral`, `swpal`, `casal`)
 //     when `CpuInfo` reports FEAT_LSE, else `ldaxr`/`stlxr` loops; fences
 //     are `dmb ish`.
-//   - Other hosts (arm32, riscv64, ... until the port's asmjit targets
-//     them): every operation runs under one of 64 process-global
+//   - AArch32 (32-bit ARM Linux, ARMv7): `ldrex`/`strex` loops (`ldrexd`/
+//     `strexd` for 64-bit words) between `dmb ish` barriers (the C11 →
+//     ARMv7 mapping of sequentially consistent operations), `dmb ish`
+//     fences, `yield` and `isb sy`; generated with the port's A32
+//     assembler.
+//   - RISC-V 64 (RV64GC): AMOs with `.aqrl` (`amoadd`, `amoand`, `amoor`,
+//     `amoxor`, `amoswap`), `lr.aqrl`/`sc.rl` loops for compare-and-exchange
+//     (the psABI mapping of sequentially consistent operations), loads
+//     `fence rw,rw; l; fence r,rw`, stores `fence rw,w; s; fence rw,rw`,
+//     fences `fence rw,rw`, `pause` (Zihintpause, a `fence w,0` hint) and
+//     `fence.i`; generated with the port's RV64 assembler.
+//   - Other hosts (until the port's asmjit targets them): every operation
+//     runs under one of 64 process-global
 //     `pthread_mutex_t` locks selected by the address (`mutex` backend).
 //     Operations are atomic only with respect to other operations of this
 //     backend - native code that uses real atomic instructions on the same
@@ -38,7 +49,9 @@
 import 'dart:ffi';
 import 'dart:typed_data';
 
+import 'package:asmjit/a32.dart' as a32;
 import 'package:asmjit/asmjit.dart';
+import 'package:asmjit/riscv.dart' as rv;
 
 import 'osapi.dart';
 import 'processglobal.dart';
@@ -53,6 +66,12 @@ enum NativeAtomicBackend {
 
   /// AArch64 load-acquire exclusive / store-release exclusive loops.
   a64Llsc,
+
+  /// AArch32 `ldrex`/`strex` loops with `dmb ish` barriers.
+  arm32,
+
+  /// RISC-V 64 AMOs and `lr`/`sc` loops (the A extension).
+  riscv64,
 
   /// Process-global mutexes (hosts without a JIT backend).
   mutex,
@@ -103,6 +122,8 @@ final class NativeAtomicOps {
           ? NativeAtomicBackend.a64Lse
           : NativeAtomicBackend.a64Llsc;
     }
+    if (arch == Arch.arm) return NativeAtomicBackend.arm32;
+    if (arch == Arch.riscv64) return NativeAtomicBackend.riscv64;
     return NativeAtomicBackend.mutex;
   }
 
@@ -115,6 +136,8 @@ final class NativeAtomicOps {
       if (arch == Arch.aarch64 && CpuInfo.host().features.arm.hasLse)
         NativeAtomicBackend.a64Lse,
       if (arch == Arch.aarch64) NativeAtomicBackend.a64Llsc,
+      if (arch == Arch.arm) NativeAtomicBackend.arm32,
+      if (arch == Arch.riscv64) NativeAtomicBackend.riscv64,
       if (!hostIsWindows) NativeAtomicBackend.mutex,
     ];
   }
@@ -127,6 +150,8 @@ final class NativeAtomicOps {
       case NativeAtomicBackend.x86:
       case NativeAtomicBackend.a64Lse:
       case NativeAtomicBackend.a64Llsc:
+      case NativeAtomicBackend.arm32:
+      case NativeAtomicBackend.riscv64:
         ops._initJit();
       case NativeAtomicBackend.mutex:
         ops._initMutex();
@@ -256,6 +281,8 @@ final class NativeAtomicOps {
       NativeAtomicBackend.x86 => _X86Gen(env),
       NativeAtomicBackend.a64Lse => _A64Gen(lse: true),
       NativeAtomicBackend.a64Llsc => _A64Gen(lse: false),
+      NativeAtomicBackend.arm32 => _A32Gen(),
+      NativeAtomicBackend.riscv64 => _RV64Gen(),
       NativeAtomicBackend.mutex =>
         throw ArgumentError.value(backend, 'backend', 'not a JIT backend'),
     };
@@ -263,7 +290,12 @@ final class NativeAtomicOps {
     final Map<String, CodeHolder> out = <String, CodeHolder>{};
     void add(String name, void Function(BaseAssembler a) body) {
       final CodeHolder code = CodeHolder(env: env);
-      body(env.arch.isX86Family ? X86Assembler(code) : A64Assembler(code));
+      body(switch (env.arch) {
+        Arch.x86 || Arch.x64 => X86Assembler(code),
+        Arch.arm => a32.A32Assembler(code),
+        Arch.riscv64 => rv.RV64Assembler(code),
+        _ => A64Assembler(code),
+      });
       out[name] = code;
     }
 
@@ -738,5 +770,309 @@ final class _A64Gen implements _JitGen {
     final A64Assembler a = asm as A64Assembler;
     a.isb(_kSy);
     a.ret(x30);
+  }
+}
+
+/// AArch32 code (AAPCS: arguments in r0..r3, 64-bit values in even/odd
+/// register pairs - `r2:r3` for the second argument of 64-bit functions,
+/// the third one on the stack - and results in r0 or r0:r1).
+///
+/// Sequentially consistent operations follow the C11 → ARMv7 mapping:
+/// `dmb ish` before and after every read-modify-write, loads are followed
+/// by `dmb ish` and stores surrounded by it.
+final class _A32Gen implements _JitGen {
+  /// `dmb ish` / `isb sy` options.
+  static const int _kIsh = 0xB;
+  static const int _kSy = 0xF;
+
+  static const a32.A32Gp r0 = a32.r0, r1 = a32.r1, r2 = a32.r2, r3 = a32.r3;
+  static const a32.A32Gp r4 = a32.r4, r5 = a32.r5, r6 = a32.r6, r7 = a32.r7;
+  static const a32.A32Gp r12 = a32.r12;
+
+  void _ret(a32.A32Assembler a) => a.bx(a32.lr);
+
+  @override
+  void load(BaseAssembler asm, int bits) {
+    final a32.A32Assembler a = asm as a32.A32Assembler;
+    if (bits == 32) {
+      a.ldr(r0, a32.ptr(r0));
+    } else {
+      // `ldrexd` is single-copy atomic for 64 bits (`ldrd` isn't without
+      // LPAE); the exclusive monitor is released by `clrex`.
+      a.ldrexd(r2, r3, a32.ptr(r0));
+      a.clrex();
+      a.mov(r0, r2);
+      a.mov(r1, r3);
+    }
+    a.dmb(_kIsh);
+    _ret(a);
+  }
+
+  @override
+  void store(BaseAssembler asm, int bits) {
+    final a32.A32Assembler a = asm as a32.A32Assembler;
+    if (bits == 32) {
+      a.dmb(_kIsh);
+      a.str(r1, a32.ptr(r0));
+      a.dmb(_kIsh);
+      _ret(a);
+      return;
+    }
+    rmw(asm, bits, _Op.xchg);
+  }
+
+  @override
+  void rmw(BaseAssembler asm, int bits, _Op op) {
+    final a32.A32Assembler a = asm as a32.A32Assembler;
+    final Label loop = a.newLabel();
+    if (bits == 32) {
+      // r1 = value, r2 = old, r3 = new, r12 = status.
+      a.dmb(_kIsh);
+      a.bind(loop);
+      a.ldrex(r2, a32.ptr(r0));
+      switch (op) {
+        case _Op.add:
+          a.add(r3, r2, r1);
+        case _Op.and:
+          a.and_(r3, r2, r1);
+        case _Op.or:
+          a.orr(r3, r2, r1);
+        case _Op.xor:
+          a.eor(r3, r2, r1);
+        case _Op.xchg:
+          break;
+      }
+      a.strex(r12, op == _Op.xchg ? r1 : r3, a32.ptr(r0));
+      a.cmp(r12, 0);
+      a.b(A32Cond.ne, loop);
+      a.dmb(_kIsh);
+      a.mov(r0, r2);
+      _ret(a);
+      return;
+    }
+
+    // 64 bits: value in r2:r3, old in r4:r5, new in r6:r7.
+    a.push(a32.regList(<a32.A32Gp>[r4, r5, r6, r7]));
+    a.dmb(_kIsh);
+    a.bind(loop);
+    a.ldrexd(r4, r5, a32.ptr(r0));
+    switch (op) {
+      case _Op.add:
+        a.adds(r6, r4, r2);
+        a.adc(r7, r5, r3);
+      case _Op.and:
+        a.and_(r6, r4, r2);
+        a.and_(r7, r5, r3);
+      case _Op.or:
+        a.orr(r6, r4, r2);
+        a.orr(r7, r5, r3);
+      case _Op.xor:
+        a.eor(r6, r4, r2);
+        a.eor(r7, r5, r3);
+      case _Op.xchg:
+        a.mov(r6, r2);
+        a.mov(r7, r3);
+    }
+    a.strexd(r12, r6, r7, a32.ptr(r0));
+    a.cmp(r12, 0);
+    a.b(A32Cond.ne, loop);
+    a.dmb(_kIsh);
+    a.mov(r0, r4);
+    a.mov(r1, r5);
+    a.pop(a32.regList(<a32.A32Gp>[r4, r5, r6, r7]));
+    _ret(a);
+  }
+
+  @override
+  void cas(BaseAssembler asm, int bits) {
+    final a32.A32Assembler a = asm as a32.A32Assembler;
+    final Label loop = a.newLabel();
+    final Label fail = a.newLabel();
+    final Label done = a.newLabel();
+    if (bits == 32) {
+      // r1 = expected, r2 = desired, r3 = old, r12 = status.
+      a.dmb(_kIsh);
+      a.bind(loop);
+      a.ldrex(r3, a32.ptr(r0));
+      a.cmp(r3, r1);
+      a.b(A32Cond.ne, fail);
+      a.strex(r12, r2, a32.ptr(r0));
+      a.cmp(r12, 0);
+      a.b(A32Cond.ne, loop);
+      a.b(done);
+      a.bind(fail);
+      a.clrex();
+      a.bind(done);
+      a.dmb(_kIsh);
+      a.mov(r0, r3);
+      _ret(a);
+      return;
+    }
+
+    // 64 bits: expected in r2:r3, desired at [sp] (r6:r7 after the push),
+    // old in r4:r5.
+    a.push(a32.regList(<a32.A32Gp>[r4, r5, r6, r7]));
+    a.ldr(r6, a32.ptr(a32.sp, 16));
+    a.ldr(r7, a32.ptr(a32.sp, 20));
+    a.dmb(_kIsh);
+    a.bind(loop);
+    a.ldrexd(r4, r5, a32.ptr(r0));
+    a.cmp(r4, r2);
+    a.cmp(A32Cond.eq, r5, r3);
+    a.b(A32Cond.ne, fail);
+    a.strexd(r12, r6, r7, a32.ptr(r0));
+    a.cmp(r12, 0);
+    a.b(A32Cond.ne, loop);
+    a.b(done);
+    a.bind(fail);
+    a.clrex();
+    a.bind(done);
+    a.dmb(_kIsh);
+    a.mov(r0, r4);
+    a.mov(r1, r5);
+    a.pop(a32.regList(<a32.A32Gp>[r4, r5, r6, r7]));
+    _ret(a);
+  }
+
+  @override
+  void fence(BaseAssembler asm) {
+    final a32.A32Assembler a = asm as a32.A32Assembler;
+    a.dmb(_kIsh);
+    _ret(a);
+  }
+
+  @override
+  void pause(BaseAssembler asm) {
+    final a32.A32Assembler a = asm as a32.A32Assembler;
+    a.yield_();
+    _ret(a);
+  }
+
+  @override
+  void isb(BaseAssembler asm) {
+    final a32.A32Assembler a = asm as a32.A32Assembler;
+    a.isb(_kSy);
+    _ret(a);
+  }
+}
+
+/// RISC-V 64 code (arguments in a0..a2, result in a0; 32-bit values are
+/// sign-extended in registers, as the psABI requires).
+///
+/// Sequentially consistent operations follow the psABI mapping (RISC-V
+/// ISA manual, "Code Porting and Mapping Guidelines"): AMOs `.aqrl`,
+/// `lr.aqrl`/`sc.rl` loops, loads `fence rw,rw; l; fence r,rw` and stores
+/// `fence rw,w; s` (plus a trailing `fence rw,rw`, stronger than needed).
+final class _RV64Gen implements _JitGen {
+  static const int _kRW = rv.RVFence.kRW;
+  static const int _kR = rv.RVFence.kR;
+  static const int _kW = rv.RVFence.kW;
+
+  @override
+  void load(BaseAssembler asm, int bits) {
+    final rv.RV64Assembler a = asm as rv.RV64Assembler;
+    a.fence(_kRW, _kRW);
+    if (bits == 32) {
+      a.lw(rv.a0, rv.ptr(rv.a0));
+    } else {
+      a.ld(rv.a0, rv.ptr(rv.a0));
+    }
+    a.fence(_kR, _kRW);
+    a.ret();
+  }
+
+  @override
+  void store(BaseAssembler asm, int bits) {
+    final rv.RV64Assembler a = asm as rv.RV64Assembler;
+    a.fence(_kRW, _kW);
+    if (bits == 32) {
+      a.sw(rv.a1, rv.ptr(rv.a0));
+    } else {
+      a.sd(rv.a1, rv.ptr(rv.a0));
+    }
+    a.fence(_kRW, _kRW);
+    a.ret();
+  }
+
+  @override
+  void rmw(BaseAssembler asm, int bits, _Op op) {
+    final rv.RV64Assembler a = asm as rv.RV64Assembler;
+    final rv.RVMem m = rv.ptr(rv.a0);
+    if (bits == 32) {
+      switch (op) {
+        case _Op.add:
+          a.amoadd_w_aqrl(rv.a0, rv.a1, m);
+        case _Op.and:
+          a.amoand_w_aqrl(rv.a0, rv.a1, m);
+        case _Op.or:
+          a.amoor_w_aqrl(rv.a0, rv.a1, m);
+        case _Op.xor:
+          a.amoxor_w_aqrl(rv.a0, rv.a1, m);
+        case _Op.xchg:
+          a.amoswap_w_aqrl(rv.a0, rv.a1, m);
+      }
+    } else {
+      switch (op) {
+        case _Op.add:
+          a.amoadd_d_aqrl(rv.a0, rv.a1, m);
+        case _Op.and:
+          a.amoand_d_aqrl(rv.a0, rv.a1, m);
+        case _Op.or:
+          a.amoor_d_aqrl(rv.a0, rv.a1, m);
+        case _Op.xor:
+          a.amoxor_d_aqrl(rv.a0, rv.a1, m);
+        case _Op.xchg:
+          a.amoswap_d_aqrl(rv.a0, rv.a1, m);
+      }
+    }
+    a.ret();
+  }
+
+  @override
+  void cas(BaseAssembler asm, int bits) {
+    final rv.RV64Assembler a = asm as rv.RV64Assembler;
+    final rv.RVMem m = rv.ptr(rv.a0);
+    final Label loop = a.newLabel();
+    final Label done = a.newLabel();
+    // t0 = old, t1 = status.
+    if (bits == 32) {
+      // `lr.w` sign-extends: compare with the sign-extended expected value.
+      a.sext_w(rv.a1, rv.a1);
+      a.bind(loop);
+      a.lr_w_aqrl(rv.t0, m);
+      a.bne(rv.t0, rv.a1, done);
+      a.sc_w_rl(rv.t1, rv.a2, m);
+      a.bnez(rv.t1, loop);
+    } else {
+      a.bind(loop);
+      a.lr_d_aqrl(rv.t0, m);
+      a.bne(rv.t0, rv.a1, done);
+      a.sc_d_rl(rv.t1, rv.a2, m);
+      a.bnez(rv.t1, loop);
+    }
+    a.bind(done);
+    a.mv(rv.a0, rv.t0);
+    a.ret();
+  }
+
+  @override
+  void fence(BaseAssembler asm) {
+    final rv.RV64Assembler a = asm as rv.RV64Assembler;
+    a.fence(_kRW, _kRW);
+    a.ret();
+  }
+
+  @override
+  void pause(BaseAssembler asm) {
+    final rv.RV64Assembler a = asm as rv.RV64Assembler;
+    a.pause();
+    a.ret();
+  }
+
+  @override
+  void isb(BaseAssembler asm) {
+    final rv.RV64Assembler a = asm as rv.RV64Assembler;
+    a.fence_i();
+    a.ret();
   }
 }
