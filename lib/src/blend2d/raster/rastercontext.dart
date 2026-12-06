@@ -2406,8 +2406,13 @@ BLResult _fillClippedBoxF(BLRasterContextImpl ctxImpl, int signature, int alpha,
     return _fillClippedBoxFAsync(ctxImpl, signature, alpha, fetchData, boxU);
   }
   if (isBoxAligned24x8(boxU)) {
-    return _fillClippedBoxA(ctxImpl, signature, alpha, fetchData,
-        BLBoxI(boxU.x0 >> 8, boxU.y0 >> 8, boxU.x1 >> 8, boxU.y1 >> 8));
+    return _fillClippedBoxA(
+        ctxImpl,
+        signature,
+        alpha,
+        fetchData,
+        _tmpBoxA
+          ..reset(boxU.x0 >> 8, boxU.y0 >> 8, boxU.x1 >> 8, boxU.y1 >> 8));
   } else {
     return _fillClippedBoxU(ctxImpl, signature, alpha, fetchData, boxU);
   }
@@ -2572,6 +2577,18 @@ BLResult _fillUnclippedPolygonI(
 
 final Float64List _boxPoly = Float64List(8);
 
+// The port's scratch objects of the render calls (upstream keeps these
+// boxes on the stack): render calls don't nest and the asynchronous path
+// copies the values into its commands, so one instance of each is enough.
+final BLBox _tmpBoxD = BLBox();
+final BLBox _tmpMappedBoxD = BLBox();
+final BLBox _tmpFinalBoxD = BLBox();
+final BLBoxI _tmpBoxU = BLBoxI();
+final BLBoxI _tmpBoxA = BLBoxI();
+final BLBoxI _tmpDstBoxI = BLBoxI();
+Float64List _tmpPolyD = Float64List(64);
+Int32List _tmpPolyI = Int32List(64);
+
 BLResult _fillUnclippedBoxDT(
     BLRasterContextImpl ctxImpl,
     int signature,
@@ -2581,17 +2598,17 @@ BLResult _fillUnclippedBoxDT(
     BLMatrix2D transform,
     int transformType) {
   if (transformType <= BLTransformType.kSwap) {
-    final BLBox finalBoxD = BLBox();
-    if (!intersectBox(finalBoxD, mapBoxScaledSwapped(transform, boxD),
+    final BLBox finalBoxD = _tmpFinalBoxD;
+    if (!intersectBox(
+        finalBoxD,
+        mapBoxScaledSwappedTo(_tmpMappedBoxD, transform, boxD),
         ctxImpl.finalClipBoxFixedD)) {
       return BLResultCode.kSuccess;
     }
 
-    final BLBoxI boxU = BLBoxI(
-        Math.truncToInt(finalBoxD.x0),
-        Math.truncToInt(finalBoxD.y0),
-        Math.truncToInt(finalBoxD.x1),
-        Math.truncToInt(finalBoxD.y1));
+    final BLBoxI boxU = _tmpBoxU
+      ..reset(Math.truncToInt(finalBoxD.x0), Math.truncToInt(finalBoxD.y0),
+          Math.truncToInt(finalBoxD.x1), Math.truncToInt(finalBoxD.y1));
     if (boxU.x0 >= boxU.x1 || boxU.y0 >= boxU.y1) return BLResultCode.kSuccess;
 
     return _fillClippedBoxF(ctxImpl, signature, alpha, fetchData, boxU);
@@ -2625,15 +2642,16 @@ BLResult _fillUnclippedRectI(BLRasterContextImpl ctxImpl, int signature,
     // Clipped out.
     if ((rw <= 0) | (rh <= 0)) return BLResultCode.kSuccess;
 
-    final BLBox boxD = BLBox(
-        rectI.x.toDouble(),
-        rectI.y.toDouble(),
-        rectI.x.toDouble() + rectI.w.toDouble(),
-        rectI.y.toDouble() + rectI.h.toDouble());
+    final BLBox boxD = _tmpBoxD
+      ..reset(
+          rectI.x.toDouble(),
+          rectI.y.toDouble(),
+          rectI.x.toDouble() + rectI.w.toDouble(),
+          rectI.y.toDouble() + rectI.h.toDouble());
     return _fillUnclippedBoxD(ctxImpl, signature, alpha, fetchData, boxD);
   }
 
-  final BLBoxI dstBoxI = BLBoxI();
+  final BLBoxI dstBoxI = _tmpDstBoxI;
   if (!_translateAndClipRectToFillI(ctxImpl, rectI, dstBoxI)) {
     return BLResultCode.kSuccess;
   }
@@ -2662,6 +2680,32 @@ Int32List _pointsToInt32List(List<BLPointI> pts) {
   return out;
 }
 
+/// [_pointsToFloat64List] into a scratch list (synchronous render calls).
+Float64List _pointsToTmpFloat64List(List<BLPoint> pts) {
+  final int n = pts.length * 2;
+  if (_tmpPolyD.length < n) _tmpPolyD = Float64List(n);
+  final Float64List out = _tmpPolyD;
+  for (int i = 0; i < pts.length; i++) {
+    final BLPoint p = pts[i];
+    out[i * 2] = p.x;
+    out[i * 2 + 1] = p.y;
+  }
+  return out;
+}
+
+/// [_pointsToInt32List] into a scratch list (synchronous render calls).
+Int32List _pointsToTmpInt32List(List<BLPointI> pts) {
+  final int n = pts.length * 2;
+  if (_tmpPolyI.length < n) _tmpPolyI = Int32List(n);
+  final Int32List out = _tmpPolyI;
+  for (int i = 0; i < pts.length; i++) {
+    final BLPointI p = pts[i];
+    out[i * 2] = p.x;
+    out[i * 2 + 1] = p.y;
+  }
+  return out;
+}
+
 BLResult _fillUnclippedGeometry(BLRasterContextImpl ctxImpl, int signature,
     int alpha, RenderFetchDataHeader fetchData, int type, Object? data) {
   // The most common primary geometry operation would be rendering rectangles
@@ -2676,11 +2720,12 @@ BLResult _fillUnclippedGeometry(BLRasterContextImpl ctxImpl, int signature,
 
     if (type == BLGeometryType.kRectD) {
       final BLRect r = data as BLRect;
-      temporaryBox = BLBox(r.x, r.y, r.x + r.w, r.y + r.h);
+      temporaryBox = _tmpBoxD..reset(r.x, r.y, r.x + r.w, r.y + r.h);
     } else if (type == BLGeometryType.kBoxI) {
       final BLBoxI boxI = data as BLBoxI;
-      temporaryBox = BLBox(boxI.x0.toDouble(), boxI.y0.toDouble(),
-          boxI.x1.toDouble(), boxI.y1.toDouble());
+      temporaryBox = _tmpBoxD
+        ..reset(boxI.x0.toDouble(), boxI.y0.toDouble(), boxI.x1.toDouble(),
+            boxI.y1.toDouble());
     } else if (type == BLGeometryType.kNone) {
       return BLResultCode.kSuccess;
     } else {
@@ -2707,7 +2752,7 @@ BLResult _fillUnclippedGeometry(BLRasterContextImpl ctxImpl, int signature,
           signature,
           alpha,
           fetchData,
-          _pointsToInt32List(array),
+          _pointsToTmpInt32List(array),
           array.length,
           ctxImpl.fillRule,
           ctxImpl.finalTransformFixed,
@@ -2723,7 +2768,7 @@ BLResult _fillUnclippedGeometry(BLRasterContextImpl ctxImpl, int signature,
           signature,
           alpha,
           fetchData,
-          _pointsToFloat64List(array),
+          _pointsToTmpFloat64List(array),
           array.length,
           ctxImpl.fillRule,
           ctxImpl.finalTransformFixed,
@@ -2948,7 +2993,8 @@ BLResult _clearRectDImpl(BLRasterContextImpl ctxImpl, BLRect rect) {
   if (!_resolveClearOp(ctxImpl, ContextFlags.kNoClearOp)) {
     return BLResultCode.kSuccess;
   }
-  final BLBox boxD = BLBox(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+  final BLBox boxD = _tmpBoxD
+    ..reset(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
   return _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
       ctxImpl._dsFetchData!, boxD);
 }
@@ -3049,7 +3095,8 @@ BLResult _fillRectDImpl(
       BLResultCode.kSuccess)) {
     return ctxImpl._bailOut;
   }
-  final BLBox boxD = BLBox(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+  final BLBox boxD = _tmpBoxD
+    ..reset(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
   return _finalizeExplicitOp(
       ctxImpl,
       _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,

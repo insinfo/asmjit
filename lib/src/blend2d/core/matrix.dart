@@ -944,6 +944,18 @@ BLBox mapBoxScaledSwapped(BLMatrix2D transform, BLBox src) {
   return BLBox(blMin(x0, x1), blMin(y0, y1), blMax(x0, x1), blMax(y0, y1));
 }
 
+/// [mapBoxScaledSwapped] into [dst] (the port's addition: no allocation);
+/// returns [dst].
+BLBox mapBoxScaledSwappedTo(BLBox dst, BLMatrix2D transform, BLBox src) {
+  final x0 = src.x0 * transform.m00 + src.y0 * transform.m10 + transform.m20;
+  final y0 = src.x0 * transform.m01 + src.y0 * transform.m11 + transform.m21;
+  final x1 = src.x1 * transform.m00 + src.y1 * transform.m10 + transform.m20;
+  final y1 = src.x1 * transform.m01 + src.y1 * transform.m11 + transform.m21;
+
+  dst.reset(blMin(x0, x1), blMin(y0, y1), blMax(x0, x1), blMax(y0, y1));
+  return dst;
+}
+
 /// `TransformInternal::multiply(dst, a, b)`: `dst = a * b` ([dst] may be
 /// [a] or [b]).
 void multiply(BLMatrix2D dst, BLMatrix2D a, BLMatrix2D b) {
