@@ -19,9 +19,10 @@
 //     `acquire_threads()` (e.g. from `BLContext.begin()`) gets running
 //     workers.
 //   - The global pool (`bl_thread_pool_global()`) is created on first use
-//     with the isolate backend (and no Dart work functions: it serves
-//     native work and functions registered when it is created with
-//     [blThreadPoolSetGlobalFunctions]).
+//     with the isolate backend; its isolates run the worker entry of the
+//     asynchronous rendering context (raster/workerproc.dart), native work
+//     and the functions registered with [blThreadPoolSetGlobalFunctions]
+//     before the pool is created.
 
 import 'dart:async';
 import 'dart:isolate';
@@ -29,6 +30,7 @@ import 'dart:isolate';
 import '../core/api.dart' show blMakeError;
 import '../core/result.dart';
 import '../core/runtime.dart';
+import '../raster/workerproc.dart' show rasterWorkerThreadEntry;
 import 'thread.dart';
 
 /// `BLThreadPoolAcquireFlags`.
@@ -417,9 +419,15 @@ void blThreadPoolSetGlobalFunctions(List<BLThreadFunc> functions) {
 BLInternalThreadPool blThreadPoolGlobal() =>
     _globalThreadPool ??= _createGlobal();
 
+/// Work functions every isolate of the global pool can run (the port's
+/// addition): the worker entry of the asynchronous rendering context.
+const List<BLThreadFunc> _builtinGlobalFunctions = <BLThreadFunc>[
+  rasterWorkerThreadEntry,
+];
+
 BLInternalThreadPool _createGlobal() {
-  final BLInternalThreadPool pool =
-      BLInternalThreadPool(BLIsolateThreadBackend(_globalFunctions));
+  final BLInternalThreadPool pool = BLInternalThreadPool(BLIsolateThreadBackend(
+      <BLThreadFunc>[..._builtinGlobalFunctions, ..._globalFunctions]));
   // ThreadPool built-in global instance.
   pool.setThreadAttributes(
       BLThreadAttributes(blRuntimeContext.systemInfo.threadStackSize));

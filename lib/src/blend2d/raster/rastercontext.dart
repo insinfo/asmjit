@@ -2,12 +2,12 @@
 // raster rendering context (`BLRasterContextImpl`), synchronous rendering
 // mode.
 //
-// The asynchronous rendering mode (worker threads, render command queues,
-// render jobs and batches) is not ported yet: `BLContextCreateInfo` with a
-// non-zero `thread_count` still renders synchronously. The JIT pipeline is
-// not ported yet either - the context always uses the static (reference)
-// pipeline runtime, which upstream uses with
-// `BL_CONTEXT_CREATE_FLAG_DISABLE_JIT` (or in a `BL_BUILD_NO_JIT` build).
+// The asynchronous rendering mode (`BLContextCreateInfo.threadCount` > 0:
+// render command queues, jobs, batches and worker isolates) is in
+// rastercontext_async.dart and the files it refers to (see
+// doc/design_multithread.md). The context uses the JIT pipelines when the
+// host supports them and `BL_CONTEXT_CREATE_FLAG_DISABLE_JIT` is not set,
+// otherwise the static (reference) pipeline runtime.
 //
 // Upstream passes `DispatchInfo` (signature + alpha) and `DispatchStyle`
 // (fetch data) by value down the render call; the port passes them as
@@ -44,6 +44,11 @@ import '../pipeline/piperuntime.dart';
 import '../pipeline/reference/fixedpiperuntime.dart';
 import '../pixelops/scalar.dart';
 import '../support/math.dart';
+import '../support/nativememory.dart';
+import '../threading/atomic.dart';
+import 'edgestorage.dart';
+import 'mtfetchdata.dart';
+import 'mtlayout.dart';
 import 'rasterdefs.dart';
 import 'rastercontextops.dart';
 import 'rendercommand.dart';
@@ -52,8 +57,14 @@ import 'renderfetchdata.dart';
 import 'rendertargetinfo.dart';
 import 'statedata.dart';
 import 'styledata.dart';
+import 'renderjob.dart';
 import 'workdata.dart';
+import 'workermanager.dart';
+import 'workerproc.dart';
+import 'workersynchronization.dart';
 import '../threading/uniqueidgenerator.dart';
+
+part 'rastercontext_async.dart';
 
 // bl::RasterEngine - ContextImpl - Tables
 // =======================================
@@ -116,6 +127,28 @@ final class BLRasterContextImpl extends BLContextImpl {
 
   /// Whether worker_mgr has been initialized.
   bool workerMgrInitialized = false;
+
+  /// Worker manager (asynchronous rendering).
+  WorkerManager? workerMgr;
+
+  /// The Dart state of the user thread as worker 0 (asynchronous rendering).
+  WorkerContext? _worker0;
+
+  /// Shared fill state (asynchronous rendering, the address in the batch
+  /// arena).
+  int sharedFillState = 0;
+
+  /// Shared stroke state (asynchronous rendering).
+  int sharedStrokeState = 0;
+
+  /// The explicit fetch data of the current render call to finalize
+  /// (`finalize_explicit_op<kAsync>()`).
+  RenderFetchData? _explicitFetchData;
+
+  /// The last pipeline signature resolved to a JIT function address (and
+  /// the address).
+  int _lastJitSignature = -1;
+  int _lastJitAddress = 0;
 
   /// Precision information.
   RenderTargetInfo renderTargetInfo = RenderTargetInfo.empty;
@@ -1254,9 +1287,10 @@ bool _resolveClearOp(BLRasterContextImpl ctxImpl, int nopFlags) {
   final int solidId = simplifyInfo.solidId;
 
   final int combinedFlags = ctxImpl.contextFlags | solidId;
-  final int resolvedFlags = combinedFlags & nopFlags;
+  final int resolvedFlags = _resolveGenericFlags(
+      ctxImpl, combinedFlags & (nopFlags | ContextFlags.kMTFullOrExhausted));
 
-  // SYNC MODE: Just bail if the resolved operation is NOP.
+  // Bail if the resolved operation is NOP.
   if (resolvedFlags >= ContextFlags.kNoOperation) return false;
 
   ctxImpl._diSignature = simplifyInfo.signatureBits;
@@ -1276,8 +1310,10 @@ bool _resolveImplicitStyleOp(
   final int solidId = simplifyInfo.solidId;
 
   final int bailFlag = (bail ? 1 : 0) << _kNoOperationShift;
-  final int resolvedFlags =
-      (ctxImpl.contextFlags | solidId | bailFlag) & nopFlags;
+  final int resolvedFlags = _resolveGenericFlags(
+      ctxImpl,
+      (ctxImpl.contextFlags | solidId | bailFlag) &
+          (nopFlags | ContextFlags.kMTFullOrExhausted));
 
   if (resolvedFlags >= ContextFlags.kNoOperation) return false;
 
@@ -1305,14 +1341,15 @@ bool _resolveExplicitSolidOp(BLRasterContextImpl ctxImpl, int nopFlags,
   final int solidId = simplifyInfo.solidId;
 
   final int bailFlag = (bail ? 1 : 0) << _kNoOperationShift;
-  final int resolvedFlags =
-      (ctxImpl.contextFlags | solidId | bailFlag) & nopFlags;
+  final int resolvedFlagsIn = (ctxImpl.contextFlags | solidId | bailFlag) &
+      (nopFlags | ContextFlags.kMTFullOrExhausted);
 
   solid.signature.reset();
   solid.pipelineData.solid.prgb32 =
       PixelOpsScalar.cvtPrgb32_8888FromArgb32_8888(rgba32);
   solid.pipelineData.solid.reserved32 = 0;
 
+  final int resolvedFlags = _resolveGenericFlags(ctxImpl, resolvedFlagsIn);
   if (resolvedFlags >= ContextFlags.kNoOperation) return false;
 
   ctxImpl._diSignature = simplifyInfo.signatureBits;
@@ -1330,7 +1367,16 @@ const int _kProceed = -1;
 /// render call should proceed, otherwise the result to return.
 int _resolveExplicitStyleOp(BLRasterContextImpl ctxImpl, int nopFlags, int slot,
     BLObjectCore style, bool bail, BLResult bailResult) {
-  final RenderFetchData fetchData = ctxImpl._syncFetchData;
+  final RenderFetchData fetchData;
+  if (ctxImpl.isSync) {
+    fetchData = ctxImpl._syncFetchData;
+  } else {
+    if ((ctxImpl.contextFlags & ContextFlags.kMTFullOrExhausted) != 0) {
+      _handleQueuesFullOrPoolsExhaustedOrThrow(ctxImpl);
+    }
+    // `RenderFetchDataStorage<kAsync>`.
+    fetchData = ctxImpl.workerMgr!.fetchDataPoolCurrent;
+  }
 
   int format = FormatExt.kNone;
   final int styleType = style.d.type;
@@ -1395,6 +1441,7 @@ int _resolveExplicitStyleOp(BLRasterContextImpl ctxImpl, int nopFlags, int slot,
   ctxImpl._diSignature = signature | ds.signature.value;
   ctxImpl._diAlpha = ctxImpl.internalState.styleAlphaI[slot];
   ctxImpl._dsFetchData = ds;
+  if (!ctxImpl.isSync) ctxImpl._explicitFetchData = fetchData;
   return _kProceed;
 }
 
@@ -1407,8 +1454,10 @@ bool _resolveBlitOp(
   final int solidId = simplifyInfo.solidId;
 
   final int bailFlag = (bail ? 1 : 0) << _kNoOperationShift;
-  final int resolvedFlags =
-      (ctxImpl.contextFlags | solidId | bailFlag) & nopFlags;
+  final int resolvedFlags = _resolveGenericFlags(
+      ctxImpl,
+      (ctxImpl.contextFlags | solidId | bailFlag) &
+          (nopFlags | ContextFlags.kMTFullOrExhausted));
 
   if (resolvedFlags >= ContextFlags.kNoOperation) return false;
 
@@ -1439,6 +1488,11 @@ BLResult _flushImpl(BLRasterContextImpl ctxImpl, int flags) {
   // Nothing to flush if the rendering context is synchronous.
   if (ctxImpl.isSync) return BLResultCode.kSuccess;
 
+  if ((flags & BLContextFlushFlags.kSync) != 0) {
+    final BLResult r = _flushRenderBatch(ctxImpl);
+    if (r != BLResultCode.kSuccess) return r;
+  }
+
   return BLResultCode.kSuccess;
 }
 
@@ -1450,9 +1504,8 @@ BLResult _getPropertyImpl(
   final BLRasterContextImpl ctxImpl = impl as BLRasterContextImpl;
 
   if (name == 'thread_count') {
-    // NOTE: The asynchronous rendering is not ported, the context is always
-    // synchronous (0 threads).
-    return blVarAssignUInt64(valueOut, 0);
+    final int value = ctxImpl.isSync ? 0 : ctxImpl.workerMgr!.threadCount + 1;
+    return blVarAssignUInt64(valueOut, value);
   }
 
   if (name == 'accumulated_error_flags') {
@@ -2316,6 +2369,9 @@ BLResult _checkImageArea(BLRectI out, BLImagePrivateImpl image, BLRectI? area) {
 
 BLResult _fillClippedBoxA(BLRasterContextImpl ctxImpl, int signature, int alpha,
     RenderFetchDataHeader fetchData, BLBoxI boxA) {
+  if (!ctxImpl.isSync) {
+    return _fillClippedBoxAAsync(ctxImpl, signature, alpha, fetchData, boxA);
+  }
   final DispatchData dispatchData = ctxImpl._dispatchData;
   signature |= FillType.kBoxA << Signature.kShiftFillType;
   final BLResult r =
@@ -2328,6 +2384,9 @@ BLResult _fillClippedBoxA(BLRasterContextImpl ctxImpl, int signature, int alpha,
 
 BLResult _fillClippedBoxU(BLRasterContextImpl ctxImpl, int signature, int alpha,
     RenderFetchDataHeader fetchData, BLBoxI boxU) {
+  if (!ctxImpl.isSync) {
+    return _fillClippedBoxUAsync(ctxImpl, signature, alpha, fetchData, boxU);
+  }
   final DispatchData dispatchData = ctxImpl._dispatchData;
   signature |= FillType.kMask << Signature.kShiftFillType;
   final BLResult r =
@@ -2340,6 +2399,9 @@ BLResult _fillClippedBoxU(BLRasterContextImpl ctxImpl, int signature, int alpha,
 
 BLResult _fillClippedBoxF(BLRasterContextImpl ctxImpl, int signature, int alpha,
     RenderFetchDataHeader fetchData, BLBoxI boxU) {
+  if (!ctxImpl.isSync) {
+    return _fillClippedBoxFAsync(ctxImpl, signature, alpha, fetchData, boxU);
+  }
   if (isBoxAligned24x8(boxU)) {
     return _fillClippedBoxA(ctxImpl, signature, alpha, fetchData,
         BLBoxI(boxU.x0 >> 8, boxU.y0 >> 8, boxU.x1 >> 8, boxU.y1 >> 8));
@@ -2365,6 +2427,10 @@ BLResult _fillAll(BLRasterContextImpl ctxImpl, int signature, int alpha,
 
 BLResult _fillClippedEdges(BLRasterContextImpl ctxImpl, int signature,
     int alpha, RenderFetchDataHeader fetchData, int fillRule) {
+  if (!ctxImpl.isSync) {
+    return _fillClippedEdgesAsync(
+        ctxImpl, signature, alpha, fetchData, fillRule);
+  }
   final WorkData workData = ctxImpl.syncWorkData;
   final edgeStorage = workData.edgeStorage;
 
@@ -2402,8 +2468,15 @@ BLResult _fillUnclippedPathT(
     int fillRule,
     BLMatrix2D transform,
     int transformType) {
-  final BLResult r = addFilledPathEdges(
-      ctxImpl.syncWorkData, path.view, transform, transformType);
+  if (!ctxImpl.isSync) ctxImpl.syncWorkData.saveState();
+
+  final BLResult r;
+  try {
+    r = addFilledPathEdges(
+        ctxImpl.syncWorkData, path.view, transform, transformType);
+  } on EdgeArenaExhausted {
+    return _edgeSliceExhausted(ctxImpl);
+  }
   if (r != BLResultCode.kSuccess) return r;
   return _fillClippedEdges(ctxImpl, signature, alpha, fetchData, fillRule);
 }
@@ -2422,6 +2495,11 @@ BLResult _fillUnclippedPathWithOrigin(
     BLPoint originFixed,
     BLPath path,
     int fillRule) {
+  if (!ctxImpl.isSync) {
+    return _fillUnclippedPathWithOriginAsync(
+        ctxImpl, signature, alpha, fetchData, originFixed, path, fillRule);
+  }
+
   final BLMatrix2D ft = ctxImpl.finalTransformFixed;
   final BLMatrix2D transform =
       BLMatrix2D(ft.m00, ft.m01, ft.m10, ft.m11, originFixed.x, originFixed.y);
@@ -2445,8 +2523,15 @@ BLResult _fillUnclippedPolygonD(
     int fillRule,
     BLMatrix2D transform,
     int transformType) {
-  final BLResult r = addFilledPolygonEdges(
-      ctxImpl.syncWorkData, pts, 0, size, transform, transformType);
+  if (!ctxImpl.isSync) ctxImpl.syncWorkData.saveState();
+
+  final BLResult r;
+  try {
+    r = addFilledPolygonEdges(
+        ctxImpl.syncWorkData, pts, 0, size, transform, transformType);
+  } on EdgeArenaExhausted {
+    return _edgeSliceExhausted(ctxImpl);
+  }
   if (r != BLResultCode.kSuccess) return r;
   return _fillClippedEdges(ctxImpl, signature, alpha, fetchData, fillRule);
 }
@@ -2461,8 +2546,15 @@ BLResult _fillUnclippedPolygonI(
     int fillRule,
     BLMatrix2D transform,
     int transformType) {
-  final BLResult r = addFilledPolygonEdgesI(
-      ctxImpl.syncWorkData, pts, 0, size, transform, transformType);
+  if (!ctxImpl.isSync) ctxImpl.syncWorkData.saveState();
+
+  final BLResult r;
+  try {
+    r = addFilledPolygonEdgesI(
+        ctxImpl.syncWorkData, pts, 0, size, transform, transformType);
+  } on EdgeArenaExhausted {
+    return _edgeSliceExhausted(ctxImpl);
+  }
   if (r != BLResultCode.kSuccess) return r;
   return _fillClippedEdges(ctxImpl, signature, alpha, fetchData, fillRule);
 }
@@ -2591,6 +2683,11 @@ BLResult _fillUnclippedGeometry(BLRasterContextImpl ctxImpl, int signature,
         ctxImpl, signature, alpha, fetchData, temporaryBox);
   }
 
+  if (!ctxImpl.isSync) {
+    return _fillUnclippedGeometryAsync(
+        ctxImpl, signature, alpha, fetchData, type, data);
+  }
+
   // The most common second geometry operation would be rendering paths.
   if (type != BLGeometryType.kPath) {
     if (type == BLGeometryType.kPolygonI || type == BLGeometryType.kPolylineI) {
@@ -2679,6 +2776,11 @@ BLResult _fillUnclippedText(
     BLFont font,
     int opType,
     Object data) {
+  if (!ctxImpl.isSync) {
+    return _unclippedTextAsync(ctxImpl, signature, alpha, fetchData, origin,
+        font, opType, data, false);
+  }
+
   final BLGlyphRun? glyphRun = _glyphRunFromTextOp(ctxImpl, font, opType, data);
   if (glyphRun == null) return _textResult;
 
@@ -2706,6 +2808,11 @@ BLResult _fillClippedBoxMaskedA(
     BLBoxI boxA,
     BLImage mask,
     BLPointI maskOffsetI) {
+  if (!ctxImpl.isSync) {
+    return _fillClippedBoxMaskedAAsync(
+        ctxImpl, signature, alpha, fetchData, boxA, mask, maskOffsetI);
+  }
+
   final DispatchData dispatchData = ctxImpl._dispatchData;
 
   signature |= FillType.kMask << Signature.kShiftFillType;
@@ -2731,6 +2838,11 @@ BLResult _strokeUnclippedPath(
     RenderFetchDataHeader fetchData,
     BLPoint originFixed,
     BLPath path) {
+  if (!ctxImpl.isSync) {
+    return _strokeUnclippedPathAsync(
+        ctxImpl, signature, alpha, fetchData, originFixed, path);
+  }
+
   final WorkData workData = ctxImpl.syncWorkData;
   final BLResult r = addStrokedPathEdges(
       workData, DirectStateAccessor(ctxImpl), originFixed, path);
@@ -2745,6 +2857,11 @@ BLResult _strokeUnclippedPath(
 
 BLResult _strokeUnclippedGeometry(BLRasterContextImpl ctxImpl, int signature,
     int alpha, RenderFetchDataHeader fetchData, int type, Object? data) {
+  if (!ctxImpl.isSync) {
+    return _strokeUnclippedGeometryAsync(
+        ctxImpl, signature, alpha, fetchData, type, data);
+  }
+
   final WorkData workData = ctxImpl.syncWorkData;
   BLPath path;
 
@@ -2779,6 +2896,11 @@ BLResult _strokeUnclippedText(
     BLFont font,
     int opType,
     Object data) {
+  if (!ctxImpl.isSync) {
+    return _unclippedTextAsync(
+        ctxImpl, signature, alpha, fetchData, origin, font, opType, data, true);
+  }
+
   final BLGlyphRun? glyphRun = _glyphRunFromTextOp(ctxImpl, font, opType, data);
   if (glyphRun == null) return _textResult;
 
@@ -2842,6 +2964,7 @@ bool _resolveOp(
     Object? style,
     bool bail,
     BLResult bailResult) {
+  ctxImpl._explicitFetchData = null;
   if (style == null) {
     if (_resolveImplicitStyleOp(ctxImpl, implicitNopFlags, slot, bail)) {
       return true;
@@ -2879,8 +3002,10 @@ BLResult _fillAllImpl(BLRasterContextImpl ctxImpl, Object? style) {
       BLResultCode.kSuccess)) {
     return ctxImpl._bailOut;
   }
-  return _fillAll(
-      ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha, ctxImpl._dsFetchData!);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillAll(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Rect
@@ -2898,8 +3023,10 @@ BLResult _fillRectIImpl(
       BLResultCode.kSuccess)) {
     return ctxImpl._bailOut;
   }
-  return _fillUnclippedRectI(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, rect);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedRectI(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, rect));
 }
 
 BLResult _fillRectDImpl(
@@ -2915,8 +3042,10 @@ BLResult _fillRectDImpl(
     return ctxImpl._bailOut;
   }
   final BLBox boxD = BLBox(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
-  return _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, boxD);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, boxD));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Path
@@ -2937,14 +3066,16 @@ BLResult _fillPathDImpl(
   }
   final BLPoint originFixed =
       ctxImpl.finalTransformFixed.mapPoint(origin.x, origin.y);
-  return _fillUnclippedPathWithOrigin(
+  return _finalizeExplicitOp(
       ctxImpl,
-      ctxImpl._diSignature,
-      ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!,
-      originFixed,
-      path,
-      ctxImpl.fillRule);
+      _fillUnclippedPathWithOrigin(
+          ctxImpl,
+          ctxImpl._diSignature,
+          ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!,
+          originFixed,
+          path,
+          ctxImpl.fillRule));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Geometry
@@ -2962,8 +3093,10 @@ BLResult _fillGeometryImpl(
       BLResultCode.kSuccess)) {
     return ctxImpl._bailOut;
   }
-  return _fillUnclippedGeometry(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, type, data);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedGeometry(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, type, data));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Text
@@ -2986,8 +3119,10 @@ BLResult _fillTextOpDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
       bailResult)) {
     return ctxImpl._bailOut;
   }
-  return _fillUnclippedText(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, origin, font, opType, opData);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedText(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, origin, font, opType, opData));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Fill Mask
@@ -3081,8 +3216,10 @@ BLResult _fillMaskDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
       bailResult)) {
     return ctxImpl._bailOut;
   }
-  return _fillUnclippedMaskD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, origin, mask, maskRect);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedMaskD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, origin, mask, maskRect));
 }
 
 BLResult _fillMaskIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
@@ -3113,8 +3250,10 @@ BLResult _fillMaskIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
       bailResult)) {
     return ctxImpl._bailOut;
   }
-  return _fillClippedBoxMaskedA(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, dstBox, mask, srcOffset);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillClippedBoxMaskedA(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, dstBox, mask, srcOffset));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Stroke Geometry
@@ -3132,8 +3271,10 @@ BLResult _strokeGeometryImpl(
       BLResultCode.kSuccess)) {
     return ctxImpl._bailOut;
   }
-  return _strokeUnclippedGeometry(ctxImpl, ctxImpl._diSignature,
-      ctxImpl._diAlpha, ctxImpl._dsFetchData!, type, data);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _strokeUnclippedGeometry(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, type, data));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Stroke Path
@@ -3154,8 +3295,10 @@ BLResult _strokePathDImpl(
   }
   final BLPoint originFixed =
       ctxImpl.finalTransformFixed.mapPoint(origin.x, origin.y);
-  return _strokeUnclippedPath(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, originFixed, path);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _strokeUnclippedPath(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, originFixed, path));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Stroke Text
@@ -3178,8 +3321,10 @@ BLResult _strokeTextOpDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
       bailResult)) {
     return ctxImpl._bailOut;
   }
-  return _strokeUnclippedText(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, origin, font, opType, opData);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _strokeUnclippedText(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, origin, font, opType, opData));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Blit Image
@@ -3201,11 +3346,15 @@ BLResult _blitImageDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
     return bailResult;
   }
 
-  final RenderFetchData fetchData = ctxImpl._syncFetchData;
+  final RenderFetchData fetchData = _blitFetchData(ctxImpl);
   BLBox finalBox;
 
   if (ctxImpl._resolvedFlags == ContextFlags.kNoFlagsSet) {
     final int imgBytesPerPixel = imageImpl.depth ~/ 8;
+
+    if (!ctxImpl.isSync) {
+      fetchData.initStyleObjectAndDestroyFunc(img, _destroyFetchDataImage);
+    }
 
     if (ctxImpl.finalTransformType <= BLTransformType.kTranslate) {
       final double startX = dst.x * ctxImpl.finalTransformFixed.m00 +
@@ -3266,8 +3415,10 @@ BLResult _blitImageDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
       }
 
       _prepareNonSolidFetch(ctxImpl, fetchData);
-      return _fillClippedBoxF(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-          ctxImpl._dsFetchData!, BLBoxI(ix0, iy0, ix1, iy1));
+      return _finalizeExplicitOp(
+          ctxImpl,
+          _fillClippedBoxF(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+              ctxImpl._dsFetchData!, BLBoxI(ix0, iy0, ix1, iy1)));
     }
 
     final BLMatrix2D ft = ctxImpl.finalTransform.copy();
@@ -3288,8 +3439,10 @@ BLResult _blitImageDImpl(BLRasterContextImpl ctxImpl, BLPoint origin,
         dst.y + srcRect.h.toDouble());
   }
 
-  return _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, finalBox);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, finalBox));
 }
 
 BLResult _blitImageIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
@@ -3315,9 +3468,12 @@ BLResult _blitImageIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
     return bailResult;
   }
 
-  final RenderFetchData fetchData = ctxImpl._syncFetchData;
+  final RenderFetchData fetchData = _blitFetchData(ctxImpl);
 
   if (ctxImpl._resolvedFlags == ContextFlags.kNoFlagsSet) {
+    if (!ctxImpl.isSync) {
+      fetchData.initStyleObjectAndDestroyFunc(img, _destroyFetchDataImage);
+    }
     fetchData.initImageSource(
         imageImpl,
         BLRectI(srcOffset.x, srcOffset.y, dstBox.x1 - dstBox.x0,
@@ -3329,8 +3485,10 @@ BLResult _blitImageIImpl(BLRasterContextImpl ctxImpl, BLPointI origin,
     _prepareOverriddenFetch(ctxImpl, ctxImpl._resolvedFlags);
   }
 
-  return _fillClippedBoxA(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, dstBox);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillClippedBoxA(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, dstBox));
 }
 
 // bl::RasterEngine - ContextImpl - Frontend - Blit Scaled Image
@@ -3357,11 +3515,14 @@ BLResult _blitScaledImageDImpl(
     return BLResultCode.kSuccess;
   }
 
-  final RenderFetchData fetchData = ctxImpl._syncFetchData;
+  final RenderFetchData fetchData = _blitFetchData(ctxImpl);
 
   final BLBox finalBox =
       BLBox(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
   if (ctxImpl._resolvedFlags == ContextFlags.kNoFlagsSet) {
+    if (!ctxImpl.isSync) {
+      fetchData.initStyleObjectAndDestroyFunc(img, _destroyFetchDataImage);
+    }
     final BLMatrix2D ft = BLMatrix2D(rect.w / srcRect.w.toDouble(), 0.0, 0.0,
         rect.h / srcRect.h.toDouble(), rect.x, rect.y);
     multiply(ft, ft, ctxImpl.finalTransform);
@@ -3379,8 +3540,10 @@ BLResult _blitScaledImageDImpl(
     _prepareOverriddenFetch(ctxImpl, ctxImpl._resolvedFlags);
   }
 
-  return _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, finalBox);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, finalBox));
 }
 
 BLResult _blitScaledImageIImpl(
@@ -3404,7 +3567,7 @@ BLResult _blitScaledImageIImpl(
     return BLResultCode.kSuccess;
   }
 
-  final RenderFetchData fetchData = ctxImpl._syncFetchData;
+  final RenderFetchData fetchData = _blitFetchData(ctxImpl);
 
   final BLBox finalBox = BLBox(
       rect.x.toDouble(),
@@ -3412,6 +3575,9 @@ BLResult _blitScaledImageIImpl(
       rect.x.toDouble() + rect.w.toDouble(),
       rect.y.toDouble() + rect.h.toDouble());
   if (ctxImpl._resolvedFlags == ContextFlags.kNoFlagsSet) {
+    if (!ctxImpl.isSync) {
+      fetchData.initStyleObjectAndDestroyFunc(img, _destroyFetchDataImage);
+    }
     final BLMatrix2D transform = BLMatrix2D(
         rect.w.toDouble() / srcRect.w.toDouble(),
         0.0,
@@ -3433,8 +3599,10 @@ BLResult _blitScaledImageIImpl(
     _prepareOverriddenFetch(ctxImpl, ctxImpl._resolvedFlags);
   }
 
-  return _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
-      ctxImpl._dsFetchData!, finalBox);
+  return _finalizeExplicitOp(
+      ctxImpl,
+      _fillUnclippedBoxD(ctxImpl, ctxImpl._diSignature, ctxImpl._diAlpha,
+          ctxImpl._dsFetchData!, finalBox));
 }
 
 // bl::RasterEngine - ContextImpl - Attach & Detach
@@ -3512,6 +3680,7 @@ BLResult _attach(
   // Initialization.
   BLResult result = BLResultCode.kSuccess;
   PipeRuntime? pipeRuntime;
+  ctxImpl.renderingMode = RenderingMode.kSync;
 
   // Not a real loop, just a scope we can escape early via 'break'.
   do {
@@ -3523,7 +3692,9 @@ BLResult _attach(
     // Step 2: Initialize the thread manager if multi-threaded rendering is
     // enabled.
     //
-    // NOTE: Not ported yet - the context always renders synchronously.
+    // NOTE: Done after step 5 in the port: workers need the pixels of the
+    // mutable destination in native memory (a destination created from
+    // external Dart data renders synchronously).
 
     // Step 3: Initialize pipeline runtime (JIT or fixed).
     //
@@ -3563,6 +3734,25 @@ BLResult _attach(
     // Step 5: Make the destination image mutable.
     result = image.makeMutable(ctxImpl.dstData);
     if (result != BLResultCode.kSuccess) break;
+
+    // Step 2 (see above).
+    final Uint8List? pixels = ctxImpl.dstData.pixelData;
+    if (options.threadCount != 0 &&
+        pixels != null &&
+        NativeMemory.isNative(pixels)) {
+      final WorkerManager mgr = ctxImpl.workerMgr ??= WorkerManager();
+      ctxImpl.workerMgrInitialized = true;
+      result = mgr.init(
+          options,
+          bandHeight,
+          bandCount,
+          commandQuantizationShift,
+          pipeRuntime is PipeDynamicRuntime,
+          ctxImpl.syncWorkData.accumulateError);
+      if (result != BLResultCode.kSuccess) break;
+
+      if (mgr.isActive) ctxImpl.renderingMode = RenderingMode.kAsync;
+    }
   } while (false);
 
   // Handle a possible initialization failure.
@@ -3591,8 +3781,23 @@ BLResult _attach(
   ctxImpl.syncWorkData.initContextData(ctxImpl.dstData, options.pixelOrigin);
 
   // Step 4 (moved after the context data, the zero buffer size depends on
-  // the destination width): allocate zeroed memory for the user thread.
+  // the destination width): allocate zeroed memory for the user thread
+  // (worker threads allocate their own).
   ctxImpl.syncWorkData.ensureZeroBuffer();
+
+  ctxImpl._lastJitSignature = -1;
+  ctxImpl.sharedFillState = 0;
+  ctxImpl.sharedStrokeState = 0;
+  ctxImpl._explicitFetchData = null;
+
+  if (!ctxImpl.isSync) {
+    // The user thread is worker 0, its edges are in slice 0 of the region.
+    final WorkerManager mgr = ctxImpl.workerMgr!;
+    ctxImpl.syncWorkData.synchronization = mgr.synchronization;
+    ctxImpl.syncWorkData.workZone
+        .useRegion(mgr.regionView!, 0, mgr.sliceWords, mgr.region);
+    ctxImpl._worker0 = WorkerContext(ctxImpl.syncWorkData);
+  }
 
   // Initialize destination image information available in a public
   // rendering context state.
@@ -3696,6 +3901,14 @@ BLResult _detach(BLRasterContextImpl ctxImpl) {
   final BLImagePrivateImpl imageImpl = ImageInternal.getImpl(ctxImpl.dstImage);
 
   _flushImpl(ctxImpl, BLContextFlushFlags.kSync);
+
+  // Release Threads/WorkerContexts used by asynchronous rendering.
+  if (ctxImpl.workerMgrInitialized) ctxImpl.workerMgr!.reset();
+  ctxImpl._worker0?.dispose();
+  ctxImpl._worker0 = null;
+  ctxImpl.syncWorkData.synchronization = null;
+  ctxImpl.syncWorkData.workZone.useList();
+  ctxImpl.renderingMode = RenderingMode.kSync;
 
   // Release PipeRuntime.
   if ((ctxImpl.pipeProvider.runtime!.runtimeFlags &

@@ -9,6 +9,7 @@
 // last row they process (upstream's bits are followed by the cells and the
 // cells by 16 words).
 
+import 'dart:ffi';
 import 'dart:typed_data';
 
 import '../core/context.dart' show BLClipMode, BLContextErrorFlags;
@@ -19,9 +20,12 @@ import '../core/path.dart';
 import '../core/result.dart';
 import '../pipeline/pipedefs.dart' show ContextData, kBLPipePixelsPerOneBit;
 import '../support/nativememory.dart';
+import '../threading/atomic.dart';
 import 'analyticrasterizer.dart' show AnalyticActiveEdge;
 import 'edgebuilder.dart';
 import 'edgestorage.dart';
+import 'mtlayout.dart';
+import 'workersynchronization.dart';
 
 /// `sizeof(AnalyticActiveEdge<int>)` of a 64-bit build.
 const int kAnalyticActiveEdgeSize = 112;
@@ -41,6 +45,20 @@ final class WorkData {
 
   /// Rendering context impl (`BLRasterContextImpl*`).
   Object? ctxImpl;
+
+  /// Worker synchronization (asynchronous rendering).
+  WorkerSynchronization? synchronization;
+
+  /// Batch data to process in case this data is used in a worker thread
+  /// (`_batch`, the address of a `RenderBatch`).
+  ///
+  /// The `WorkData` of a worker isolate keeps it in its native worker slot
+  /// ([slot]), which the user thread writes.
+  int _batch = 0;
+
+  /// The native worker slot of a worker isolate ([WorkerSlotLayout]), 0 for
+  /// the user thread.
+  int slot = 0;
 
   /// Context data used by pipelines (either the destination data or layer).
   final ContextData ctxData = ContextData();
@@ -77,6 +95,10 @@ final class WorkData {
   /// The last state of the zone to be reverted to in case of failure.
   int workState = 0;
 
+  /// The end of the current arena block when the state was saved (the
+  /// port's addition, see [revertEdgeBuilder]).
+  int workEnd = 0;
+
   /// Zero memory filled by rasterizers and zeroed back by pipelines: the
   /// bit-buffer and the cell buffer.
   Uint64List zeroBits = Uint64List(0);
@@ -104,6 +126,28 @@ final class WorkData {
       int workZoneBlockSize = 65536])
       : _workerId = workerId,
         workZone = EdgeArena(workZoneBlockSize, 8);
+
+  /// `init_batch(batch)`.
+  void initBatch(int batch) {
+    if (slot != 0) {
+      blAtomicStoreStrong64(
+          Pointer<Uint64>.fromAddress(slot + WorkerSlotLayout.kBatch), batch);
+    } else {
+      _batch = batch;
+    }
+  }
+
+  /// `reset_batch()`.
+  void resetBatch() => initBatch(0);
+
+  /// `acquire_batch()`.
+  int acquireBatch() => slot != 0
+      ? blAtomicFetchStrong64(
+          Pointer<Uint64>.fromAddress(slot + WorkerSlotLayout.kBatch))
+      : _batch;
+
+  /// `avoid_cache_line_sharing()`.
+  void avoidCacheLineSharing() => workZone.align(64);
 
   /// `init_context_data(dst_data, pixel_origin)`.
   void initContextData(BLImageData dstData, BLPointI pixelOrigin) {
@@ -175,12 +219,15 @@ final class WorkData {
   void startOver() {
     workZone.clear();
     workState = 0;
+    workEnd = 0;
     edgeStorage.clear();
   }
 
-  /// `save_state()`.
+  /// `save_state()` (also saves the end of the current block, see
+  /// [revertEdgeBuilder]).
   void saveState() {
     workState = workZone.saveState();
+    workEnd = workZone.end;
   }
 
   /// `restore_state()`.
@@ -189,10 +236,27 @@ final class WorkData {
   }
 
   /// `revert_edge_builder()`.
+  ///
+  /// NOTE: Upstream restores only the pointer of the arena (`save_state()`
+  /// is `_ptr`) and `restore_state()` resets the end of the block, but the
+  /// edge builder allocates ascending edge vectors from the end of the block
+  /// downwards. The synchronous context clears the arena after every fill,
+  /// so it doesn't matter there; the asynchronous one keeps the edges of all
+  /// commands of a batch, and after a revert (a render call or a job that
+  /// fails) the next ascending vectors overwrite ascending vectors of
+  /// commands recorded earlier - upstream then reads garbage edges and
+  /// crashes (proven with tool/upstream_blend2d/context_dump.cpp
+  /// `CONTEXT_DUMP_SET=mt CONTEXT_DUMP_THREADS=1`, scene `mt_state_2`; patch:
+  /// tool/upstream_blend2d/patches/workdata_revert_edge_builder.diff). The
+  /// port restores the end saved by [saveState] as well.
   void revertEdgeBuilder() {
     edgeBuilder.mergeBoundingBox();
     edgeStorage.clear();
     workZone.restoreState(workState);
+    final int end = workEnd;
+    if (end != 0 && workZone.ptr <= end && end <= workZone.end) {
+      workZone.setEnd(end);
+    }
   }
 
   /// `accumulate_error(error)` - accumulates the error result into error

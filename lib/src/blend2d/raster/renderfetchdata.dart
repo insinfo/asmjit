@@ -42,6 +42,11 @@ class RenderFetchDataHeader {
   /// The pipeline data that follows the header (`get_pipeline_data()`).
   final FetchData pipelineData = FetchData();
 
+  /// The address of the native copy of this fetch data written to the arena
+  /// of the batch [batchId] (asynchronous rendering, the port's addition,
+  /// see mtfetchdata.dart).
+  int nativeAddress = 0;
+
   /// `init_header(rc, format)` - initializes the fetch data header by
   /// resetting all header members and initializing the reference count to
   /// [rc].
