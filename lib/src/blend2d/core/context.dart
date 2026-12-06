@@ -196,7 +196,9 @@ abstract final class BLRenderingQuality {
 /// [BLContextCreateInfo.threadingBackend]).
 abstract final class BLContextThreadingBackend {
   /// Native threads when the context uses JIT pipelines and the host has the
-  /// native band phase and native threads, otherwise isolates.
+  /// native band phase and native threads ([kHybrid] when the global thread
+  /// pool has worker isolates warmed up by [BLContext.warmUpThreads],
+  /// otherwise [kNativeThreads]), otherwise isolates.
   static const int kAuto = 0;
 
   /// Mode A: isolates of the global thread pool run the job phase and the
