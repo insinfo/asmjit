@@ -659,8 +659,39 @@ final class FillData {
   /// Cell stride (in bytes).
   int cellStride = 0;
 
+  /// The port's addition: whether the words of [bits] are MSB-first (the
+  /// rasterizer wrote them in the order of the JIT pipelines of non-x86
+  /// hosts, see `AnalyticRasterizer.bitsMsb`); LSB-first otherwise.
+  bool bitsMsb = false;
+
   static final Uint64List _emptyBits = Uint64List(0);
   static final Uint32List _emptyCells = Uint32List(0);
+
+  Uint64List? _bitsAddressList;
+  int _bitsAddress = 0;
+  Uint32List? _cellsAddressList;
+  int _cellsAddress = 0;
+
+  /// `NativeMemory.addressOf(bits)`, cached for the buffer (the port's
+  /// addition, see `ContextData.dstDataAddress`).
+  int get bitsAddress {
+    final Uint64List list = bits;
+    if (!identical(list, _bitsAddressList)) {
+      _bitsAddressList = list;
+      _bitsAddress = NativeMemory.addressOf(list);
+    }
+    return _bitsAddress;
+  }
+
+  /// `NativeMemory.addressOf(cells)`, cached for the buffer.
+  int get cellsAddress {
+    final Uint32List list = cells;
+    if (!identical(list, _cellsAddressList)) {
+      _cellsAddressList = list;
+      _cellsAddress = NativeMemory.addressOf(list);
+    }
+    return _cellsAddress;
+  }
 
   /// `reset()` - zeroes all members.
   void reset() {
@@ -679,6 +710,7 @@ final class FillData {
     cells = _emptyCells;
     cellTopPtr = 0;
     cellStride = 0;
+    bitsMsb = false;
   }
 
   // Init
@@ -925,6 +957,7 @@ final class FillData {
     this.cells = cells;
     this.cellTopPtr = cellTopPtr;
     this.cellStride = cellStride;
+    bitsMsb = false;
 
     return true;
   }

@@ -219,6 +219,17 @@ final class AnalyticRasterizer extends AnalyticState {
   /// Recorded maximum X, only updated when `kOptionRecordMinXMaxX` is set.
   int cellMaxX = 0;
 
+  /// The port's addition: `0` when bit words are written LSB-first (the
+  /// port's `PrivateBitWordOps`, read by the reference pipelines), `63` when
+  /// they are written MSB-first - upstream's `BitOrder::kPrivate` of
+  /// non-x86 targets, which JIT pipelines read there (see [bitsMsb]).
+  int _bitFlip = 0;
+
+  /// Whether bit words are written MSB-first (for a JIT pipeline on a
+  /// non-x86 host, which then reads them in place without reversing them).
+  bool get bitsMsb => _bitFlip != 0;
+  set bitsMsb(bool msb) => _bitFlip = msb ? 63 : 0;
+
   // Initialization
   // --------------
 
@@ -542,6 +553,7 @@ final class AnalyticRasterizer extends AnalyticState {
     final banding = (options & kOptionBandingMode) != 0;
     final cells = _cells;
     final bits = _bits;
+    final flip = _bitFlip;
     final bitStride = _bitStrideOf(options);
     final cellStride = _cellStrideW;
     final sm = signMask;
@@ -580,7 +592,7 @@ final class AnalyticRasterizer extends AnalyticState {
       _updateMaxX(options, ex0);
 
       final bitIndex = ex0 >>> 2; // / BL_PIPE_PIXELS_PER_ONE_BIT
-      final bitMask = _indexAsMask(bitIndex & 63);
+      final bitMask = _indexAsMask((bitIndex & 63) ^ flip);
 
       bitPtr += bitIndex >>> 6;
       cellPtr += ex0;
@@ -677,8 +689,8 @@ final class AnalyticRasterizer extends AnalyticState {
               // goto VertRightToLeftSingleFirstOrLast;
             } else {
               single = false;
-              _bitSet(options, bits, bitPtr, (ex0 + 0) >>> 2);
-              _bitSet(options, bits, bitPtr, (ex0 + 1) >>> 2);
+              _bitSet(options, bits, bitPtr, (ex0 + 0) >>> 2, flip);
+              _bitSet(options, bits, bitPtr, (ex0 + 1) >>> 2, flip);
               cov0 = ((yDlt - fy0) ^ sm) - sm;
               area = cov0 * area;
               _cellMerge(cells, cellPtr + ex0 + 1, cov0, area);
@@ -693,7 +705,7 @@ final class AnalyticRasterizer extends AnalyticState {
           }
           if (single) {
             // VertRightToLeftSingleFirstOrLast:
-            _bitSet(options, bits, bitPtr, ex0 >>> 2);
+            _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
             cov0 = ((fy1 - fy0) ^ sm) - sm;
             area = cov0 * (area + fx0);
             _cellMerge(cells, cellPtr + ex0, cov0, area);
@@ -737,8 +749,8 @@ final class AnalyticRasterizer extends AnalyticState {
                 // goto VertRightToLeftSingleInLoop;
               } else {
                 singleInLoop = false;
-                _bitSet(options, bits, bitPtr, (ex0 + 0) >>> 2);
-                _bitSet(options, bits, bitPtr, (ex0 + 1) >>> 2);
+                _bitSet(options, bits, bitPtr, (ex0 + 0) >>> 2, flip);
+                _bitSet(options, bits, bitPtr, (ex0 + 1) >>> 2, flip);
                 bitPtr += bitStride;
 
                 cov1 = (yDlt ^ sm) - sm;
@@ -762,7 +774,7 @@ final class AnalyticRasterizer extends AnalyticState {
             }
             if (singleInLoop) {
               // VertRightToLeftSingleInLoop:
-              _bitSet(options, bits, bitPtr, ex0 >>> 2);
+              _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
               bitPtr += bitStride;
               area = fullCover * (area + fx0);
 
@@ -815,7 +827,7 @@ final class AnalyticRasterizer extends AnalyticState {
           int cov0, cov1;
 
           fx0 += xDlt;
-          _bitSet(options, bits, bitPtr, ex0 >>> 2);
+          _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
 
           if (fx0 <= _kScale) {
             cov0 = ((fy1 - fy0) ^ sm) - sm;
@@ -832,7 +844,7 @@ final class AnalyticRasterizer extends AnalyticState {
             ex0++;
             fx0 &= _kMask;
             yDlt &= _kMask;
-            _bitSet(options, bits, bitPtr, ex0 >>> 2);
+            _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
 
             cov0 = ((yDlt - fy0) ^ sm) - sm;
             area = cov0 * (area + _kScale);
@@ -872,7 +884,7 @@ final class AnalyticRasterizer extends AnalyticState {
 
             area = fx0;
             fx0 += xDlt;
-            _bitSet(options, bits, bitPtr, ex0 >>> 2);
+            _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
 
             if (fx0 <= _kScale) {
               bitPtr += bitStride;
@@ -904,7 +916,7 @@ final class AnalyticRasterizer extends AnalyticState {
               cells[cellPtr + ex0 + 1] += area;
               cellPtr += cellStride;
 
-              _bitSet(options, bits, bitPtr, ex0 >>> 2);
+              _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
               bitPtr += bitStride;
             }
 
@@ -972,7 +984,7 @@ final class AnalyticRasterizer extends AnalyticState {
             entry = _kHorzInside; // goto HorzRightToLeftInside;
           } else {
             xLocal -= xDlt;
-            _bitSet(options, bits, bitPtr, ex0 >>> 2);
+            _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
 
             cover = ((fy1 - fy0) ^ sm) - sm;
             area = cover * (fx0 * 2 - xDlt);
@@ -1014,7 +1026,7 @@ final class AnalyticRasterizer extends AnalyticState {
               final exLocal = xLocal >> _kShift;
               final fxLocal = xLocal & _kMask;
 
-              _bitFill(options, bits, bitPtr, exLocal >>> 2, ex0 >>> 2);
+              _bitFill(options, bits, bitPtr, exLocal >>> 2, ex0 >>> 2, flip);
               area = cover * fx0;
 
               while (ex0 != exLocal) {
@@ -1091,7 +1103,7 @@ final class AnalyticRasterizer extends AnalyticState {
               area = cover * (fx0 * 2 - xDlt);
 
               _cellMerge(cells, cellPtr + ex0, cover, area);
-              _bitSet(options, bits, bitPtr, ex0 >>> 2);
+              _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
 
               _updateMinX(options, ex0);
               return true;
@@ -1119,7 +1131,7 @@ final class AnalyticRasterizer extends AnalyticState {
             entry = _kHorzInside; // goto HorzLeftToRightInside;
           } else {
             xLocal += xDlt;
-            _bitSet(options, bits, bitPtr, ex0 >>> 2);
+            _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
 
             // First scanline is only a single pixel, we deal with it here as
             // it's a special case.
@@ -1165,7 +1177,7 @@ final class AnalyticRasterizer extends AnalyticState {
               final exLocal = (xLocal - 1) >> _kShift;
               final fxLocal = ((xLocal - 1) & _kMask) + 1;
 
-              _bitFill(options, bits, bitPtr, ex0 >>> 2, exLocal >>> 2);
+              _bitFill(options, bits, bitPtr, ex0 >>> 2, exLocal >>> 2, flip);
               area = cover * (fx0 + _kScale);
 
               while (ex0 != exLocal) {
@@ -1242,7 +1254,7 @@ final class AnalyticRasterizer extends AnalyticState {
               area = cover * (fx0 * 2 + xDlt);
 
               _cellMerge(cells, cellPtr + ex0, cover, area);
-              _bitSet(options, bits, bitPtr, ex0 >>> 2);
+              _bitSet(options, bits, bitPtr, ex0 >>> 2, flip);
 
               _updateMaxX(options, ex0);
               return true;
@@ -1283,35 +1295,37 @@ final class AnalyticRasterizer extends AnalyticState {
   // ------------------------
 
   /// `bit_set<OPTIONS>(bit_ptr, x)`: sets bit [x] to 1 in a bit-vector
-  /// starting at [bitPtr].
+  /// starting at [bitPtr] ([flip]: see [_bitFlip]).
   @pragma('vm:prefer-inline')
-  static void _bitSet(int options, Uint64List bits, int bitPtr, int x) {
+  static void _bitSet(
+      int options, Uint64List bits, int bitPtr, int x, int flip) {
     if ((options & kOptionEasyBitStride) != 0) {
-      bits[bitPtr] |= _indexAsMask(x);
+      bits[bitPtr] |= _indexAsMask(x ^ flip);
     } else {
       // BitOps::bit_array_set_bit(bit_ptr, x).
-      bits[bitPtr + (x >>> 6)] |= _indexAsMask(x & 63);
+      bits[bitPtr + (x >>> 6)] |= _indexAsMask((x & 63) ^ flip);
     }
   }
 
   /// `bit_fill<OPTIONS>(bit_ptr, first, last)`: fills bits between [first]
-  /// and [last] (inclusive) in a bit-vector starting at [bitPtr].
+  /// and [last] (inclusive) in a bit-vector starting at [bitPtr] ([flip]:
+  /// see [_bitFlip]).
   @pragma('vm:prefer-inline')
   static void _bitFill(
-      int options, Uint64List bits, int bitPtr, int first, int last) {
+      int options, Uint64List bits, int bitPtr, int first, int last, int flip) {
     assert(first <= last);
 
     if ((options & kOptionEasyBitStride) != 0) {
       assert(first < 64);
       assert(last < 64);
 
-      bits[bitPtr] |= _shiftToEnd(_kOnes, first) ^
-          _shiftToEnd(_kOnes ^ _indexAsMask(0), last);
+      bits[bitPtr] |= _shiftToEnd(_kOnes, first, flip) ^
+          _shiftToEnd(_kOnes ^ _indexAsMask(flip), last, flip);
     } else {
       var idxCur = first >>> 6;
       final idxEnd = last >>> 6;
 
-      var mask = _shiftToEnd(_kOnes, first & 63);
+      var mask = _shiftToEnd(_kOnes, first & 63, flip);
       if (idxCur != idxEnd) {
         bits[bitPtr + idxCur] |= mask;
         mask = _kOnes;
@@ -1321,7 +1335,7 @@ final class AnalyticRasterizer extends AnalyticState {
         }
       }
 
-      mask ^= _shiftToEnd(_kOnes ^ _indexAsMask(0), last & 63);
+      mask ^= _shiftToEnd(_kOnes ^ _indexAsMask(flip), last & 63, flip);
       bits[bitPtr + idxCur] |= mask;
     }
   }
@@ -1330,7 +1344,9 @@ final class AnalyticRasterizer extends AnalyticState {
 // `PrivateBitWordOps` primitives specialized for its bit order
 // (`ParametrizedBitOps.privateBitWordOps`: LSB first, 64-bit words) - the
 // generic `ParametrizedBitOps` dispatches on the order and word size at run
-// time, which costs too much in the rasterization loops.
+// time, which costs too much in the rasterization loops. MSB-first words
+// (`AnalyticRasterizer.bitsMsb`) use the LSB index xor 63 and shift right
+// to the end.
 
 @pragma('vm:prefer-inline')
 int _indexAsMask(int index) {
@@ -1339,4 +1355,4 @@ int _indexAsMask(int index) {
 }
 
 @pragma('vm:prefer-inline')
-int _shiftToEnd(int x, int n) => x << n;
+int _shiftToEnd(int x, int n, int flip) => flip == 0 ? x << n : x >>> n;

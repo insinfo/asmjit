@@ -353,8 +353,12 @@ abstract final class JitPipelineCall {
 
   /// Whether the bit words of analytic fills are MSB-first
   /// (`BitOrder::kPrivate` of AArch64 and other non-x86 targets); the
-  /// port's rasterizer always produces LSB-first words.
+  /// port's rasterizer produces LSB-first words unless asked otherwise
+  /// (`AnalyticRasterizer.bitsMsb`, `FillData.bitsMsb`).
   static final bool _bitsMsb = !Environment.host().arch.isX86Family;
+
+  /// Whether JIT pipelines read MSB-first bit words on this host.
+  static bool get pipelineBitsMsb => _bitsMsb;
 
   /// The [FillFunc] of the native pipeline [func] compiled for [signature]:
   /// it marshals the Dart pipeline data to native memory and calls [func]
@@ -435,6 +439,8 @@ abstract final class JitPipelineCall {
     // Analytic fills: bit and cell buffers of the rows of the box.
     var bitWords = 0, cellCount = 0;
     var bitsInPlace = false, cellsInPlace = false;
+    // Whether the bit words are reversed for the pipeline and back.
+    final bool reverseBits = _bitsMsb != fillData.bitsMsb;
     if (fillType == FillType.kAnalytic) {
       final rows = math.max(y1 - y0, 0);
       _u32(fill + _L.fillRuleMask, fillData.fillRuleMask);
@@ -444,9 +450,10 @@ abstract final class JitPipelineCall {
           fillData.cells.length - fillData.cellTopPtr);
       // Native bit and cell buffers (the zero buffer of the rendering
       // context) are used in place; the bit words are reversed in place
-      // when the pipeline reads them MSB-first.
-      final bitsAddress = NativeMemory.addressOf(fillData.bits);
-      final cellsAddress = NativeMemory.addressOf(fillData.cells);
+      // when the pipeline reads them MSB-first and the rasterizer did not
+      // write them so (`FillData.bitsMsb`).
+      final bitsAddress = fillData.bitsAddress;
+      final cellsAddress = fillData.cellsAddress;
       final Pointer<Uint64> bits;
       final Pointer<Uint32> cells;
       // Upstream's bit and cell buffers are band-sized; the pipeline may
@@ -457,10 +464,7 @@ abstract final class JitPipelineCall {
         bitsInPlace = true;
         bits =
             Pointer<Uint64>.fromAddress(bitsAddress + fillData.bitTopPtr * 8);
-        if (_bitsMsb) {
-          _reverseBitWords(
-              fillData.bits, fillData.bitTopPtr, fillData.bitTopPtr + bitWords);
-        }
+        if (reverseBits) _reverseBitWordsAt(bits.address, bitWords);
       } else {
         final bitSlack = fillData.bitStride + 256;
         bits = _bits.ensure(bitWords * 8 + bitSlack).cast<Uint64>();
@@ -473,7 +477,7 @@ abstract final class JitPipelineCall {
         for (var i = 0; i < bitWords; i++) {
           final w = fillData.bits[fillData.bitTopPtr + i];
           bitsView.setUint64(
-              i * 8, _bitsMsb ? _reverseBits64(w) : w, Endian.host);
+              i * 8, reverseBits ? _reverseBits64(w) : w, Endian.host);
         }
       }
       if (cellsAddress != 0) {
@@ -525,9 +529,9 @@ abstract final class JitPipelineCall {
 
     if (bitWords > 0) {
       if (bitsInPlace) {
-        if (_bitsMsb) {
-          _reverseBitWords(
-              fillData.bits, fillData.bitTopPtr, fillData.bitTopPtr + bitWords);
+        if (reverseBits) {
+          _reverseBitWordsAt(
+              fillData.bitsAddress + fillData.bitTopPtr * 8, bitWords);
         }
       } else {
         // NOTE: The bit words go through ByteData: storing to an external
@@ -537,7 +541,7 @@ abstract final class JitPipelineCall {
         for (var i = 0; i < bitWords; i++) {
           final w = bitsView.getUint64(i * 8, Endian.host);
           fillData.bits[fillData.bitTopPtr + i] =
-              _bitsMsb ? _reverseBits64(w) : w;
+              reverseBits ? _reverseBits64(w) : w;
         }
       }
     }
@@ -881,10 +885,13 @@ abstract final class JitPipelineCall {
     }
   }
 
-  static void _reverseBitWords(Uint64List words, int from, int to) {
-    for (var i = from; i < to; i++) {
-      final w = words[i];
-      if (w != 0) words[i] = _reverseBits64(w);
+  /// Reverses the bits of the [count] native 64-bit words at [address].
+  static void _reverseBitWordsAt(int address, int count) {
+    final int end = address + count * 8;
+    for (var a = address; a < end; a += 8) {
+      final Pointer<Uint64> p = Pointer<Uint64>.fromAddress(a);
+      final int w = p.value;
+      if (w != 0) p.value = _reverseBits64(w);
     }
   }
 

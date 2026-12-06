@@ -6,6 +6,7 @@
 
 import '../core/geometry.dart';
 import '../core/result.dart';
+import '../pipeline/jit/jit.dart' show JitPipelineCall;
 import '../pipeline/pipedefs.dart';
 import 'analyticrasterizer.dart';
 import 'edgestorage.dart';
@@ -193,6 +194,14 @@ BLResult fillAnalytic(WorkData workData, DispatchData dispatchData, int alpha,
       bandId * bandHeight,
       bandHeight);
   ras.bandOffset = yStart;
+
+  // The port's addition: JIT pipelines of non-x86 hosts read MSB-first bit
+  // words (upstream's `BitOrder::kPrivate` there), so the rasterizer writes
+  // them in that order instead of the reference pipelines' LSB-first one.
+  final bool bitsMsb =
+      dispatchData.nativeFillFunc != 0 && JitPipelineCall.pipelineBitsMsb;
+  fillData.bitsMsb = bitsMsb;
+  ras.bitsMsb = bitsMsb;
 
   // `goto` targets into the active edge loop.
   const int kEntryLoop = 0;

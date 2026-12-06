@@ -35,7 +35,6 @@ import '../../core/format.dart';
 import '../../core/gradient.dart' show BLGradientLUT;
 import '../../core/result.dart';
 import '../../core/runtime.dart' show BLRuntimeCpuFeatures;
-import '../../support/nativememory.dart';
 import '../../tables/jittables.dart';
 import '../pipedefs.dart' hide FetchUtils;
 import '../piperuntime.dart';
